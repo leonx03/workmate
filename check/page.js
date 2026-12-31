@@ -553,7 +553,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const ran = () => p.evaluate(() => [...document.querySelector('#log').children].filter(e => e.says?.[0] === 'Bash').length);
   await p.getByRole('textbox', {name: 'Message'}).fill('together: run: echo 1 > one.txt also: run: echo 2 > two.txt');
   await p.getByRole('button', {name: 'Send'}).click();
-  const part = p.locator('#log .subs button.job', {hasText: 'part 1'});
+  const part = p.locator('#log .block button.t', {hasText: 'part 1'});
   await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor();
   await p.locator('#log .ask', {hasText: 'two.txt'}).waitFor();
   await part.click();
@@ -569,7 +569,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'subagent');
   await p.locator('main .upto').click();
   await p.locator('#log .ask', {hasText: 'two.txt'}).waitFor();
-  await p.waitForFunction(() => document.activeElement?.matches('.subs button.job') && document.activeElement.textContent.includes('part 1'));
+  await p.waitForFunction(() => document.activeElement?.matches('.block button.t') && document.activeElement.textContent.includes('part 1'));
   // The page begins with the steps that it kept; the answer comes right after them.
   await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor({state: 'detached'});
   must(await p.locator('#log .ask').count() === 1, 'the bar goes back to its row, and its answered question is gone there');
@@ -865,12 +865,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shelf();
   must(/\blead\b/.test(await inIt(p, 'keep_tasks').innerText()), 'a session with the stored word for a lead shows as one');
   await inIt(p, 'keep_tasks').click();
-  await p.locator('.tasks summary').click();
-  must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a lead shows');
+  await p.locator('#log > .block .s').nth(2).waitFor();
+  must((await p.locator('#log > .block .s').evaluateAll(l => l.map(e => e.className.split(' ')[1]))).join() === 'done,busy,todo' && await p.locator('.block .done[title="It is clean."]').count() === 1, 'the steps of a lead are one block under its newest answer');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'and fits');
   must(!/manager/i.test(await p.locator('body').innerText()), 'and no text says manager');
   await shot(p, 'lead');
-  await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
   await p.locator('#in .boss').click();

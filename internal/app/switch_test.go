@@ -31,7 +31,7 @@ func TestARefusedMessageKeepsTheAccount(t *testing.T) {
 	was, may := a.works.get(id), a.decide(id, act)
 	a.do(t.Context(), wire.Command{Type: wire.User, Session: id, ID: "two", Folder: dir, Place: wire.Direct, Account: "o", Model: "m", Text: "go on"})
 	eventually(t, "it is refused", func() bool { return len(a.preparing()) == 0 })
-	if !a.opt.Agent.Working(id) || !a.opt.Agent.Ready(id, "c", "") {
+	if !a.opt.Agent.Working(id) || !a.opt.Agent.Ready(id, "c", "", nil) {
 		t.Fatal("the first agent is not at work any more")
 	}
 	if now := a.works.get(id); now.Account != was.Account || now.Real != was.Real || a.decide(id, act) != may {

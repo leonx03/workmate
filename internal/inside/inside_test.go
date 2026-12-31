@@ -236,6 +236,47 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 	}
 }
 
+// Only the window adds or changes a tool. The connection of the app is also that of everything
+// that an agent does through it, so there it is refused.
+func TestOnlyTheWindowSetsTools(t *testing.T) {
+	h := open(t)
+	source, err := os.ReadFile("../server/toolbox.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string][3]string{
+		"addTool": {"POST", "/api/tools", `{"address":"https://127.0.0.1/mcp","name":"Home"}`}, "finishTool": {"POST", "/api/tools/finish", `{}`},
+		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`},
+		"tryTool": {"POST", "/api/tools/x/try", ""}, "removeTool": {"DELETE", "/api/tools/x", ""},
+	}
+	for name, x := range routes {
+		if code, text := h.do(h.App(), x[0], x[1], x[2]); code != 403 {
+			t.Errorf("the app, %s: %d %s", name, code, text)
+		}
+		if code, text := h.do(h.Person(), x[0], x[1], x[2]); code == 403 || code >= 500 || code < 400 {
+			t.Errorf("the window, %s: %d %s", name, code, text)
+		}
+	}
+	// A route that is new has to be in the list above.
+	found := 0
+	for _, part := range strings.Split(string(source), "\nfunc ")[1:] {
+		name := regexp.MustCompile(`^\(s \*Server\) (\w+)\(w http\.ResponseWriter, r \*http\.Request`).FindStringSubmatch(part)
+		if name == nil {
+			continue
+		}
+		if _, tried := routes[name[1]]; tried != strings.Contains(part, "s.setsTools(w, c)") {
+			t.Errorf("%s was not tried, or does not look who asks", name[1])
+		} else if tried {
+			found++
+		} else if name[1] != "listTools" {
+			t.Errorf("%s is for everybody", name[1])
+		}
+	}
+	if found != len(routes) {
+		t.Errorf("found %d of %d", found, len(routes))
+	}
+}
+
 // forPeople finds in the code of the server which routes refuse who may not approve.
 func forPeople(t *testing.T) (out []string) {
 	t.Helper()

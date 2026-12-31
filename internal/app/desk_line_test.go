@@ -212,7 +212,7 @@ func newLined(t *testing.T) *lined {
 		return l.phone("POST", "/api/sessions", map[string]any{"computer": me.ID, "folder": a.Config().Folders[0].Path, "account": "c", "place": wire.Direct, "text": "think"}, &made) == 200
 	})
 	l.id = made.ID
-	soon(t, "it is at work", func() bool { return a.atWork(l.id) && a.opt.Agent.Ready(l.id, "c", "") })
+	soon(t, "it is at work", func() bool { return a.atWork(l.id) && a.opt.Agent.Ready(l.id, "c", "", nil) })
 	return l
 }
 

@@ -359,6 +359,7 @@ func (s *Server) farAnswered(session string, ev wire.Event) {
 // endFars stops what a session asked, because its turn is over.
 func (s *Server) endFars(session string) {
 	s.stopFars("The session stopped.", func(x *far) bool { return x.Session == session })
+	s.toolCalls.stop("The session stopped.", func(x *toolCall) bool { return x.session == session })
 }
 
 func (s *Server) stopFars(why string, which func(*far) bool) bool {

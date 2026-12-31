@@ -24,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
 )
@@ -43,6 +44,7 @@ type Options struct {
 	Update   UpdateTimes            // for tests; empty means the usual ones
 	Nobody   NobodyTimes            // the same
 	Own      string                 // the peer of the computer that this server is in, if it is in the app there
+	ToolWay  *toolbox.Way           // for tests; empty means the usual one
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -59,6 +61,9 @@ type Server struct {
 	starts  *starts
 	moves   *moves // of folders
 	desks   desktops
+	tools   *toolbox.Box // the services that a person added
+
+	toolCalls toolCalls
 
 	arrivals *arrivals
 	updates  *updates
@@ -253,7 +258,7 @@ func New(opt Options) (_ *Server, err error) {
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
-	s.closing.unlock = unlock
+	s.closing.unlock, s.tools = unlock, openTools(opt)
 	s.privates.more = make(chan struct{}, 1)
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
@@ -271,6 +276,7 @@ func New(opt Options) (_ *Server, err error) {
 	s.finishMoves("")
 	s.settleWishes()
 	s.siftNotices()
+	s.siftTools()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
@@ -388,6 +394,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
 	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
 	s.mux.HandleFunc("POST /api/privates", s.viewer(s.sayPrivates))
+	s.mux.HandleFunc("GET /api/tools", s.viewer(s.listTools))
+	s.mux.HandleFunc("POST /api/tools", s.viewer(s.addTool))
+	s.mux.HandleFunc("POST /api/tools/finish", s.viewer(s.finishTool))
+	s.mux.HandleFunc("POST /api/tools/{id}", s.viewer(s.changeTool))
+	s.mux.HandleFunc("DELETE /api/tools/{id}", s.viewer(s.removeTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/begin", s.viewer(s.beginTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/try", s.viewer(s.tryTool))
+	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
+	s.mux.HandleFunc("POST /api/app/tools/calls", s.computer(s.callTool))
+	s.mux.HandleFunc("GET /api/app/tools/calls/{id}", s.computer(s.toolEnded))
+	s.mux.HandleFunc("DELETE /api/app/tools/calls/{id}", s.computer(s.toolTold))
 	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
 	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
 	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
@@ -580,14 +598,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
 
 // state is how things are now, for every device.
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished(), Tools: s.tools.Seq()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -814,7 +832,9 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
 }
 
-func off(w http.ResponseWriter) { http.Error(w, "this computer is not reachable", http.StatusConflict) }
+var errAway = refusal{http.StatusConflict, "this computer is not reachable"}
+
+func off(w http.ResponseWriter) { refuse(w, errAway) }
 
 func (s *Server) linkOf(computer string) *link {
 	s.mu.Lock()
@@ -1174,7 +1194,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && sum.Role != "" && sum.Alone >= maxAlone {
+	if len(evs) > 0 && (sum.Role != "" && sum.Alone >= maxAlone || stoppedLead(sum) && sum.Halter != wire.Coordinator) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1398,32 +1418,53 @@ func (s *Server) endStopped(l *link, id string) error {
 	return nil
 }
 
+// stopTurn stops a session, and with below also those below it. Then it answers which of them it could
+// not reach.
 func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Below bool }
+	if r.ContentLength != 0 && !read(w, r, 1<<10, &q) {
+		return
+	}
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
-	l := s.linkOf(sum.Computer)
-	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 {
-		off(w)
-		return
-	}
-	defer s.unland(sum)
-	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
-		evs, err := s.haltFor(sum, c.name)
+	if q.Below {
+		left, err := s.stopBelow(sum, c.name)
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		reply(w, map[string]any{"left": left})
+		return
+	}
+	if err := s.stopOne(sum, c.name); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopOne is what Stop of a person does for one session.
+func (s *Server) stopOne(sum wire.Session, by string) error {
+	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
+	l, waits := s.linkOf(sum.Computer), sum.Role == wire.Lead && !busy(sum)
+	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 && !waits {
+		return errAway
+	}
+	defer s.unland(sum)
+	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
+		evs, err := s.haltFor(sum, by)
+		if err != nil {
+			return err
 		}
 		if len(evs) > 1 {
 			s.pushEvents(sum.ID, evs)
 			if sum.Parked { // something can wait behind it, and that goes nowhere by itself
 				if len(s.store.Halting(sum.ID)) > 0 {
 					if err := s.endStopped(l, sum.ID); err != nil {
-						fail(w, err)
-						return
+						return err
 					}
 				}
 				s.deliverAgain(sum.ID)
@@ -1432,40 +1473,58 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 			if sum.Role != "" { // what waited for it can be told now
 				s.tellHeld(sum.Computer)
 			}
-			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		}
 		s.pushEvents(sum.ID, evs) // it went on just now
 		if l == nil {
-			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		}
 	}
-	if err := s.halt(l, sum.ID, c.name); err != nil {
-		fail(w, err)
-		return
+	if err := s.halt(l, sum.ID, by); err != nil {
+		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if waits { // no end of a turn follows, and what waited for it does not come any more
+		s.tellHeld(sum.Computer)
+		s.report(sum.ID)
+	}
+	return nil
 }
 
-// atWork refuses what cannot be done to a session while its agent works. A
-// computer that is off does not count: it may never come back.
+// atWork refuses what cannot be done to a session while its agent works.
 func (s *Server) atWork(w http.ResponseWriter, sum wire.Session) bool {
-	if (sum.State == wire.Running || sum.State == wire.Asking) && (s.linkOf(sum.Computer) != nil || sum.Parked && s.heldFor(sum.Computer)) {
-		http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
-		return true
+	if !s.works(sum) {
+		return false
 	}
-	return false
+	http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
+	return true
+}
+
+// works reports whether the agent of a session works. A computer that is off does not count: it may
+// never come back.
+func (s *Server) works(x wire.Session) bool {
+	return busy(x) && (s.linkOf(x.Computer) != nil || x.Parked && s.heldFor(x.Computer))
 }
 
 func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ OK bool }
+	var q struct{ OK, Below bool }
 	if !read(w, r, 1<<10, &q) {
 		return
 	}
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if q.Below {
+		if !q.OK { // each of them is taken back by itself
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if err := s.archiveBelow(sum, c.name); err != nil {
+			fail(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if q.OK && s.atWork(w, sum) {
@@ -1481,15 +1540,20 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 			fail(w, err)
 			return
 		}
-		s.pushEvents(sum.ID, evs)
-		s.moved(sum, q.OK)
-		s.unland(sum)
-		if q.OK {
-			s.adminDrop(s.linkOf(sum.Computer), sum.ID)
-			s.deskDrop(sum.ID)
-		}
+		s.archived(sum, evs, q.OK)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// archived does what follows once a person put a session away, or took it back. Sum is from before that.
+func (s *Server) archived(sum wire.Session, evs []wire.Event, away bool) {
+	s.pushEvents(sum.ID, evs)
+	s.moved(sum, away)
+	s.unland(sum)
+	if away {
+		s.adminDrop(s.linkOf(sum.Computer), sum.ID)
+		s.deskDrop(sum.ID)
+	}
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller) {
@@ -1596,16 +1660,19 @@ func (s *Server) Remove(id string) error {
 	}
 	s.mu.Unlock()
 	s.siftNotices()
+	if err := s.tools.Unlinked(id); err != nil { // else it goes at the next start
+		log.Printf("storage: %v", err)
+	}
 	s.desks.gone(id)
 	s.endMoves(id)
 	s.pushState()
 	return nil
 }
 
-// Empty reports whether there is no session, private thread, note or shared file, and no start
+// Empty reports whether there is no session, private thread, note, shared file or tool, and no start
 // that waits for its folder.
 func (s *Server) Empty() bool {
-	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty()
+	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty() && s.tools.Empty()
 }
 
 // Devices lists linked and waiting devices.
@@ -1807,6 +1874,7 @@ func (s *Server) close() {
 	s.closing.end()
 	defer s.closing.unlock()
 	defer s.privates.close() // after the last request
+	defer s.tools.Close()    // it waits for a sign-in that is being renewed
 	defer s.closing.work.Wait()
 	s.mu.Lock()
 	gone := []string{}

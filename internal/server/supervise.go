@@ -815,7 +815,12 @@ func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAs
 // the session with this name or to a new one. A lead that only waits for its own
 // sessions is not at work, so leads have a bound of their own.
 func (s *Server) room(me wire.Session, to, role string) error {
-	if len(s.store.Halting(me.ID)) > 0 {
+	// It can be stopped since it asked. In a turn that its agent began by itself there is no message to stop.
+	now, err := s.store.Session(me.ID)
+	if err != nil {
+		return err
+	}
+	if stoppedLead(now) || len(s.store.Halting(me.ID)) > 0 {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
 	}
 	if me.Alone >= maxAlone {
@@ -1646,6 +1651,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("the coordinator stopped that work") // else that would make the lead go on
 	case me.Role == wire.Lead && me.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped it") // until somebody writes in it
+	case stoppedLead(me):
+		return deaf("the user stopped it")
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
 	case l == nil:
@@ -1655,6 +1662,10 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	}
 	return nil
 }
+
+// stoppedLead reports whether somebody stopped a lead and nobody wrote in it since. It hears nothing
+// then, or it would go on by itself. What it missed comes after the next message.
+func stoppedLead(x wire.Session) bool { return x.Role == wire.Lead && x.Halter != "" }
 
 // asksSupervisor is all that the app needs to ask a supervisor about work of a
 // session under it: who that is, and how its agent starts. The question shows what

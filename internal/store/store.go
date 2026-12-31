@@ -84,6 +84,8 @@ type session struct {
 	told   map[wire.Fault]bool
 	checks map[pull]checks       // of its pull requests, as they were last
 	knows  map[wire.Checked]bool // of a lead: the ends of checks that it was told of
+	news   []news                // of a lead: what it was told by messages that wait
+	untell map[int64]bool        // by place: those of them that a Stop named
 	parts  parts                 // which steps are of a subagent
 	short  bool                  // see Shortened
 	kept   Kept
@@ -119,6 +121,7 @@ type session struct {
 	closed  map[int64]shutList          // by the place of a message that made a list one line, and by that where its turn began
 
 	presses // on messages that wait
+	mixed   // whether another session has a part in what the agent does
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -324,6 +327,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place, s.sum.Apart = ev.Text, ev.Computer, ev.Folder, ev.Place, ev.Apart
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
+	case wire.Lost: // it can have been a message of another session
+		s.mix, s.mixGone = true, false
 	case wire.User:
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
@@ -344,38 +349,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Cut == "" {
 			s.begins = append(s.begins, place{ev.Seq, ev.At})
 		}
-		if ev.About > 0 {
-			if s.heard == nil {
-				s.heard, s.upto = map[string]int64{}, map[string]int64{}
-			}
-			s.heard[ev.From], s.upto[ev.From] = ev.About, ev.Upto
-		}
-		if ev.Waits > 0 {
-			if s.waited == nil {
-				s.waited = map[string]int64{}
-			}
-			s.waited[ev.From] = ev.Waits
-		}
+		s.hearsNews(ev)
 		for _, x := range ev.Under {
 			if s.under == nil {
 				s.under = map[string]int64{}
 			}
 			s.under[x.Session] = x.Seq
-		}
-		for _, f := range ev.Faults {
-			if s.told == nil {
-				s.told = map[wire.Fault]bool{}
-			}
-			s.told[f] = true
-		}
-		for _, c := range ev.Checks {
-			if s.knows == nil {
-				s.knows = map[wire.Checked]bool{}
-			}
-			s.knows[c] = true
-		}
-		for i := range s.lands {
-			s.lands[i].told = s.lands[i].told || slices.Contains(ev.Lands, s.lands[i].ID)
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			// Parked goes on first. And if this waits behind a turn that ended on a limit,
@@ -537,6 +516,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 						s.reopens(p.Seq, ev.Seq)
 					}
 				}
+				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() {
+					s.sum.Halter = "" // somebody wrote this before it was stopped, and it goes on with it
+				}
 				s.begin(p, ev.OK)
 				s.now.unsure = halted && !knows && first
 				if s.turns == 0 {
@@ -654,6 +636,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		for _, name := range ev.Names {
 			s.halting(name)
+			if msg, waits := s.waitsFor(name); waits && msg.ByWorkmate() {
+				if s.untell == nil {
+					s.untell = map[int64]bool{}
+				}
+				s.untell[msg.Seq] = true
+			}
 		}
 		s.stop()
 		s.landNone(stoppedLand)

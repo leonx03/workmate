@@ -459,6 +459,7 @@ type Event struct {
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along. Of a Halt: it is only about such a turn, without a message
+	Of       string   `json:"of,omitempty"`      // of an Ask about a tool of outside: its ID and the sum of the action, so that a yes is for exactly that
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
@@ -1866,6 +1867,8 @@ type Hello struct {
 
 	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
 
+	Tools int `json:"tools,omitempty"` // the ToolRules that it knows
+
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
@@ -2377,6 +2380,26 @@ type State struct {
 	Wishes    []Wish           `json:"wishes,omitempty"` // for another name of a folder: those that go on, and the last ones that ended
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
+
+	Tools int `json:"tools,omitempty"` // another number after each change of a tool; the page then asks for them
+}
+
+// ToolRules is the number that app and server tell each other. It is one higher with each version
+// that adds a rule for tools. A tool with a rule that one of them does not know is off there.
+const ToolRules = 1
+
+// ToolCall is one action of a tool that a session wants. The app makes the ID, sends this once,
+// and then only asks how it ended.
+type ToolCall struct {
+	ID      string          `json:"id"`
+	Session string          `json:"session"`
+	Tool    string          `json:"tool"`
+	Action  string          `json:"action"`
+	Sum     string          `json:"sum"` // of the action, as the session has it
+	Use     string          `json:"use"` // the choice that the app went by
+	Input   json.RawMessage `json:"input"`
+	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
+	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

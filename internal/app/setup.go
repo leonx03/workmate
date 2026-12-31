@@ -1081,6 +1081,9 @@ func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply
 	if w.Apart && !slices.Contains(apartTools, tool) {
 		return agent.Reply{Text: noTool(tool)}
 	}
+	if isToolName(tool) {
+		return a.useTool(session, w, tool, input)
+	}
 	switch tool {
 	case "show_setup":
 		return agent.Reply{Text: a.showSetup(w), OK: true}

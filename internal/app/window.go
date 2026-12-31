@@ -746,6 +746,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.TryVault(r.PathValue("id"), q.Password))
 	})
 	a.keyRoutes(mux, fail)
+	a.toolRoutes(mux, d)
 	a.privateRoutes(mux, fail)
 	a.orderRoutes(mux, d, fail)
 	mux.HandleFunc("POST /app/keepers/{id}/end", func(w http.ResponseWriter, r *http.Request) { fail(w, a.EndKeeper(r.PathValue("id"))) })

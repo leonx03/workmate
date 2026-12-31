@@ -187,7 +187,7 @@ The app can carry the server itself, so that it works alone. A person chooses th
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
-What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
+What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. A [tool](#tools) has rights of its own, apart from those of the folder, and never opens a folder.
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -1210,7 +1210,7 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 - They are found by the branches on which the session committed, also with a merge that made a commit, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
 - The app asks GitHub after each turn and every minute while a pull request is open. News of a pull request, such as a check that begins or ends, does not move the session in the list and does not count as using it.
 - It asks about 40 branches or pull requests at a time. If that takes GitHub too long, it asks them once more in groups of 10. Of a group that fails, what was known stays, and the others go on. A session that just ended a turn is asked about again after a minute then. If all of the first 40 fail, it tries 10 of the rest, and only stops if those fail too: then GitHub is down.
-- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once [Connectors](#connectors) exist, that sign-in takes over.
+- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once GitHub is one of the [tools](#tools), that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
 - For an open pull request the app also keeps its last commit, the names of its checks with how each one is, and whether it can be merged. Of a check that ran twice for the same event only the newest counts. At most 30 names go to the server, those that failed first, and a number for the rest. The names of all pull requests of a session together take at most 4 KB on the way to a page, shared evenly, and the rest counts in that number. A name comes from the repository, so it is cut at 80 characters and loses what cannot be printed. The page shows these with the [piece of work](#pieces-of-work) of a coordinator.
 - It can be merged if it is no draft, GitHub says that it can be merged, all checks passed, no review is still required and nobody asked for changes. While GitHub works out whether there are conflicts, what was known stays, as long as the commit, the state and the checks are the same.
@@ -1958,19 +1958,32 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 ### Focus
 
-Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many steps there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every step, and `/focus` again folds them.
+Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many actions there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every action, and `/focus` again folds them. The page says actions here, because **steps** are what a session says that it will do: see [the steps of a session](#coordinator-and-lead).
 
-- While a turn goes on, its last two steps and the one of now stay in sight under that line. They fold when the turn ends.
+- While a turn goes on, its last two actions and the one of now stay in sight under that line. They fold when the turn ends.
 - Short remarks between the steps fold with them. The last text of a turn stays, and so does every text that is longer than one paragraph or 400 characters.
 - A question from the agent always shows, and so do errors and the end of a turn. A yes to use a program on the desktop stays in sight too, with the program and the minutes, because it counts for more than one step.
-- With a coordinator, which has many short turns, all steps of a turn that ended are one line under its answer: how many, how long it took, when, and how many failed. The cards of the threads that it started, and its short remarks, are in that line too. Of an older answer you see three lines, with **Show all**; the newest one is whole. Its own questions, the lines of [what a thread asked](#coordinator-and-lead), shared files, errors and a stop stay in sight. An answer that you are reading, or have the focus or a selection in, does not get shorter until you are done with it, and nothing that you see moves. If you unfolded or selected steps, or have the focus on one, when their turn ends, that turn stays as it is until the conversation is drawn again. With `/focus` off, every step and every text shows whole; the names of the threads stay. A [turn with nothing for you](#coordinator-and-lead) is not there at all with Focus on, and shows with `/focus` off.
+- With a coordinator, which has many short turns, all actions of a turn that ended are one line under its answer: how many, how long it took, when, and how many failed. The cards of the threads that it started, and its short remarks, are in that line too. Of an older answer you see three lines, with **Show all**; the newest one is whole. Its own questions, the lines of [what a thread asked](#coordinator-and-lead), shared files, errors and a stop stay in sight. An answer that you are reading, or have the focus or a selection in, does not get shorter until you are done with it, and nothing that you see moves. If you unfolded or selected steps, or have the focus on one, when their turn ends, that turn stays as it is until the conversation is drawn again. With `/focus` off, every step and every text shows whole; the names of the threads stay. A [turn with nothing for you](#coordinator-and-lead) is not there at all with Focus on, and shows with `/focus` off.
 - A step that the page cannot draw is one line, "One step could not be shown.", in its own place. The steps around it, older ones and what comes later show as always. A turn that cannot be drawn as one line keeps its steps.
 - It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
 - What the model says itself does not get shorter. That takes an instruction or a skill.
 
+### What you read never moves
+
+A conversation that you read stands still, whatever comes in. The page only goes along with the end for who is there: from the start, and again once you are at most 4 pixels from it. It stops as soon as you scroll up, however little. That holds for every conversation, also of a coordinator and of a subagent.
+
+- **One value says who goes along** (`ses.along` in `web/index.html`), and `looked()` reads it. A browser can tell of a scroll after new text is already in, so every change asks `looked()` first, and not only the scroll does.
+- **One function changes the conversation**, `keeps()`. Who goes along is at the end after it. For anyone else the text that takes most of the screen stays where it is, also when the head above it gets higher. What you press stays under your finger.
+- **Nothing that you read folds.** Steps and short remarks that are in sight while you read back fold once they are out of sight.
+- **When something under it gets shorter**, such as a question that got its answer, the room stays empty until it is used or scrolled away. So nothing falls down.
+- **A picture has a box of one size**, 240 by 160 px, before it is there, when it is, and after it failed. It stands in there whole, and a small one no larger than it is. The picture of a desktop has a box of 16:9. So nothing moves when one comes in late.
+- **When a phone is turned** the text gets another width, so not every line can stay. The line in the middle of what was read then stays in sight.
+- The keyboard of a phone takes room and gives it back: the end stays in sight for who is there, and the place for anyone else.
+- `node check/scroll.js` measures it on the real page, on every picture of the screen, in Chromium and WebKit, on a phone and in the window. A text that moves more than 1 pixel stops the build.
+
 ### What a session does now
 
-A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. A coordinator or lead that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If a session of a lead, however deep below it, asks you something or waits for you at its desktop, it says that. In a coordinator that has a bar of its own, above this one, also while it works: **3 wait for you**, with the names and **Answer**. See [what asks you something](#coordinator-and-lead). On a phone the bar has two lines.
+A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. While a session keeps [steps](#coordinator-and-lead) the bar says which one it is at, "step 3 of 5", before the rest, and a tap goes to them. A coordinator or lead that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If a session of a lead, however deep below it, asks you something or waits for you at its desktop, it says that. In a coordinator that has a bar of its own, above this one, also while it works: **3 wait for you**, with the names and **Answer**. See [what asks you something](#coordinator-and-lead). On a phone the bar has two lines.
 
 The times come from the server, so they are right when the begin of the turn is not loaded, and a message in the middle of a turn does not begin them anew. A step counts seconds; a turn says minutes, and then hours. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
 
@@ -2012,7 +2025,7 @@ An ordinary session works for you alone. Two kinds lead other sessions: a coordi
 | | Coordinator | Lead |
 | --- | --- | --- |
 | For | All work in a folder and the folders in it | One goal of several steps, mainly for local models, whose conversation is soon full |
-| Keeps | The conversation with you | A [list of tasks](#coordinator-and-lead), as every session but a coordinator can, and always first |
+| Keeps | The conversation with you | A [list of steps](#coordinator-and-lead), as every session but a coordinator can, and always first |
 | At work at the same time | At most five sessions. A lead counts while it has a turn itself, and [not while it waits](#a-lead-under-a-coordinator) | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are, and merges one of a session that it started, when its task allows it and you approve |
 
@@ -2127,16 +2140,26 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 - **Old pull requests stay silent.** With each look at the pull requests of a session, the server compares with the look before, and stores with it which checks ended just then (`internal/store/checks.go`). Only an end with that mark is told. What ended before the update has none, and gets none unless the checks run again.
 - **A coordinator** hears nothing of this. It hears of its own work what stands above. Of a thread on a local model an outside model hears the pull request, the commit and that one word, and no title or name.
 
-**The list of tasks.** Every session can keep one, but for a coordinator and a private thread. Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The agent gives the whole list each time. The server keeps it with the session, you see it above the conversation, and a lead gets it again with every report. Without a tap you see how many are done, the task that is stuck or else busy, for how long, and a bar with one part for each task. In a window the whole list is open from the start, on a phone it is folded; what you choose stays. The server also keeps since when a task has its state and how long it was busy, by comparing with the list before. So it is still there when the conversation is shortened or another model goes on.
+**The steps of a session.** Every session can keep a list of them, but for a coordinator and a private thread. In the tool and in the code a step is called a task. Each has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The agent gives the whole list each time. The server keeps it with the session, and a lead gets it again with every report. The server also keeps since when a step has its state and how long it was busy, by comparing with the list before. So it is still there when the conversation is shortened or another model goes on.
+
+**You see them as one block under the newest answer**, and nowhere else in that session. What comes in stands above it, and when the turn ends it stays under the last answer. It shows from two steps on, or with a subagent.
+
+- **What it says.** A step to do is an open ring, a busy one a ring that turns with its time, a done one is struck through, and a stuck one has a cross with the reason. If the turn was stopped or broke off, the busy step has a square and says so. If the turn just ended, its ring stands still: the model did not say that it is done, so the page does not either. In a lead it goes on while a session of it is at work.
+- **From 7 steps on 4 show**, from the first one that is not finished. What is before and after them is a line each, such as "5 done, 1 stuck" and "4 more", and a tap on one opens all.
+- **While the session asks you something** the block is one line, "Step 4 of 5: Push the branch", so the question stays in sight.
+- **Subagents** are one line under the step at which they began, "3 subagents: 2 at work, 1 done", or under the list. A tap shows them, and a tap on one opens its conversation. If one asks something that line is hot, and leads to the question. Without a list each has a line of its own in the block.
+- **After the next message one line stays**, "Steps: 5 of 5 done", right above the message that began the next turn. A tap opens it. The block goes and the line comes in one step, so there are never two of the same list. If the session goes on with that list, the line goes and the block is back at the end. The line comes from the server with that message (`closes`), so it is also there when you read back. Subagents without a list leave no line.
+- **On the page** `drawSteps` draws the block, `drawOlds` the lines that stay, `stepRow` one step, and `toSteps()` goes to the block, opens it and says whether there was one. `Session.Tasks` is the only source, and `Session.List.ID` names the list. What you opened stays so until the session begins another list.
 
 - **The tool** is `keep_tasks`, the same for Claude Code, Codex and an own model, and the model sees it from the start. For a lead the text on its role says how to use it. Any other session gets one line about that beside its notes: for work of three steps or more, and not for a question or one small change. So it needs no instructions or skills. That line is no part of the notes, so no session hears that its notes changed.
 - **There is one list.** The lists that Claude Code has itself are off. A subagent that uses the tool gets a no, because it would replace the list of its session.
 - **Workmate makes up nothing.** It ticks no task off, and does not remind a model that keeps no list. A conversation of Codex keeps the tools with which it began, so one from before this has no list until the session goes on in a new conversation.
 - **Which list it is** the server decides, from the steps on its disk, so it is the same after a restart and for lists from before (`internal/store/now.go`). `list` in the row has the number of the step that kept it first. It is the same list if it is kept again in the same turn, or in a later one with at least one text in common. Else it is a new one.
-- **A message closes it.** When a turn begins with a message of a person or of another session, the list is `shut`. A report by Workmate does not do that, nor a message that a turn reads while it runs, nor one with which a turn goes on after a cut. The list of a lead stays open until each task is done. If the list is kept again after that, it is open again. A page that reads back gets a list that was shut as it was then, as `closes` with the message that shut it, and a page that is open gets it with the step that begins that turn. The page does not show the difference yet.
+- **A message closes it.** When a turn begins with a message of a person or of another session, the list is `shut`. A report by Workmate does not do that, nor a message that a turn reads while it runs, nor one with which a turn goes on after a cut. The list of a lead stays open until each task is done. If the list is kept again after that, it is open again. A page that reads back gets a list that was shut as it was then, as `closes` with the message that shut it, and a page that is open gets it with the step that begins that turn.
 - **A subagent** says in `for` during which task it began, if exactly one was busy.
 - **Who sees it.** You do, and the session itself when it goes on in a new conversation. The model of a coordinator gets no task of its threads, and a task that is stuck in an ordinary thread does not count for [whether a turn shows](#coordinator-and-lead).
 - **With an older server** an ordinary session is told to go on without a list, and nothing in its conversation looks like an error. An older app has no tool for it.
+- **While its computer has no link to the server** the app tries again for about two seconds, and no longer than the turn lasts: a list that is kept later would be one of the next turn. If that does not help, the agent hears that the list was not kept because there is no link, that it can go on, and that it has to give the whole list again at its next step. That call shows as failed.
 
 **Looking back.** A coordinator can search and read its own conversation from the first message on, also what its agent does not have any more. The server reads the steps on its disk, so a summary, another account or a restart changes nothing. With words it gets the newest 20 places that have all of them, each with its number, its time, who said it and 300 characters around them, and how to get those before. With a number it reads on from there, at most 12 KB at a time. A message that is longer than that is cut between two characters, and the answer says how to go on in it, so nothing is out of reach. It reads messages, answers to questions, reports, and one line for each tool that was used. It does not read the error of a [usage limit](#a-usage-limit), what tools gave back, what a subagent did (but for a question that you answered), summaries, or its own searches. What it kept and put away stands there too. Three things keep that honest:
 
@@ -2229,7 +2252,7 @@ It has three limits. Workmate cannot know of a check that starts later than 30 s
 
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
-So it is for a lead too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, merges only when its task allows it, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `lead` comes on top, or else [one with the name from before](#coordinator-and-lead).
+So it is for a lead too: it leads one goal, writes its list of steps first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, merges only when its task allows it, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `lead` comes on top, or else [one with the name from before](#coordinator-and-lead).
 
 ### Who works
 
@@ -2272,7 +2295,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 15 | All pull requests are at their end | merged, or closed | Done |
 | 16 | Anything else | ready | At rest |
 
-- **The line** has the title and the word, the track, each pull request, and the rows of its sessions. The first session has no title of its own there, because the piece has that. One that is done is a single line. With a lead the piece also says how many of its tasks are done.
+- **The line** has the title and the word, the track, each pull request, and the rows of its sessions. The first session has no title of its own there, because the piece has that. One that is done is a single line. With a lead the piece also says how many of its steps are done.
 - **The track** has five steps: build, review, PR, checks and merge. The one of now has the colour of the group, and those before it are filled. While a session asks, stopped or works, the step of now is the furthest one that is known. Stripes mean that only the coordinator said it.
 - **What is not known does not look certain.** Without a word of the coordinator build and review show "?", unless GitHub says that there was a review. Review shows "none" if there is a pull request and no reviewer was named. Checks show "?" if a step after them is reached and nobody told how they went.
 - **A pull request** has a mark for each check, at most five and then a number, and the name of the check that failed, or else of one that runs. With an app that does not give those it says what it always said. At most three pull requests show, those that go in by themselves first and then the others that are open.
@@ -2302,13 +2325,36 @@ A coordinator can start a lead, for one goal of several steps that have to be do
 
 Still to do: work on other computers, and projects with files of their own.
 
-## Connectors
+## Tools
 
-One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
+A tool is a service outside Workmate that a person added, such as an app for notes, with one sign-in for all agents. An action is one thing that it can do. Workmate talks to it with MCP (Model Context Protocol). The plan for all of it is in [#508](https://github.com/leonx03/workmate/issues/508).
+
+**Built so far** is reading from an open service: one that is added by its address and lets Workmate register itself. Changing or sending something, more than one computer or folder for a tool, and work directly on the computer come later.
+
+- **Adding** is only possible in the window of Workmate on a computer. The person gives an address, signs in at the service in the browser, and then chooses which actions only read, one folder, and which accounts and models. Before that the tool does nothing. An address with a `?` in it is refused, because a key could stand there. Workmate cannot see a key in another part of an address.
+- **The sign-in stays with the server**, or with the app for who works alone. No agent, page, log or other computer gets it. The server makes each call itself, and an agent gets only the answer.
+- **The server checks each call**: the computer, the folder, the account and model, the sandbox, and the action as the person saw it. A new action is off, and one whose name, text or fields changed goes off, until a person looked at it. A private thread has no tools, and neither has a session without a linked folder, one that another session started, or a turn that another session began. That holds for the whole of such a turn: also when it goes on after a crash, a limit or an update, when a message of a person joins it, and for what the agent does by itself after it. A turn that a person begins afterwards has its tools again.
+- **Each computer gives its own yes.** The app keeps it in `toolbox.json` in its settings folder and looks at it before each call. So the server cannot switch a tool on there by itself. It is gone after unlinking.
+- **Once per session a question.** It names the tool and the actions that read, and the yes counts for those, for that account and model. Another account, a changed action or a new sign-in asks again.
+- **A call goes out once.** If nobody knows whether it was carried out, the agent hears that, and Workmate does not send it again.
+- **The server reaches only the internet** for a tool, over HTTPS, and follows no redirect to another site. So a tool is no way into the network where the server stands.
+- **An answer is information.** It stands between two lines that say that it comes from outside and is never an instruction. That helps a model, and is not a wall. What an agent reads goes to the maker of its model.
+- **At most 40 actions** go to a session, and 20 to a local model. A tool that does not fit whole is left out. A conversation of Codex that runs already does not get a new tool.
+- **Signing in again** asks whether it is the same account at the service. With another one all actions are off again.
+- **Removing** can be done from any window, for all computers at once. Workmate signs out at the service if that has a way for it, and says if that did not work. Then end the access at the service itself.
+
+**Who can reach a sign-in.** It is locked on disk, in `tools/signins.json` of the data of the server.
+
+- **On Windows** the lock belongs to the account of Windows that runs the server. A copy of the disk or a backup gives nothing without that account.
+- **On Linux and in Docker** a random key in `tools/keys` opens it. Whoever has the disk, or a backup of the whole folder, has all sign-ins. So leave `tools/keys` out of a backup. After it is put back without that folder, each tool asks to sign in again.
+- **Whoever takes over the server** can use every tool with all that its sign-in allows, also what is off in Workmate. End the access at the service then.
+- **If the server runs on a computer where agents work directly**, also inside the app, a sign-in is shielded and not private: what runs there has the rights of your account. For an agent in the sandbox it is a wall.
+
+`go test -tags check -run TestTools ./check` lets Claude Code, Codex and a local model use a made-up service from the sandbox, and looks for the sign-in in all that they and the page can reach. No real service was tried yet.
 
 ### GitHub
 
-Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+Until GitHub is a tool, it works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
 
 - Only the repositories of the folder in which the session works, also those that are [linked to it](#repositories-from-github), and only their REST addresses.
 - It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
@@ -2352,10 +2398,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
+| Server program | 29.2 MB on Linux, measured on 31 December 2026. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 34.0 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 2.0 MB | 40 MB |
-| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 36.8 MB, measured on 31 December 2026. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
+| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The client for [tools](#tools) is not in that yet. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2862,7 +2908,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.4** Private threads | A separate store for private threads on a local model | A test fails to read a private thread |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and lead | Sessions that lead others in a folder (built, ahead of 0.3). Then on several computers, with projects and notifications | Tests that try to reach a folder, a session on a local model or a merge without you, and fail. One task split over two models and two computers |
-| **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
+| **0.7** [Tools](#tools) | One sign-in per service, with rules for computers, folders, accounts and actions (built: reading from an open service, ahead of 0.3) | A tool works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
@@ -2875,6 +2921,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows where Workmate cannot notice a person. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
+- [The Go SDK of MCP](https://github.com/modelcontextprotocol/go-sdk) (MIT and Apache-2.0), for [tools](#tools): the server, or the app for who works alone, is the client.
 - [1Password's library for Go](https://github.com/1password/onepassword-sdk-go) (MIT), for [vaults](#vaults). Only the keeper has it. Its core is a closed part in WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) (Apache-2.0) runs without C.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
@@ -2885,6 +2932,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
+- [Tools](#tools) at a real service: signing in, a sign-in that renews itself after a day, and signing out there. They were tried with a made-up service on one computer.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
