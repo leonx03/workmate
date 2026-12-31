@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -274,8 +273,6 @@ func (s *Server) fits(c caller, x *arrival, q pressed) (add []wire.File, err err
 		return bad("a coordinator starts in a folder that is there")
 	case q.Role != "" && q.Role != wire.Lead:
 		return bad("unknown role")
-	case len(q.Files) > wire.MostAdded:
-		return bad(fmt.Sprintf("too many files; at most %d in one message", wire.MostAdded))
 	case l == nil:
 		return nil, refusal{http.StatusConflict, "this computer is not reachable"}
 	case !s.gets(l):
@@ -288,26 +285,15 @@ func (s *Server) fits(c caller, x *arrival, q pressed) (add []wire.File, err err
 	if err != nil {
 		return nil, err
 	}
-	fresh := []string{}
-	all := []wire.File{}
-	for i, id := range q.Files {
-		if f, ok := s.added.get(id); ok && f.Session == x.ID && !slices.Contains(q.Files[:i], id) {
-			all = append(all, f)
-		} else {
-			fresh = append(fresh, id)
-		}
-	}
-	if add, err = s.added.waiting(c.id, fresh); err != nil {
+	all, add, err := s.added.chosen(c, x.ID, q.Files)
+	if err != nil {
 		return bad(err.Error())
 	}
-	if all = append(all, add...); len(all) > 0 {
+	if len(all) > 0 {
 		if err := s.takes(l, acc, q.Model, all); err != nil {
 			return nil, err
 		}
 	}
-	inorder.SortStable(all, func(a, b wire.File) int {
-		return slices.Index(q.Files, a.ID) - slices.Index(q.Files, b.ID)
-	})
 	x.Text, x.Account, x.Model, x.Effort, x.Role = q.Text, q.Account, q.Model, q.Effort, q.Role
 	line, _, _ := strings.Cut(strings.TrimSpace(q.Text), "\n") // all pages see this, and not the rest
 	x.Files, x.Title = inMessage(all), titleOf(line, all)

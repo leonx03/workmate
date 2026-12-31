@@ -26,13 +26,13 @@ module.exports = async (p, must, shot) => {
   await bag.getByRole('button', {name: 'Remove image.png'}).click();
   must(await bag.locator('.chip').count() === 2, 'an added file can be removed');
   await paste({image: DOT});
-  await p.locator('.cmp input[type=file]').setInputFiles({name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(10 * 1048576 + 1)});
-  must(await p.getByText('big.bin is too large; at most 10 MB.').isVisible() && await bag.locator('.chip').count() === 3, 'a file that is too large is refused with the reason');
+  await p.locator('.cmp input[type=file]').setInputFiles({name: 'plants.json', mimeType: 'application/json', buffer: Buffer.alloc(40 * 1048576, 'plum')});
+  must(!await bag.getByRole('alert').isVisible() && await bag.locator('.chip').count() === 4, 'no file is too large');
 
   // Only files, without a word.
   await p.getByRole('button', {name: 'Send'}).click();
   const sent = p.locator('#log .u').last();
-  await sent.getByText('page.html').waitFor();
+  await sent.getByText('page.html').waitFor({timeout: 90000});
   must(!await bag.isVisible(), 'a message can be only files');
   const shown = () => p.waitForFunction(() => [...document.querySelectorAll('#log .u')].at(-1)?.querySelector('img')?.naturalWidth === 1);
   await shown();

@@ -300,6 +300,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
 	s.mux.HandleFunc("GET /api/sessions/{id}/memory", s.viewer(s.remembers))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
+	s.mux.HandleFunc("POST /api/added/parts", s.viewer(s.beginPart))
+	s.mux.HandleFunc("GET /api/added/parts/{id}", s.viewer(s.partAt))
+	s.mux.HandleFunc("POST /api/added/parts/{id}", s.viewer(s.addPart))
+	s.mux.HandleFunc("DELETE /api/added/parts/{id}", s.viewer(s.dropPart))
 	s.mux.HandleFunc("GET /api/sessions/{id}/files/{file}", s.viewer(s.addedFile))
 	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
@@ -570,7 +574,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -589,7 +593,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets, c.Renames, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Admin
+			c.Offer, c.Gets, c.Renames, c.Admin, c.AnyFiles = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Admin, l.hello.AnyFiles
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -875,7 +879,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
-	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
+	files, _, ok := s.forMessage(w, c, l, acc, q.Model, "", q.Files)
 	if !ok {
 		return
 	}
@@ -884,7 +888,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	fresh, err := s.newSession(l, wire.Session{ID: id, Role: q.Role, Place: where, Apart: q.Apart, Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Effort: q.Effort}, acc.Kind, q.Text, c.name, files)
 	if err != nil {
-		s.dropFiles(files)
+		s.backFiles(c, files)
 		refuse(w, err)
 		return
 	}
@@ -1076,8 +1080,8 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
-	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
-	if !ok || !s.giveFiles(w, id, files) {
+	files, brought, ok := s.forMessage(w, c, l, acc, q.Model, id, q.Files)
+	if !ok || !s.giveFiles(w, id, brought) {
 		return
 	}
 	with := inMessage(files)
@@ -1118,12 +1122,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
 	}()
 	if err != nil {
-		s.dropFiles(files)
+		s.backFiles(c, brought)
 		refuse(w, wentOn(err))
 		return
 	}
 	if evs == nil { // it came twice at the same time
-		s.dropFiles(files)
+		s.dropFiles(brought)
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)

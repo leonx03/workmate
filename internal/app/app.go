@@ -159,6 +159,10 @@ type App struct {
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
+
+	adding  sync.Map                         // folders with files that are on their way to a sandbox
+	diskOf  func(string) (store.Disk, error) // for tests; nil is the system
+	brought func()                           // for tests: the files of a message are in their place
 }
 
 // States of the connection.
@@ -189,7 +193,7 @@ func Open(opt Options) (*App, error) {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
 	if opt.Admin == nil {
-		opt.Admin = realAdmin{}
+		opt.Admin = realAdmin{opt.Dir}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
@@ -587,7 +591,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks, hello.Files = a.moves.told(cfg.Folders), cfg.Cut, true, true
+	hello.Rights, hello.Cut, hello.Looks, hello.Files, hello.AnyFiles = a.moves.told(cfg.Folders), cfg.Cut, true, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()

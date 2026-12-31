@@ -59,7 +59,7 @@ There is no installer. The program that somebody downloaded asks **Put Workmate 
 | List of installed apps | Without a version or a size, because an update replaces only the program and would leave a wrong one there. Settings shows the version |
 
 - **Whole or not at all.** The files are first copied under another name. What fails is taken back, and one sentence says why: the disk is full, the Workmate in that place is in use, or the Start menu cannot be written. After a cut the question comes again, and Install makes it whole.
-- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update from a release lays the proved one beside the app.
+- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update lays the one beside the app that matches it.
 - **The mark of a download stays behind**, so Windows warns at the first start and not at each one from the Start menu.
 - **One at a time.** The window of the question opens the other program with `-open` and closes. That one waits until the first has ended.
 - **Only open it** does the same with the program where it is, and installs nothing. After that there are settings, so the question does not come back.
@@ -877,10 +877,12 @@ A step that needs administrator rights shows a prompt of Windows, and all waits 
 **The helper** is a program of its own, `workmate-admin.exe`, so that neither the window nor the network part ever has these rights (`internal/admin`).
 
 - The setup copies it to `Program Files`, where only an administrator can write and no other user can read, with the user, the place of Workmate and a public key. It makes one scheduled task without a time of its own, `\Workmate\Admin`. Starting that task needs no prompt.
+- **The helper has to match the app.** `check/build.sh` builds the helper first and puts its SHA-256 in the app (`admin.Mark`), in an own build as well as in a release. The setup reads the `workmate-admin.exe` beside the app once and compares that. Another one is not started, and the page says why. What was read is started from a new folder in the settings, by its real path, and held there so that nobody can write or move it until the setup is over.
+- An app that was built in another way has no such hash. It works, also with a helper that was set up before, but sets none up.
 - It starts with the first switch that goes on and ends with the last that goes off, or when Workmate ends.
 - It takes one connection on a named pipe: from this computer, from the same user, from the program file that was given at the setup, and with an answer to a new challenge that is signed with the key. The app looks in turn whether the other end is the helper in `Program Files`.
 - **An update** lays the new helper beside the app, once the new app works. The copy that was set up stays, until a version speaks another language with it. Then the next switch asks for the setup again, at the computer. A copy of Workmate in another place asks for that too.
-- **Remove the helper** in Settings takes the task, the program and the log away, after one prompt.
+- **Remove the helper** in Settings takes the task, the program and the log away, after one prompt. If the helper beside the app does not match, the copy in `Program Files` does it itself, which a person approved and only an administrator can change.
 
 What it does not stop is under [Safety](#safety).
 
@@ -1078,21 +1080,25 @@ An agent made that page, so it is not trusted:
 
 You can add files to a message with **+** beside it, or **Add files** at a new session, and paste an image from the clipboard. A message can also be only files. This works on every device and in the app window, for every model.
 
-- At most 10 files in a message and 10 MB for one file. The files in all messages together take at most 10 GB on the server, apart from the [shared files](#shared-files). When that is full, a new file is refused; deleting sessions makes room.
-- Until all files are on the server **✕** stops the sending. A file that takes longer than a really slow phone needs, stops by itself: a minute, and up to 7 minutes more for the largest one. The files and the words stay, and **Try again** sends them. What went wrong with a file stays beside the message until you remove it or send.
+- **There is no limit of Workmate** on the size of a file, on how many go with a message, or on how long they take. That is for a person: on a device that may approve, or in the window. A browser on a computer that runs agents can be used by an agent, so it keeps its limits: 10 files in a message and 10 MB for one, 10 GB of those together on the server, and 30 that wait. Shared files keep theirs too.
+- **A file goes in pieces** of 128 KB to 8 MB, as large as go in a second or two. The page, the server and the app each hold no more than a piece or a buffer of it. The state on the file itself says how far it is, such as `45% of 1.2 GB`. If the connection breaks it says `waits, 45%`, asks the server how much is there and goes on from that byte, by itself for about a minute and later with **Try again**. If the server started again meanwhile, the file begins anew.
+- Until all files are on the server **✕** stops the sending, and the message is only sent after that. The files and the words stay, and **Try again** goes on. What went wrong with a file stays beside the message until you remove it or send. Removing a file takes what there is of it off the server.
+- **The disk is the real border.** The server, and the app before it fetches, keep a twentieth of the disk free, and at most 1 GB, for what Workmate writes itself. A file that does not fit is refused before it is sent, with how much room there is. If the disk fills up meanwhile, the sending stops, what came goes away, and the page says so.
 - If the clipboard holds text too, only the text is pasted: a table also comes with a picture of itself.
 - PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
-- The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether a local model can, the page warns.
+- The agent gets the path of each file, and never what is in it. With one above 10 MB it hears to look only at the parts that it needs. Claude Code opens it with its own tool; Codex gets the images themselves too, up to 20 MB each and 40 MB together, because a message to it has a border. A larger one goes as a file, and the page says so before you send. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether a local model can, the page warns.
+- An image above 25 MB shows as a file, so that a phone does not load all of it.
+- A message that you change or send again names the files that the session has already. They are not sent a second time.
 - When a session goes to another model, that one hears the names of the earlier files and where they are.
-- If the connection breaks while the app fetches a file, it tries again, at most six times with pauses of a minute together. A try also ends when nothing comes in for 20 seconds, so a slow connection has the time it needs, up to 10 minutes for all files of a message. Meanwhile the session counts as busy, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
-- An app that is too old for this gets no message with files, because it would leave them out without a word.
+- If the connection breaks while the app fetches a file, it goes on from where it was. After six tries in a row without a new byte, with pauses of a minute together, it gives up. A try also ends when nothing comes in for 20 seconds. There is no limit on the whole. Meanwhile the session counts as busy and can be stopped, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
+- An app that is too old for this gets no message with files, because it would leave them out without a word. One from before files of any size gets no message with a file above 10 MB or with more than 10; the page says that before it sends them. An older server takes 10 files of 10 MB, and the page says that when you add one.
 
 **Where they are, and for how long:**
 
 | Place | How long |
 | --- | --- |
 | In the page | Until you send them. They are gone when the page loads again |
-| On the server, without a message | One hour, or until the server starts again. At most 30 of one device; then the oldest goes. Only that device can use them |
+| On the server, without a message, also half files | One hour after the device last brought something, or until the server starts again. Only that device can use them |
 | On the server, with a message | Until the session is deleted |
 | On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted, also if the folder is not linked any more |
 | In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. If removing fails, for example because Docker does not run, the app tries again at its next start, and so it does for a whole sandbox. The copy that the app makes on the way there goes at once |
@@ -2215,7 +2221,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
 | App on Windows | 34.0 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 2.0 MB | 40 MB |
-| App on Linux | 38.3 MB, measured on 30 December 2026, just before `logtail` below was left out too. That makes it about 38.0 MB. The parts below would add 2.4 MB | 40 MB |
+| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2238,7 +2244,12 @@ Two options of the compiler and the linker in that script make the app smaller t
 | `-gcflags=…/internal/...=-l`: our own small functions are called, and not copied to each place that uses them | 0.66 MB | 0.89 MB | A loop over each letter gets slower. So `internal/sift` is built as usual: it would take 1.7 times as long. Looking at commands (`internal/kinds`) took as long as before. A stack trace still names each function and line. The libraries are built as usual. `go version -m` shows only the last `-gcflags`, and not `-funcalign`, so look in the script for how a program was built |
 | `-funcalign=16`: a function begins at a multiple of 16 bytes and not 32 | 0.39 MB | 0.27 MB | Nothing that was measured: JSON and TLS differed by 4% or less, in both directions |
 
-On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. Wails asks by reflection for the methods of each service that an app hands it. Workmate hands it none, but because of that one lookup the linker keeps every exported method of every type in the app. The script builds with the files of Wails as they are, but for that line; nothing of it is unpacked or slower at the start. Whoever hands Wails a service gets an error at the start of the app, and has to take `drop_methods` out of the script. The script stops if Wails changed that line, or if something else in the app looks up methods like this. On Linux it saves nothing, as the library for D-Bus has the same lookup.
+That script also leaves out the lookup of methods by reflection, which saves 6.9 MB on Windows and 6.6 MB on Linux. Because of one such lookup the linker keeps every exported method of every type in the app. Two libraries have one:
+
+- **Wails** asks for the methods of each service that an app hands it. Workmate hands it none. Whoever does gets an error at the start of the app, and has to take that out of `drop_methods` in the script.
+- **The library for D-Bus**, on Linux, asks for the methods of what other programs may call: the icon in the tray and its menu, and the first app when a second one starts. The script gives it those by name, with a function that the library has for that. For anything else the library gives an error.
+
+The script builds with the files of both as they are, in the versions of `go.mod`, but for those lines. The changed files are only there while it builds, and nothing of it is unpacked or slower at the start. It stops if one of those lines changed, if Wails hands D-Bus something new, or if something else in the app looks up methods like this. `TestTheNamesForDBus` compares the names with what the library would find. `TestWhatOthersCall` calls all of them in the real app for Linux, also Quit in the menu, and starts it a second time. What it cannot see is a real desktop: how the icon looks, and whether the window really comes to the front.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
@@ -2430,7 +2441,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
 - **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command that a person gave and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
-- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along.
+- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along. Of any other version only the one that the new app names: with another one nothing is replaced or put ready, and if the app names none, it is replaced without its helper.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
 - **Never from a session**, also not to put a version ready. A command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves). If it is started all the same, it refuses when it sees that a session did so:
   - All that a session starts carries a sign: whatever agent it has, on Windows and Linux, and also a command that it gives to another computer. The app does not carry it, so what the app itself starts for a person can go on. There is no word or setting that lets a session through.

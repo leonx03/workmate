@@ -92,17 +92,48 @@ func Ready(app string, key ed25519.PublicKey) error {
 }
 
 // Setup asks a person, through the prompt of Windows, to set the helper up. app is the
-// program that may use it and key what it signs with.
-func Setup(helper, app string, key ed25519.PublicKey) error {
+// program that may use it and key what it signs with. The helper has to be the one that
+// belongs to this app, see Mark. It is started from a folder of its own in dir.
+func Setup(helper, dir, app string, key ed25519.PublicKey) error {
+	b, err := matching(helper, Mark)
+	if err != nil {
+		return err
+	}
 	me, err := mySID()
 	if err != nil {
 		return err
 	}
-	return elevated(helper, "setup", me, app, base64.StdEncoding.EncodeToString(key))
+	return starts(dir, b, func(file string) error {
+		return elevates(file, "setup", me, app, base64.StdEncoding.EncodeToString(key))
+	})
 }
 
 // Remove takes the helper, its task and its log away, after the same prompt.
-func Remove(helper string) error { return elevated(helper, "remove") }
+func Remove(helper, dir string) error {
+	at, err := place()
+	if err != nil {
+		return err
+	}
+	b, err := removes(helper, filepath.Join(at, program))
+	if err != nil {
+		return err
+	}
+	return starts(dir, b, func(file string) error { return elevates(file, "remove") })
+}
+
+// removes gives the program that takes the helper away: the one of this app, or else the
+// one that was set up. A person approved that one, and it lies where only an administrator
+// can write. So an app of another version can still take it away.
+func removes(helper, placed string) ([]byte, error) {
+	b, err := matching(helper, Mark)
+	if err == nil {
+		return b, nil
+	}
+	if own, e := readMost(placed); e == nil {
+		return own, nil
+	}
+	return nil, err
+}
 
 func mySID() (string, error) {
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -111,6 +142,9 @@ func mySID() (string, error) {
 	}
 	return u.User.Sid.String(), nil
 }
+
+// elevates is elevated. A test has another function here, so that Windows asks nobody.
+var elevates = elevated
 
 // elevated starts a program as administrator and waits for it. Windows asks a person.
 func elevated(file string, args ...string) error {
