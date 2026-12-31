@@ -3986,7 +3986,7 @@ const states = {
   }},
   'stop-below-old-server': {...led(), act: async p => { await pressStop(p, {old: true}); await pressBox(p, 'All 3'); await asksThis(p, 'Only this thread was stopped', 'Close'); await says(p, 'dialog[open]', 'older', 'Look at the slow start page', 'Write a file hello.txt'); if (/not be reached/.test(await p.locator('dialog[open]').textContent())) throw new Error('it blames the computer') }},
   'stop-below-fails': {...led(), act: async p => {
-    await pressStop(p, {no: {stop: [409, 'this computer is not reachable']}}); await pressBox(p, 'All 3'); await says(p, 'dialog[open] [role=alert]', 'Nothing was stopped. This computer is not reachable.'); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
+    await pressStop(p, {no: {stop: [409, 'this computer is not reachable']}}); await pressBox(p, 'All 3'); await says_(p, 'Nothing was stopped. This computer is not reachable.'); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
     await p.evaluate(() => { takes.no.stop = [500, 'the disk is full'] }); await pressBox(p, 'All 3'); await p.locator('dialog[open] [role=alert]', {hasText: 'It is not known whether all of them were stopped. The disk is full.'}).waitFor();
   }},
   'stop-below-many': {...led({}, {}, 14), act: async p => { await pressStop(p); await asksThis(p, 'Stop the 14 sessions below too?', 'All 15', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', '11 more') }},
