@@ -1821,8 +1821,8 @@ const stillIs = async p => { await p.emulateMedia({reducedMotion: 'no-preference
 // oldsAre compares the lines that stay of a list, each with the message right under it.
 const oldsAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log').evaluate(l => [...l.querySelectorAll('.old')].map(e => e.textContent + ' > ' + e.parentNode.nextElementSibling?.textContent)); if (is.join('\n') !== want.join('\n')) throw new Error(`the lines of the lists are “${is.join(' | ')}”, not “${want.join(' | ')}”`) };
 const oldEnd = [['text', {text: 'The start page takes 2 seconds now, and it was 9. The pull request is open.'}], ['done', {ms: 72e4}]], shutFive = {id: 4, tasks: five().map(({text}) => ({text, state: 'done'}))};
-const askLater = p => tells(p, {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}]);
-const atAsk = async p => { await calm(p); if (!await p.evaluate(() => document.activeElement.matches('.ask'))) throw new Error('the press does not go to the question'); await inSight(p, 'the question', p.locator('#log .ask')) };
+const askB1 = ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], askLater = (p, ...steps) => tells(p, {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ...steps);
+const atAsk = async p => { await calm(p); if (!await p.evaluate(() => document.activeElement.matches('.ask'))) throw new Error('the line does not go to the question'); await inSight(p, 'the question', p.locator('#log .ask')) };
 const toEndOf = async p => { await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); await calm(p) };
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
@@ -3443,13 +3443,13 @@ const states = {
     await blockIs(p, '▸ Step 3 of 5: Let subagents look at it'); await p.locator('.unfold').click(); await blockIs(p, ...fiveRows.slice(0, 2), 'needs Let subagents look at it', '▸ 3 subagents: 1 asks you, 1 at work, 1 done', ...fiveRows.slice(4));
     await p.locator('.unfold.hot').click(); if (!await p.evaluate(() => document.activeElement.matches('.ask'))) throw new Error('the line does not go to the question'); await inSight(p, 'the question', p.locator('#log .ask')); await toEndOf(p);
   }},
-  // One that asks only after its line was drawn: a press goes to its question all the same.
+  // One that asks only after its line was drawn: the line leads to its question all the same.
   'steps-subagent-asks-later': {...stepped(five().map(t => ({...t, state: t.state === 'busy' ? 'todo' : t.state})), {now: doing(12, '', '', 0, ...helpers.slice(0, 2))}, ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}]), act: async p => {
-    const line = p.locator('.unfold', {hasText: '2 subagents'}); await line.waitFor(); await askLater(p); await line.click(); await atAsk(p); await toEndOf(p);
+    const line = p.locator('.unfold', {hasText: '2 subagents'}); await line.waitFor(); await askLater(p, askB1); await line.click(); await atAsk(p); await toEndOf(p);
   }},
-  'steps-subagents-ask-later': {...stepped([], {now: doing(4, '', '', 0, ...helpers.slice(0, 2))}, ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}]), act: async p => {
-    const row = p.locator('.block button.t', {hasText: helpers[0].name}); await row.waitFor(); await askLater(p); await row.click(); await atAsk(p);
-    await tells(p, {state: 'running', now: doing(4, '', '', 0, ...helpers.slice(0, 2))}, ['answer', {id: 'q8', ok: true, by: 'phone'}]); await row.click(); await goes(p, 's/s3/b1', 'one that asks no more'); await p.goBack(); await p.locator('#log > .block').waitFor(); await toEndOf(p);
+  // A press on one subagent opens it, also when it asks something. Its question stands there.
+  'steps-subagents-ask-later': {...stepped([], {now: doing(4, '', '', 0, ...helpers.slice(0, 2))}, ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}], askB1), act: async p => {
+    const row = p.locator('.block button.t', {hasText: helpers[0].name}); await row.waitFor(); await askLater(p); await row.click(); await goes(p, 's/s3/b1', 'one that asks'); await inSight(p, 'its question', p.locator('#log .ask', {hasText: 'npm test'}));
   }},
   'steps-stopped': {...stepped(five(), {state: 'idle', now: {...ended('Stopped', ...forStep(sub('b1', helpers[0].name, 'stopped', 4, 90), helpers[2]))}}, ['halt', {by: 'phone'}], ['done', {ms: 72e4}]), act: async p => {
     await blockIs(p, ...fiveRows.slice(0, 2), 'stop Let subagents look at it (Stopped)', '▸ 2 subagents: 1 stopped, 1 done', ...fiveRows.slice(4)); await stillIs(p);

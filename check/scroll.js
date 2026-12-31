@@ -212,9 +212,9 @@ const cases = {
   'rotates': async t => { // a phone that is turned, and back: what was read stays in sight, at the same place from the top
     const {width, height} = t.p.viewportSize(), at = () => t.do(() => { const l = document.getElementById('log').getBoundingClientRect(); return [...document.querySelectorAll('#log > .a, #log > .u')].filter(e => e.checkVisibility()).map(e => [e.textContent.slice(0, 14), e.getBoundingClientRect().top - l.top, e.getBoundingClientRect().bottom - l.top, l.height]) });
     for (const px of [700, 2000]) {
-      await t.rest(); await t.do(async ([px]) => { W.up(px); await new Promise(r => setTimeout(r, 200)); W.marks = null }, px);
+      await t.rest(); await t.do(async ([px]) => { W.up(px); await W.frames(2); W.marks = null }, px); // and right after a scroll
       const was = (await at()).filter(([, a, b, h]) => b > 0 && a < h).sort((x, y) => Math.min(y[2], y[3]) - Math.max(y[1], 0) - Math.min(x[2], x[3]) + Math.max(x[1], 0))[0];
-      for (const size of [{width: height, height: width}, {width, height}]) { await t.p.setViewportSize(size); await t.do(() => new Promise(r => setTimeout(r, 250))); const [, a, b, h] = (await at()).find(([k]) => k === was[0]) || [0, 9999, 9999, 0]; t.log = [...t.log || [], `${px}: ${was[0]} ${Math.round(was[1])} > ${Math.round(a)}..${Math.round(b)} of ${h}`]; t.must(b > 0 && a < h, `${px} px up, what was read is out of sight: ${Math.round(a)} to ${Math.round(b)} of ${h}`) }
+      for (const size of [{width: height, height: width}, {width, height}]) { await t.p.setViewportSize(size); await t.p.waitForFunction(w => innerWidth === w, size.width); await t.do(() => W.frames(12)); const [, a, b, h] = (await at()).find(([k]) => k === was[0]) || [0, 9999, 9999, 0]; t.log = [...t.log || [], `${px}: ${was[0]} ${Math.round(was[1])} > ${Math.round(a)}..${Math.round(b)} of ${h}`]; t.must(b > 0 && a < h, `${px} px up, what was read is out of sight: ${Math.round(a)} to ${Math.round(b)} of ${h}`) }
     }
     if (process.env.SAY) console.log(t.log.join('\n'));
   },

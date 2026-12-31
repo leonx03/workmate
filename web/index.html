@@ -1483,15 +1483,14 @@ function drawSteps(s) {
   let asked = '';
   const act = f => () => { const now = rowOf(id); f(openIn(now)); keeps(() => drawSteps(now)); const to = asked; asked = ''; if (to && toAsk(to)) return; if (document.activeElement === document.body) (box.querySelector('[data-k="all/0"]') || box).focus({preventScroll: true}) };
   const more = (key, text, on, f, cls = '') => el('button', {class: 'unfold' + cls, 'data-k': key, 'aria-expanded': String(!!on), onclick: act(f)}, el('span', {}, text));
-  // A press can come after what was drawn, so it looks who asks at that moment.
-  const asksNow = sub => subsOf(rowOf(id)).some(x => x.id === sub && x.state === 'asking');
-  const subOf = x => stepRow({text: x.name || 'Subagent', state: {running: 'busy', asking: 'needs', failed: 'stuck', stopped: 'stop'}[x.state] || 'done', note: x.state === 'done' ? '' : x.said, still: !turns, since: turns && /^(running|asking)$/.test(x.state) && x.since, key: 'sub/' + x.id, opens: () => asksNow(x.id) && toAsk(x.id) || go(subAt(id, x.id))});
+  const subOf = x => stepRow({text: x.name || 'Subagent', state: {running: 'busy', asking: 'needs', failed: 'stuck', stopped: 'stop'}[x.state] || 'done', note: x.state === 'done' ? '' : x.said, still: !turns, since: turns && /^(running|asking)$/.test(x.state) && x.since, key: 'sub/' + x.id, opens: () => go(subAt(id, x.id))});
   // Of subagents under a step, or under the list, one line. Of one that asks something that line is hot and leads to the question.
+  // A press can come after what was drawn, so it looks who asks at that moment.
   const helpers = (all, key) => {
     if (!all.length) return '';
     const n = k => all.filter(x => k.includes(x.state)).length, ask = all.find(x => x.state === 'asking'), on = open.subs.has(key);
     const says = n(['done']) === all.length ? 'all done' : [[n(['asking']), n(['asking']) > 1 ? 'ask you' : 'asks you'], [n(['running']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done']].filter(([n]) => n).map(x => x.join(' ')).join(', ');
-    return el('div', {class: 'subs', 'data-k': 'in/' + key}, more('subs/' + key, `${many(all.length, 'subagent')}: ${says}`, on, o => { if (!o.subs.delete(key)) o.subs.add(key); const {under, rest} = helpersIn(rowOf(id)), x = (key === 'rest' ? rest : under[key])?.find(x => asksNow(x.id)); if (x) asked = x.id }, ask ? ' hot' : ''), on ? el('ul', {'data-k': 'who/' + key}, ...all.map(subOf)) : '');
+    return el('div', {class: 'subs', 'data-k': 'in/' + key}, more('subs/' + key, `${many(all.length, 'subagent')}: ${says}`, on, o => { if (!o.subs.delete(key)) o.subs.add(key); const {under, rest} = helpersIn(rowOf(id)), x = (key === 'rest' ? rest : under[key])?.find(x => x.state === 'asking'); if (x) asked = x.id }, ask ? ' hot' : ''), on ? el('ul', {'data-k': 'who/' + key}, ...all.map(subOf)) : '');
   };
   // Of a long list four show, from the first one that is not finished. What is before and after that is one line.
   const some = (all, over, draw, what) => {
@@ -3715,13 +3714,11 @@ function sightOf(log, along) {
   for (const d of [ses.pressed && inBox(ses.pressed, log) && ses.pressed.closest('#log > *'), ses.pressed, replyShows(log) && ses.reply.d]) if (d) all.unshift([d, d.getBoundingClientRect().top, Infinity]);
   return all.sort((a, b) => (b[2] === Infinity) - (a[2] === Infinity) || rank(a) - rank(b) || (rank(a) ? a[1] - b[1] : b[2] - a[2]));
 }
-// reads keeps which line is in the middle of what somebody reads, once they stop scrolling, and readsOn
-// brings it back there when the conversation got another width, as when a phone is turned.
+// reads keeps which line is in the middle of what somebody reads, at each scroll, because a phone can be
+// turned right after it. readsOn brings that line back there when the conversation got another width.
 function reads(log) {
-  const mine = ses; clearTimeout(mine.rests); mine.rests = setTimeout(() => {
-    if (ses !== mine || mine.along || mine.wideAt !== log.clientWidth) return;
-    const e = sightOf(log)[0]?.[0], r = e?.getBoundingClientRect(), b = log.getBoundingClientRect(), y = r && Math.max(r.top, b.top, Math.min(r.bottom, b.top + b.height / 2)); mine.read = e && {e, at: (y - r.top) / r.height, from: (y - b.top) / b.height};
-  }, 100);
+  if (ses.along || ses.wideAt !== log.clientWidth) return;
+  const e = sightOf(log)[0]?.[0], r = e?.getBoundingClientRect(), b = log.getBoundingClientRect(), y = r && Math.max(r.top, b.top, Math.min(r.bottom, b.top + b.height / 2)); ses.read = e && {e, at: (y - r.top) / r.height, from: (y - b.top) / b.height};
 }
 function readsOn(log) {
   const {e, at, from} = ses.read || {}; if (!e?.isConnected || !e.checkVisibility()) return;
