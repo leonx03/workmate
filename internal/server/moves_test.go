@@ -683,6 +683,12 @@ func TestWhatIsInTheWayOfAMove(t *testing.T) {
 		"tools under both names": {
 			func(m *moving) { m.tool([]string{"w/shop/deep"}, []string{"w/store/site"}) },
 			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
+		"a tool under the new name": {
+			func(m *moving) { m.tool([]string{"w/store/site"}, nil) },
+			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
+		"a tool that is off under the new name": {
+			func(m *moving) { m.tool([]string{"w"}, []string{"w/store"}) },
+			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
 		"another start under the new name": {
 			func(m *moving) { m.srv.starts.set("w/store", &wire.Start{Place: wire.Sandbox}) },
 			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayStart, Folder: "w/store"}} }},
@@ -1072,10 +1078,10 @@ func TestToolsMoveAlong(t *testing.T) {
 	if on, not := m.toolFolders(); !slices.Equal(on, []string{"w/store", "w/shopping"}) || !slices.Equal(not, []string{"w/store/deep"}) {
 		t.Error(on, not)
 	}
-	// A folder that gets a name with a tool has that tool from then on, and says so before.
+	// Where a tool has a choice already no folder comes, by another name or to another place.
 	m = newMoving(t)
-	m.tool([]string{"w/store"}, nil)
-	if look := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: shopNow}); look.Along.Tools != 0 || look.Joins != (wire.Along{Tools: 1}) || len(look.InWay) != 0 {
+	m.tool([]string{"w/deep/shop"}, nil)
+	if look := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/deep/shop"}); !slices.Equal(look.InWay, []wire.InWay{{What: wire.WayTool, Folder: "w/deep/shop"}}) {
 		t.Fatalf("%+v", look)
 	}
 	// With a file that cannot be read there are no tools, and a folder still moves.
@@ -1090,11 +1096,11 @@ func TestToolsMoveAlong(t *testing.T) {
 	}
 }
 
-// What a tool had there before a folder came stays there when the folder goes back.
+// What somebody chose for the new name while the folder was on its way stays there when it goes back.
 func TestToolsStayWithTheirName(t *testing.T) {
 	m := newMoving(t)
-	m.tool([]string{"w/store/site"}, nil)
 	m.hold(id1, shop, shopNow)
+	m.tool([]string{"w/store/site"}, nil)
 	m.must(done(id1, shopNow))
 	back := wire.MoveAsk{Do: wire.MoveHold, ID: id2, From: shopNow, To: shop, Knows: true, Back: id1}
 	if x := m.must(back); !x.Held || x.Along.Tools != 0 || !slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return s.Kind == "tool" && s.Name == "Notes" && s.Folder == "w/store/site" }) {

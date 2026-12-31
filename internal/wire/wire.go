@@ -2199,7 +2199,7 @@ const (
 	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
-	WayTool    = "tool"    // both names have choices for tools
+	WayTool    = "tool"    // the new name has choices for tools already
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
 )
 

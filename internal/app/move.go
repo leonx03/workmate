@@ -1204,7 +1204,7 @@ func hurdlesOf(in []wire.InWay) (list []Hurdle) {
 		case wire.WayStart:
 			h.Text = "New sessions begin with something else in " + x.Folder + " already, on another computer or from before. Make that the same first."
 		case wire.WayTool:
-			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already, and for the present name too. Take one of them away first."
+			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already. Take those away there first, in the Workmate window on a computer, or choose another name or place."
 		case wire.WayName:
 			h.Text = "The present name and " + x.Folder + " are in each other, because two linked folders have one name. Choose another name or place."
 		default:

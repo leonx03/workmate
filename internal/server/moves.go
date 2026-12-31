@@ -747,8 +747,7 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 		out = append(out, wire.InWay{What: wire.WayName, Folder: x.As})
 	default:
 		out = append(append(out, s.notes.clash(x.Name, x.As, x.Stay)...), s.starts.clash(x.Name, x.As, x.Stay)...)
-		along, _ := s.toolGoes(x.Name, x.Stay, "", "")
-		if there, _ := s.toolGoes(x.As, nil, "", ""); along > 0 && there > 0 {
+		if there, _ := s.toolGoes(x.As, nil, "", ""); there > 0 { // the folder would get those tools
 			out = append(out, wire.InWay{What: wire.WayTool, Folder: x.As})
 		}
 	}
