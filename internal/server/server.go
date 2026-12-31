@@ -837,7 +837,9 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
 }
 
-func off(w http.ResponseWriter) { http.Error(w, "this computer is not reachable", http.StatusConflict) }
+var errAway = refusal{http.StatusConflict, "this computer is not reachable"}
+
+func off(w http.ResponseWriter) { refuse(w, errAway) }
 
 func (s *Server) linkOf(computer string) *link {
 	s.mu.Lock()
@@ -1197,7 +1199,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && sum.Role != "" && sum.Alone >= maxAlone {
+	if len(evs) > 0 && (sum.Role != "" && sum.Alone >= maxAlone || stoppedLead(sum) && sum.Halter != wire.Coordinator) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1421,32 +1423,53 @@ func (s *Server) endStopped(l *link, id string) error {
 	return nil
 }
 
+// stopTurn stops a session, and with below also those below it. Then it answers which of them it could
+// not reach.
 func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Below bool }
+	if r.ContentLength != 0 && !read(w, r, 1<<10, &q) {
+		return
+	}
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
-	l := s.linkOf(sum.Computer)
-	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 {
-		off(w)
-		return
-	}
-	defer s.unland(sum)
-	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
-		evs, err := s.haltFor(sum, c.name)
+	if q.Below {
+		left, err := s.stopBelow(sum, c.name)
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		reply(w, map[string]any{"left": left})
+		return
+	}
+	if err := s.stopOne(sum, c.name); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopOne is what Stop of a person does for one session.
+func (s *Server) stopOne(sum wire.Session, by string) error {
+	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
+	l, waits := s.linkOf(sum.Computer), sum.Role == wire.Lead && !busy(sum)
+	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 && !waits {
+		return errAway
+	}
+	defer s.unland(sum)
+	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
+		evs, err := s.haltFor(sum, by)
+		if err != nil {
+			return err
 		}
 		if len(evs) > 1 {
 			s.pushEvents(sum.ID, evs)
 			if sum.Parked { // something can wait behind it, and that goes nowhere by itself
 				if len(s.store.Halting(sum.ID)) > 0 {
 					if err := s.endStopped(l, sum.ID); err != nil {
-						fail(w, err)
-						return
+						return err
 					}
 				}
 				s.deliverAgain(sum.ID)
@@ -1455,40 +1478,58 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 			if sum.Role != "" { // what waited for it can be told now
 				s.tellHeld(sum.Computer)
 			}
-			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		}
 		s.pushEvents(sum.ID, evs) // it went on just now
 		if l == nil {
-			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		}
 	}
-	if err := s.halt(l, sum.ID, c.name); err != nil {
-		fail(w, err)
-		return
+	if err := s.halt(l, sum.ID, by); err != nil {
+		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if waits { // no end of a turn follows, and what waited for it does not come any more
+		s.tellHeld(sum.Computer)
+		s.report(sum.ID)
+	}
+	return nil
 }
 
-// atWork refuses what cannot be done to a session while its agent works. A
-// computer that is off does not count: it may never come back.
+// atWork refuses what cannot be done to a session while its agent works.
 func (s *Server) atWork(w http.ResponseWriter, sum wire.Session) bool {
-	if (sum.State == wire.Running || sum.State == wire.Asking) && (s.linkOf(sum.Computer) != nil || sum.Parked && s.heldFor(sum.Computer)) {
-		http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
-		return true
+	if !s.works(sum) {
+		return false
 	}
-	return false
+	http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
+	return true
+}
+
+// works reports whether the agent of a session works. A computer that is off does not count: it may
+// never come back.
+func (s *Server) works(x wire.Session) bool {
+	return busy(x) && (s.linkOf(x.Computer) != nil || x.Parked && s.heldFor(x.Computer))
 }
 
 func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ OK bool }
+	var q struct{ OK, Below bool }
 	if !read(w, r, 1<<10, &q) {
 		return
 	}
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if q.Below {
+		if !q.OK { // each of them is taken back by itself
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if err := s.archiveBelow(sum, c.name); err != nil {
+			fail(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if q.OK && s.atWork(w, sum) {
@@ -1504,15 +1545,20 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 			fail(w, err)
 			return
 		}
-		s.pushEvents(sum.ID, evs)
-		s.moved(sum, q.OK)
-		s.unland(sum)
-		if q.OK {
-			s.adminDrop(s.linkOf(sum.Computer), sum.ID)
-			s.deskDrop(sum.ID)
-		}
+		s.archived(sum, evs, q.OK)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// archived does what follows once a person put a session away, or took it back. Sum is from before that.
+func (s *Server) archived(sum wire.Session, evs []wire.Event, away bool) {
+	s.pushEvents(sum.ID, evs)
+	s.moved(sum, away)
+	s.unland(sum)
+	if away {
+		s.adminDrop(s.linkOf(sum.Computer), sum.ID)
+		s.deskDrop(sum.ID)
+	}
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller) {
