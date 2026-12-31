@@ -295,6 +295,8 @@ const asksThis = async (p, title, ...keys) => {
   if (now.join(' | ') !== [title, ...keys].join(' | ')) throw new Error(`the box is “${now.join(' | ')}”`); if (await p.locator('dialog[open]').count() !== 1) throw new Error('there is more than one box');
 };
 const pressBox = async (p, name) => { await p.waitForTimeout(550); await p.locator('dialog[open]').getByRole('button', {name, exact: true}).click() }, boxGone = p => p.locator('dialog[open]').waitFor({state: 'detached'});
+// waitsRest is until the server took the stop. Before that the box has the same title and another button.
+const waitsRest = p => p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor();
 // dropsLink takes the computer of the lead away, with its rows as they were. twiceOn presses twice at one place, as fast as somebody who presses double.
 const dropsLink = p => p.evaluate(() => on.state({...state, computers: state.computers.map(c => c.id === 'c1' ? {...c, online: false, seen: Date.now()} : c)}));
 const twiceOn = async (p, where) => { const r = await where.boundingBox(); await p.mouse.dblclick(r.x + r.width / 2, r.y + r.height / 2) };
@@ -4113,9 +4115,9 @@ const states = {
   'archive-below-busy': {...led(), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p) }},
   'archive-below-busy-all': {...led(), act: async p => { await pressAway(p); await pressBox(p, 'Stop and archive all 3'); await boxGone(p); await sentThis(p, 'm0 stop {"below":true}', 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
   'archive-below-busy-one': {...led(), act: async p => { await pressAway(p); await pressBox(p, 'Stop and archive only this one'); await boxGone(p); await sentThis(p, 'm0 stop', 'm0 archive {"ok":true}'); await awayNow(p, 'm0') }},
-  'archive-below-waits': {...led(), act: async p => { await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await asksThis(p, 'Stopping, then archiving…', 'Do not archive'); await p.waitForFunction(() => rowOf('s3').state === 'idle'); await says(p, 'dialog[open]', 'Nothing is archived yet', 'Write a file hello.txt', 'asks you'); await sentThis(p, 'm0 stop {"below":true}') }},
+  'archive-below-waits': {...led(), act: async p => { await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await waitsRest(p); await asksThis(p, 'Stopping, then archiving…', 'Do not archive'); await p.waitForFunction(() => rowOf('s3').state === 'idle'); await says(p, 'dialog[open]', 'Nothing is archived yet', 'Write a file hello.txt', 'asks you'); await sentThis(p, 'm0 stop {"below":true}') }},
   'archive-below-waits-closed': {...led(), act: async p => { // who closes it calls the archiving off, and hears that
-    await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await pressBox(p, 'Do not archive'); await boxGone(p); await p.locator('#note').getByText('Nothing was archived. What was stopped stays stopped.').waitFor(); await p.evaluate(() => on.session({...rowOf('s2'), state: 'idle'})); await p.waitForTimeout(300); await sentThis(p, 'm0 stop {"below":true}');
+    await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await waitsRest(p); await pressBox(p, 'Do not archive'); await boxGone(p); await p.locator('#note').getByText('Nothing was archived. What was stopped stays stopped.').waitFor(); await p.evaluate(() => on.session({...rowOf('s2'), state: 'idle'})); await p.waitForTimeout(300); await sentThis(p, 'm0 stop {"below":true}');
   }},
   'archive-below-no-rest': {...led(), act: async p => { // one goes on, or asks something again
     await pressAway(p, {stays: ['s2']}); await p.evaluate(() => { restFor = 400 }); await pressBox(p, 'Stop and archive all 3'); await says_(p, 'Nothing was archived. This did not come to rest: Write a file hello.txt.'); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Only this one', 'Cancel'); await sentThis(p, 'm0 stop {"below":true}');
@@ -4133,11 +4135,11 @@ const states = {
   }},
   // The computer goes off while the page waits for rest, so nobody knows whether the work there ended.
   'archive-below-drops': {...led(), act: async p => {
-    await pressAway(p, {stays: ['m0', 's2', 's3']}); await pressBox(p, 'Stop and archive all 3'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout');
+    await pressAway(p, {stays: ['m0', 's2', 's3']}); await pressBox(p, 'Stop and archive all 3'); await waitsRest(p); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout');
     await asksThis(p, 'Archive the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Write a file hello.txt', 'Look at the slow start page', 'desktop is not reachable', 'may go on'); await sentThis(p, 'm0 stop {"below":true}');
   }},
   'archive-below-drops-one': {...led(), act: async p => {
-    await pressAway(p, {stays: ['m0']}); await pressBox(p, 'Stop and archive only this one'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout of the webshop, from the first sketch to the last test.'); await sentThis(p, 'm0 stop');
+    await pressAway(p, {stays: ['m0']}); await pressBox(p, 'Stop and archive only this one'); await waitsRest(p); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout of the webshop, from the first sketch to the last test.'); await sentThis(p, 'm0 stop');
   }},
   ...Object.fromEntries([['', {}], ['-wide', {on: 'phone', width: 390, height: 844}]].map(([name, size]) => ['archive-below-twice' + name, {...led(), ...size, act: async p => {
     await setsTakes(p); await press('Archive or delete')(p); await twiceOn(p, p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true})); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p);
