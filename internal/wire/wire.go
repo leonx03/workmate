@@ -51,6 +51,28 @@ const (
 // did not get it yet, and Why says the reason.
 const GaveBack = "gaveback"
 
+// AskAgain is the question of an app for what was asked of a session, because the agent of this
+// account and model just shortened its conversation. Again is the answer, or nothing.
+type AskAgain struct {
+	Session string `json:"session"`
+	Account string `json:"account"`
+	Model   string `json:"model,omitempty"`
+}
+
+// Again is what an agent gets again: Text, and as in a GaveBack how many messages stand in it after
+// the first one and who leads. Files says that one of them came with files, and the app then says
+// where those are.
+type Again struct {
+	Text  string `json:"text"`
+	More  int    `json:"more,omitempty"`
+	From  string `json:"from,omitempty"`
+	Files bool   `json:"files,omitempty"`
+}
+
+// MostAgain is how many characters such a text has at most, with what the app adds. Claude Code
+// leaves out the end of 12,000.
+const MostAgain = 9000
+
 // Halt is a person who stops what a session does. The server keeps it before the
 // computer hears of it, so that nothing of that goes on after a crash. ID is that of the
 // Stop, if it is for a turn that the agent began by itself.
@@ -1175,6 +1197,8 @@ type Command struct {
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
 
+	Again *Again `json:"again,omitempty"` // with a message: what the agent did not get back since the last summary
+
 	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
 
 	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
@@ -1821,6 +1845,8 @@ type Hello struct {
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
+
+	Again bool `json:"again,omitempty"` // it gives an agent again what was asked after a summary, and knows Command.Again
 }
 
 // Admin is how administrator rights stand on a computer with Windows.

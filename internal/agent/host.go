@@ -346,6 +346,7 @@ type turn struct {
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
 	wakes               bool      // no turn at all: the agent only has to be there
 	job                 *Job      // to start a new agent with, if this one ends before it got the message
+	again               *Again    // the Again of that job, also for the agent that is started for this message
 	since, said         time.Time // when the message came in, and when the agent could have it
 	joins               bool      // it may join the turn that runs
 	told                *Reach    // what the app knows of that
@@ -548,6 +549,9 @@ func (h *Host) give(j Job, t turn) error {
 
 func (h *Host) giveLocked(j Job, t turn) error {
 	r := h.all[j.Session]
+	if j.History == "" { // else that has it all
+		t.again = j.Again
+	}
 	used := false
 	defer func() {
 		if j.Box != nil && !used {
@@ -617,11 +621,16 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	if j.Conversation == "" && j.History != "" {
 		said := j.History
 		if j.Earlier != "" {
-			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
+			said += "\n\n" + EarlierFiles(j.Earlier)
 		}
 		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(&t)
+}
+
+// EarlierFiles says where the files of earlier messages are.
+func EarlierFiles(folder string) string {
+	return "(The files that were added earlier are in " + folder + ", each in a folder of its own.)"
 }
 
 func (h *Host) start(j Job) (*run, error) {

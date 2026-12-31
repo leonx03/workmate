@@ -45,6 +45,28 @@ func (s *Store) Questions(id string, before int64, skip ...int64) (list []Questi
 	return list, err
 }
 
+// Shortened reports whether the agent made a summary of its conversation, and did not get back what
+// was asked since then.
+func (s *Store) Shortened(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.short
+}
+
+// shortens follows that.
+func (s *session) shortens(ev wire.Event) {
+	switch {
+	case ev.Kind == wire.Compacted && ev.OK && ev.By != "Workmate": // else only the row of a conversation that began anew
+		s.short = true
+	case ev.Kind == wire.GaveBack && ev.OK, ev.Kind == wire.Agent && ev.ID != s.agent:
+		s.short = false
+	}
+}
+
 // asks reports whether a step has words of a person, or of the session that leads this one. A press
 // has none, and neither has what goes on with a turn.
 func asks(ev wire.Event) bool {

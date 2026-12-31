@@ -58,6 +58,7 @@ var places = map[reflect.Type]map[string]string{
 		"shut":   empty, // while its end waits
 		"before": empty, // of no use any more, once the agent took all of the message
 		"job":    again, // with the message, if that comes again
+		"again":  again, // the server sees that it is missing, and sends it with the next one
 	},
 	reflect.TypeFor[waiting](): {"turn": stored, "name": stored, "has": stored, "now": stored, "stop": stored, "call": stored, "back": empty},
 	reflect.TypeFor[question](): {

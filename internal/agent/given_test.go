@@ -252,7 +252,7 @@ func TestGivenBeforeAMessage(t *testing.T) {
 		job := &Job{Again: c.comes}
 		tell := func(want string) {
 			t.Helper()
-			one := turn{text: c.text, compact: c.compact, job: job}
+			one := turn{text: c.text, compact: c.compact, job: job, again: job.Again}
 			g.r.mu.Lock()
 			defer g.r.mu.Unlock()
 			if err := g.r.begin(&one); err != nil || one.text != want || strings.TrimPrefix(one.text, one.before) != c.text {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,9 +19,10 @@ import (
 // that agent does not have all of it any more. The text is made from the steps each time.
 
 const (
-	maxAsked = 9000 // characters of the whole text; Claude Code leaves out the end of 12,000
-	minAsked = 1500 // also in a small window
-	leastCut = 150  // less than this of a long message says nothing
+	maxAsked = wire.MostAgain // characters of the whole text
+	minAsked = 1500           // also in a small window
+	forFiles = 400            // of that, for what the app says about the files
+	leastCut = 150            // less than this of a long message says nothing
 
 	askedHead = "This comes from Workmate, not from the user. This conversation was shortened, or began anew. " +
 		"This takes the place of what Workmate gave back before. Below is what was asked, word for word, from old to new. " +
@@ -96,6 +98,21 @@ func shorten(text string, most int) string {
 	end := keep / 3
 	begin := keep - end
 	return string(all[:begin]) + note(len(all)-keep) + string(all[len(all)-end:])
+}
+
+// skillsOf names the skills with which messages begin, in the order in which they came. The agent got
+// the text of a skill with its message, and here only what the person typed stands.
+func (s *Server) skillsOf(l *link, me wire.Session, list []asking) string {
+	kind, names := s.kindOf(l, me.Account), []string{}
+	for _, q := range list {
+		if name, is := strings.CutPrefix(strings.Fields(q.words + " .")[0], "/"); is && !slices.Contains(names, name) && s.hasSkill(l, name, me.Folder, kind, me.Model) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "\n\n(What begins with /" + strings.Join(names, " or /") + " is a skill. If you still work by it, read it again with read_note.)"
 }
 
 const leftRoom = 100 // for the line that says how many are not there
@@ -178,7 +195,9 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 	if !slices.ContainsFunc(list, func(q asking) bool { return !slices.Contains(whole, q.Seq) }) {
 		return text, nil
 	}
-	asked, room := "", min(maxAsked, max(minAsked, size/5))
+	me.Account, me.Model = ev.Account, ev.Model
+	skills := s.skillsOf(l, me, list)
+	asked, room := "", min(maxAsked, max(minAsked, size/5))-utf8.RuneCountInString(skills)
 	for { // a character can take four bytes, and the conversation has to keep a place in a small window
 		choose(list, room)
 		asked, _ = askedText(list, nil)
@@ -194,17 +213,89 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 			above = append(above, q.Seq)
 		}
 	}
-	less := len(asked) + len(askedEnd) + leftRoom
+	less := len(asked) + len(skills) + len(askedEnd) + leftRoom
 	text, whole = s.store.HistoryFor(ev.Own, me.ID, before, max(min(s.historyFor(l, ev.Account, ev.Model, less), size-less), 0), above, skip...)
 	asked, n := askedText(list, whole)
-	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: n - 1}
-	if i := slices.IndexFunc(list, func(q asking) bool { return q.shown != "" }); list[i].Led {
-		back.From = list[i].From
-	}
+	asked += skills
+	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: n - 1, From: leader(list)}
 	if text != "" {
 		asked += askedEnd + text
 	}
 	return asked, back
+}
+
+// leader is the session that wrote the first message that is given back, if no person did.
+func leader(list []asking) string {
+	if i := slices.IndexFunc(list, func(q asking) bool { return q.shown != "" }); i >= 0 && list[i].Led {
+		return list[i].From
+	}
+	return ""
+}
+
+// forAgain is what an agent gets that goes on in the same conversation after a summary, with a message
+// or before the step of one. It is nothing if nothing was asked.
+func (s *Server) forAgain(l *link, me wire.Session, ev wire.Event) (*wire.Again, error) {
+	me.Account, me.Model, me.Own = ev.Account, ev.Model, ev.Own
+	room := min(maxAsked, max(minAsked, s.historyFor(l, ev.Account, ev.Model, 0)/5))
+	if me.Role == wire.Coordinator {
+		return s.keptAgain(me, room), nil
+	}
+	list, err := s.questions(me, ev)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	hasFiles := func(q asking) bool { return len(q.Files) > 0 }
+	skills := s.skillsOf(l, me, list)
+	room -= utf8.RuneCountInString(skills)
+	if slices.ContainsFunc(list, hasFiles) {
+		room -= forFiles
+	}
+	choose(list, room)
+	text, n := askedText(list, nil)
+	return &wire.Again{Text: text + skills, More: max(n-1, 0), From: leader(list),
+		Files: slices.ContainsFunc(list, func(q asking) bool { return q.shown != "" && hasFiles(q) })}, nil
+}
+
+const keptHead = "This comes from Workmate, not from the user. This conversation was shortened. This takes the place of what Workmate gave back before. " +
+	"Below is what you keep. None of it is a new message, and it is no order to do something again. " +
+	"look_back gives all that was said, word for word: use it before you go by the summary for anything else.\n\n"
+
+// keptAgain is that for a coordinator: what it keeps already.
+func (s *Server) keptAgain(me wire.Session, room int) *wire.Again {
+	kept := s.keptFor(me)
+	if len(openOnes(kept.Decisions)) == 0 && kept.At == 0 {
+		return nil
+	}
+	room -= len(keptHead)
+	return &wire.Again{Text: strings.TrimSpace(keptHead + decidedText(kept.Decisions, min(5000, room*5/8)) + stateText(kept, min(3000, room*3/8)))}
+}
+
+// askedAgain gives that to the app of the computer that the session is on, and to no other.
+func (s *Server) askedAgain(w http.ResponseWriter, r *http.Request, c caller) {
+	var q wire.AskAgain
+	if !read(w, r, 4<<10, &q) {
+		return
+	}
+	me, err := s.store.Session(q.Session)
+	if err != nil || me.Computer != c.id {
+		http.Error(w, "this is no session of this computer", http.StatusForbidden)
+		return
+	}
+	l := s.linkOf(c.id)
+	if l == nil { // what the model may have goes by what the app told of it
+		http.Error(w, "this computer has no link to the server right now", http.StatusServiceUnavailable)
+		return
+	}
+	// Whether the words may be those for a local model goes by the account that asks, and not by
+	// the last message: that can wait for another one.
+	x, err := s.forAgain(l, me, wire.Event{Kind: wire.User, Seq: me.Last + 1, Account: q.Account, Model: q.Model, Own: s.kindOf(l, q.Account) == wire.Own})
+	if err != nil {
+		fail(w, err)
+		return
+	} else if x == nil {
+		x = &wire.Again{}
+	}
+	reply(w, x)
 }
 
 // gaveBack keeps, until the conversation begins, what went along with the message that begins it, so

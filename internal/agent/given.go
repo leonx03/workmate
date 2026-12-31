@@ -170,8 +170,8 @@ func (r *run) packed(ok bool) {
 // message brings it if the server saw that it was missing. The caller holds the lock.
 func (r *run) before(t *turn) string {
 	x := r.given.late
-	if t.job != nil && t.job.Again != nil && t.job.History == "" {
-		x = t.job.Again
+	if t.again != nil {
+		x = t.again
 		x.n = r.given.n
 	}
 	if x == nil || x.Text == "" || r.given.has || t.compact || strings.HasPrefix(strings.TrimSpace(t.text), "/") { // a command stands alone
