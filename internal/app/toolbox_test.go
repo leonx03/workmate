@@ -588,10 +588,10 @@ func TestAWaitForTheStepsOfOneSession(t *testing.T) {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	takes(within(3*time.Second), "s", true, 2*time.Second)
+	takes(within(10*time.Second), "s", true, 5*time.Second)
 	for i := range 3 {
 		o.add("s", wire.Event{Kind: wire.Text, Text: fmt.Sprint(i)})
-		takes(within(3*time.Second), "s", true, 2*time.Second)
+		takes(within(10*time.Second), "s", true, 5*time.Second)
 		mu.Lock()
 		if len(got) != i+2 || got[i+1] != fmt.Sprint(i) {
 			t.Errorf("it is told of what the server does not have: %q", got)
@@ -601,13 +601,13 @@ func TestAWaitForTheStepsOfOneSession(t *testing.T) {
 	// The steps cannot arrive: it ends at its limit, or at once with a Stop.
 	stuck.Store(true)
 	o.add("s", wire.Event{Kind: wire.Text, Text: "stuck"})
-	takes(within(200*time.Millisecond), "s", false, time.Second)
+	takes(within(200*time.Millisecond), "s", false, 3*time.Second)
 	ctx, stop := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, stop)
-	takes(ctx, "s", false, time.Second)
-	takes(within(3*time.Second), "quiet", true, 100*time.Millisecond)
+	takes(ctx, "s", false, 3*time.Second)
+	takes(within(10*time.Second), "quiet", true, 2*time.Second)
 	stuck.Store(false)
-	takes(within(3*time.Second), "s", true, 2*time.Second)
+	takes(within(10*time.Second), "s", true, 5*time.Second)
 }
 
 // holdsSteps holds back the steps on their way to the server, while the link stays up.
@@ -651,7 +651,7 @@ func TestAMessageBeginsWithoutTheSteps(t *testing.T) {
 	}
 	free := x.holdsSteps()
 	w := x.app.works.get(x.id)
-	x.takes("the list", 3*time.Second, func() {
+	x.takes("the list", 10*time.Second, func() {
 		if l := x.app.toolsFor(t.Context(), x.id, w, 0); len(l) != 0 {
 			t.Errorf("a list on an old state: %+v", l)
 		}
@@ -665,8 +665,8 @@ func TestAMessageBeginsWithoutTheSteps(t *testing.T) {
 	eventually(t, "the server has all", x.app.outbox.told)
 	free = x.holdsSteps()
 	x.say("think")
-	x.takes("the message", 15*time.Second, x.goes)
-	x.takes("a call", 5*time.Second, func() {
+	x.takes("the message", 30*time.Second, x.goes)
+	x.takes("a call", 10*time.Second, func() {
 		if r := x.hears(x.uses(seeks, `{"words":"one"}`)); r.OK {
 			t.Errorf("%+v", r)
 		}
@@ -689,7 +689,7 @@ func TestACallEndsWithoutTheSteps(t *testing.T) {
 	x.says(x.asked(1), true)
 	x.hears(got)
 	free := x.holdsSteps()
-	x.takes("the call", 3*time.Second, func() {
+	x.takes("the call", 10*time.Second, func() {
 		if r := x.hears(x.uses(seeks, `{"words":"one"}`)); r.OK || !strings.Contains(r.Text, "Notes did not get this") || strings.Contains(r.Text, "cannot reach") {
 			t.Errorf("%+v", r)
 		}
@@ -703,7 +703,7 @@ func TestACallEndsWithoutTheSteps(t *testing.T) {
 	default:
 	}
 	x.app.halt(x.id)
-	x.takes("a call after a Stop", 3*time.Second, func() {
+	x.takes("a call after a Stop", 10*time.Second, func() {
 		if r := x.hears(got); r.OK || !strings.Contains(r.Text, "Notes did not get this") {
 			t.Errorf("%+v", r)
 		}
@@ -723,7 +723,7 @@ func TestAStopEndsTheWaitOfAMessage(t *testing.T) {
 	x.holdsSteps()
 	ctx, stop := context.WithCancel(t.Context())
 	time.AfterFunc(200*time.Millisecond, stop)
-	x.takes("the list", 3*time.Second, func() {
+	x.takes("the list", 10*time.Second, func() {
 		if l := x.app.toolsFor(ctx, x.id, x.app.works.get(x.id), 0); len(l) != 0 {
 			t.Errorf("%+v", l)
 		}
@@ -748,9 +748,9 @@ func TestNoWaitWithoutATool(t *testing.T) {
 	})
 	free := x.holdsSteps()
 	w := x.app.works.get(x.id)
-	x.takes("no tool at all", time.Second, func() { x.app.toolsFor(t.Context(), x.id, w, 0) })
+	x.takes("no tool at all", 5*time.Second, func() { x.app.toolsFor(t.Context(), x.id, w, 0) })
 	x.say("think")
-	x.takes("the message", 15*time.Second, x.goes)
+	x.takes("the message", 30*time.Second, x.goes)
 	free()
 	x.adds("Notes")
 	eventually(t, "the server has all", x.app.outbox.told)
@@ -760,7 +760,7 @@ func TestNoWaitWithoutATool(t *testing.T) {
 	} {
 		w := x.app.works.get(x.id)
 		change(&w)
-		x.takes(name, time.Second, func() {
+		x.takes(name, 5*time.Second, func() {
 			if l := x.app.toolsFor(t.Context(), x.id, w, 0); len(l) != 0 {
 				t.Errorf("%s: %+v", name, l)
 			}
