@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Prototype 501: steps and subagents</title>
+<style>
+/* ---- Taken over by value from web/index.html of Workmate ---- */
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+--edge:16px;--w:44rem;--in:1.1rem;--strip:44px}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;display:flex;height:100dvh;padding-bottom:var(--strip)}
+h1,h2,h3,h4,p,ul,ol,pre{margin:0}h2{font-size:15px}
+button,textarea{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.vh{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.head{display:flex;align-items:center;gap:10px;padding:6px var(--edge);min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+.head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.upto{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px var(--edge);flex:none;border-bottom:1px solid var(--line);font-size:14px}.upto:hover{background:var(--up)}.upto b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{white-space:nowrap;font-size:13px;color:var(--dim);flex:none}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on);padding:0 6px;font-weight:650}.st.asking::before{content:"!"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+.at{display:flex;align-items:center;gap:1ch;min-height:32px;padding:0 var(--edge);border-bottom:1px solid var(--line);font-size:13px;flex:none}.at b{flex:1;font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#log{flex:1 1 0;min-height:110px;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.a>*+*{margin-top:12px}.a ul{padding-left:var(--in)}.a li+li{margin-top:4px}.a ::marker{color:var(--dim)}.a code{background:var(--up);padding:0 4px;font:inherit}
+.ln>button,.ln>div.l{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln .g{text-align:center}.ln button .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim)}
+.stepsin{margin:0 0 0 10px;padding-left:12px;border-left:3px solid var(--line)}
+.end{width:100%;min-height:24px;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}.ask p{margin:4px 0 0}.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}.ask :focus-visible{outline-color:var(--on)}
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}.now.waits::before{content:"○"}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.mdl{font-size:14px;font-weight:400;gap:1.2ch;white-space:nowrap}
+.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}.cmp:focus-within{border-color:var(--ink)}
+.cmp textarea{height:44px;flex:1;outline:0;border:0;background:var(--bg);padding:10px 14px;resize:none;font-size:16px;line-height:1.4}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
+.chat{position:relative;display:inline-block;width:14px;height:10px;border:1.5px solid;margin:0 2px 3px 0;flex:none}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:4px 4px 0 0;border-color:currentcolor #0000}
+.tl{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;color:var(--dim)}#log>.tl{margin-bottom:3px}.tl button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;min-height:inherit}.tl button:hover{color:var(--ink)}
+#log>.turnline{margin:-8px 0 14px;display:flex;align-items:center;gap:1.2ch;min-height:32px;font-size:13px;color:var(--dim)}.turnline::after{content:"";flex:1;border-top:1px solid var(--line)}
+/* The columns beside the conversation, only to look at. */
+#side{width:60px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0;font-size:13px;font-weight:600}
+#side i{font-style:normal;width:44px;height:44px;display:grid;place-items:center;border:1.5px solid var(--line);font-weight:400}#side i.on{background:var(--ink);color:var(--bg);position:relative}#side i.on::before{content:"";position:absolute;left:-9.5px;top:-1.5px;bottom:-1.5px;width:4px;background:var(--z)}
+#sub{width:340px;flex:none;border-right:1px solid var(--line)}#sub .where{padding:8px var(--edge) 0;font-size:13px;color:var(--dim)}#sub h2{font-size:18px;padding:4px var(--edge) 14px;border-bottom:1px solid var(--line)}#sub h3{font-size:15px;padding:16px var(--edge) 8px}
+#threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line)}#threads h3{font-size:13px;font-weight:650;padding:14px var(--edge) 6px}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}.row b{font-weight:600;overflow-wrap:anywhere}.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}button.row:hover{background:var(--up)}
+.row.is{background:var(--up);box-shadow:inset 4px 0 var(--z)}#threads .sup{border-bottom:1px solid var(--line)}
+@media(max-width:1099px){#sub,#threads{display:none}}
+@media(max-width:700px){#side{display:none}.at{min-height:44px}
+.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}
+.cmp textarea{padding-inline:10px}}
+@media(min-width:701px){.back{display:none}}
+@media(pointer:coarse),(max-width:700px){:root{--strip:52px}.ln>button{min-height:44px}.tl{min-height:44px}}
+
+/* ---- New: the block with the steps ---- */
+.plan{background:var(--side);border-radius:10px;padding:12px 14px}#log>.plan{margin:18px 0}
+.plan ol{list-style:none;margin:0;padding:0}
+.steps{font-size:14px;line-height:22px}
+/* The mark, the text, and a place for the time that is always kept free: a line does not wrap anew when its clock begins. */
+.steps>li{display:grid;grid-template-columns:16px minmax(0,1fr) 5ch;gap:0 11px;padding:4px 0}
+.mk{width:16px;height:16px;margin:3px 0;display:block;fill:none;stroke:var(--dim)}
+.mk .full{fill:var(--dim);stroke:none}.mk .chk{stroke:var(--side);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.mk.busy{animation:turn 1.1s linear infinite}.mk.busy .ring{stroke:var(--line)}.mk.busy .arc{stroke:var(--ink);stroke-linecap:round}@keyframes turn{to{transform:rotate(360deg)}}
+.mk.stuck .full,.mk.asking .full{fill:var(--hot)}.mk.stuck path,.mk.asking path{stroke:var(--on);stroke-width:2;stroke-linecap:round}.mk.failed{stroke:var(--hott)}.mk.stopped .sq{fill:var(--dim);stroke:none}
+.plan time{font-size:13px;color:var(--dim);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tx{overflow-wrap:anywhere}.done>.tx>.t,.done .nm{color:var(--dim);text-decoration:line-through}
+.wd{color:var(--hott);font-weight:650}.nt{font-size:13px;line-height:20px;color:var(--dim);padding:2px 0 4px}
+/* The subagents. The fold is smooth, so what is under it glides and does not jump. */
+.subs{grid-column:2/-1}.fold{display:grid;grid-template-rows:1fr;transition:grid-template-rows .22s,visibility .22s}.fold.shut{grid-template-rows:0fr;visibility:hidden}.fold>ol{overflow:hidden;min-height:0;display:grid;grid-template-columns:16px fit-content(46%) minmax(0,1fr) 5ch;column-gap:12px;font-size:13px;line-height:20px}
+.fold li{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.sb{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:start;align-content:center;min-height:30px;padding:4px 0}.sb:hover{background:var(--up)}.sb:focus-visible,.fh:focus-visible{outline-offset:-2px}
+.sb .mk{width:14px;height:14px}.nm{overflow-wrap:anywhere}.do{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.failed .do{color:var(--hott);white-space:normal;overflow-wrap:anywhere}
+.you{background:var(--hot);color:var(--on);font-weight:650;padding:0 6px;margin-right:1ch}
+.fh{display:flex;align-items:center;gap:0 1ch;width:100%;min-height:30px;font-size:13px;color:var(--dim)}.fh:hover{color:var(--ink)}.fh::before{content:"▸";width:1ch;flex:none}.fh[aria-expanded=true]::before{content:"▾"}.fh .bad{font-weight:650}
+.part2:not(:first-child){margin-top:10px}.part2 .fh b{color:var(--ink);font-weight:650}
+/* That the agent works, and for how long. It stays in the place where the end of the turn comes. */
+.quiet{display:flex;align-items:center;gap:1.2ch;min-height:24px;font-size:13px;color:var(--dim)}.quiet::before{content:"⠋";width:1ch;animation:sp .9s steps(1) infinite}.quiet.you1::before{content:"!";animation:none;color:var(--hott);font-weight:700}.quiet time{font-variant-numeric:tabular-nums}
+/* Variant c: on the bar above the message box, as long as the turn goes on. */
+.dock{flex:0 1 auto;display:flex;flex-direction:column;margin:8px var(--edge) 0;padding:0;border-radius:10px 10px 0 0;min-height:44px}.dock+.now{margin-top:0}
+.dh{display:flex;align-items:center;gap:1.2ch;flex:none;width:100%;min-height:44px;padding:0 14px;font-size:14px;white-space:nowrap}.dh::before{content:"▸";width:1ch;flex:none}.dh[aria-expanded=true]::before{content:"▾"}.dh b{flex:none;font-weight:650}.dh .you{margin:0}.dh>span{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--dim)}.dh .bad{font-weight:650}.dh:focus-visible{outline-offset:-2px}
+.dl{padding:0 14px 10px;overflow-y:auto;max-height:min(40vh,380px);scrollbar-width:thin;scrollbar-color:var(--line) #0000}
+/* With the keyboard up the message and Send stay on the screen; what is above gives way. */
+@media(max-height:560px){.at,.seg,#use{display:none}#log{min-height:50px}.now{margin-block:4px}.cmp{margin-bottom:8px}}@media(max-height:440px){.dl,.upto,.who{display:none!important}}
+@media(pointer:coarse),(max-width:700px){.fh{min-height:44px}.quiet,.end{min-height:32px}
+.fold>ol{grid-template-columns:16px minmax(0,1fr) 5ch}.sb{min-height:48px;padding:4px 0}.sb .do{grid-area:2/2/3/-1}.sb time{grid-area:1/3}
+.dl{max-height:min(38vh,340px)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* ---- Of the prototype itself ---- */
+#pb{position:fixed;right:12px;bottom:5px;height:34px;padding:0 12px;font-size:13px;font-weight:600;background:var(--ink);color:var(--bg);z-index:5}
+#pp{position:fixed;right:12px;bottom:calc(var(--strip) + 4px);width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - var(--strip) - 16px);overflow-y:auto;background:var(--bg);border:1.5px solid var(--ink);padding:14px;z-index:6;font-size:14px;overflow-wrap:anywhere}
+#pp h3{font-size:14px;margin:16px 0 6px}#pp h3:first-child{margin-top:0}#pp .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px}#pp .g.th{grid-template-columns:repeat(3,1fr)}
+#pp .b{padding:4px 10px;font-size:13px;line-height:1.35;min-height:36px;font-weight:400}#pp .b[aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z);font-weight:650}#pp .b[aria-pressed=true]::before{content:"✓";margin-right:1ch}#pp .b.main{font-weight:650;margin-top:14px;width:100%;justify-content:center;background:var(--ink);color:var(--bg)}
+#pp ul{padding-left:var(--in);font-size:13px}#pp li+li{margin-top:5px}
+#say{position:fixed;left:12px;bottom:8px;font-size:13px;color:var(--dim)}
+@media(pointer:coarse),(max-width:700px){#pb{height:44px;bottom:4px}#pp .b{min-height:44px}#say{max-width:calc(100vw - 140px);line-height:1.3}}
+</style>
+</head>
+<body>
+<div id="side" aria-hidden="true"></div>
+<div id="sub" aria-hidden="true"></div>
+<main>
+  <div id="top" style="flex:none"></div>
+  <div id="log" tabindex="-1"></div>
+  <div id="low" style="display:contents"></div>
+  <div class="who" id="who"><button class="b mdl" data-do="none"><span id="mdl"></span><span aria-hidden="true">▾</span></button><span class="dim" id="use"></span></div>
+  <div class="cmp" id="cmp"><button data-do="none" aria-label="Add files">+</button><textarea id="msg" rows="1" placeholder="Message" aria-label="Message"></textarea><button data-do="send">Send</button></div>
+</main>
+<div id="threads"></div>
+<div id="told" class="vh" role="status"></div>
+<div id="say" role="status"></div>
+<div id="pp" role="dialog" aria-label="Prototype" hidden></div>
+<button id="pb" data-prototype-button data-do="panel" aria-expanded="false" aria-controls="pp">Prototype</button>
+<script>
+'use strict'; {
+const $ = id => document.getElementById(id), PHONE = matchMedia('(max-width:700px)');
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const many = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const lasted = ms => { const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60); return s < 60 ? s + 's' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h' + (m % 60 ? ` ${m % 60}m` : '') };
+const took = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + s % 60 + 's' };
+const ago = s => Date.now() - s * 1000, since = t => Date.now() - t;
+
+// ---- Made-up data ----
+const TITLE = 'Retouren in de webshop', BOSS = 'Coordinator of webshop';
+const STEPS = ['Kijken hoe bestellen nu gaat', 'Drie subagents laten zoeken', 'De pagina voor retouren maken', 'Testen op een klein scherm', 'Opschrijven wat er anders is'];
+const ASKED = 'Maak een pagina waarop klanten zelf een bestelling terugsturen. Zoek eerst uit hoe het nu gaat.';
+const INTRO = 'Ik zet eerst de stappen neer. Daarna zoeken drie subagents tegelijk uit hoe het nu gaat.';
+const ANSWER = '<p>De pagina voor retouren is klaar.</p><ul><li>Een klant kiest een bestelling, en per product hoeveel er terugkomt.</li><li>Het geld gaat terug zoals er betaald is.</li><li>De voorraad klopt weer zodra het pakket binnen is.</li></ul><p>Hij staat nog niet live. Kijk eerst even naar <code>src/pages/retour.js</code>.</p>';
+const SUBS = [
+  {n: 'Betalingen nakijken', does: ['Grep: refund', 'Read: src/payment/refund.js', 'Read: src/payment/order.js'], said: 'Geld teruggeven kan al, per bestelling'},
+  {n: 'E-mails nakijken', does: ['Read: src/mail/order.js', 'Read: src/mail/templates.js', 'Bash: npm run test:mail'], said: 'Er is nog geen e-mail voor een retour'},
+  {n: 'Voorraad nakijken', does: ['Read: src/stock/count.js', 'Bash: npm test stock'], said: 'De voorraad telt alleen af, niet bij'},
+];
+const WORK = [['Read', 'src/pages/order.js'], ['Read', 'src/pages/account.js'], ['Grep', 'orderStatus'], ['Agent', 'Betalingen nakijken'], ['Agent', 'E-mails nakijken'], ['Agent', 'Voorraad nakijken'], ['Write', 'src/pages/retour.js'], ['Edit', 'src/routes.js'], ['Bash', 'npm test'], ['Bash', 'npm run test:small'], ['Edit', 'docs/retour.md']];
+const LONG = [
+  'Bekijken hoe een bestelling nu van de winkelwagen tot de bevestiging loopt',
+  'Alle plekken zoeken waar een prijs wordt uitgerekend, ook die in de e-mails en op de pakbon',
+  'De regels voor btw en verzendkosten naast elkaar leggen',
+  'Eén plek maken die de prijs uitrekent, met de kortingen erbij',
+  'De winkelwagen daarop overzetten',
+  'De pagina voor afrekenen daarop overzetten, met een duidelijke melding als een product intussen is uitverkocht',
+  'De e-mails en de pakbon daarop overzetten en laten nakijken of de bedragen overal gelijk zijn',
+  'De oude berekeningen weghalen, als niets ze meer gebruikt',
+  'Testen met een bestelling van één product, van twintig producten en met een kortingscode',
+  'Testen op een klein scherm, met grote letters en alleen met het toetsenbord',
+  'De handleiding voor de winkel bijwerken',
+  'Kort opschrijven wat er anders is en wat nog niet kan',
+];
+// One turn: its steps, its subagents, and what else stands in the conversation.
+const step = (t, s = 'todo', from = 0, more) => ({t, s, since: ago(from), ...more});
+const plan = (states, at, from) => STEPS.map((t, i) => step(t, states[i], from, {subs: i === 1}));
+const sub = (i, s, from, k = 0, more) => ({id: 'b' + i, n: SUBS[i].n, s, since: ago(from), ms: 0, doing: SUBS[i].does[k], said: SUBS[i].said, ...more});
+const doneSubs = () => [sub(0, 'done', 200, 2, {ms: 41e3}), sub(1, 'done', 200, 2, {ms: 63e3}), sub(2, 'done', 200, 1, {ms: 38e3})];
+const turn = more => ({who: 'Claude', phase: 'busy', user: ASKED, intro: INTRO, steps: [], subs: [], work: 0, began: ago(5), now: 'Thinks', nowAt: 0, answer: ANSWER, ...more});
+const T = 'todo', D = 'done', B = 'busy';
+const STATES = {
+  begun: ['Net begonnen', () => turn({steps: plan([B, T, T, T, T], 0, 2), work: 1, began: ago(6), now: 'Read: src/pages/order.js', nowAt: ago(2)})],
+  subs: ['Bezig met drie subagents', () => turn({steps: plan([D, B, T, T, T], 1, 48), subs: [sub(0, 'running', 46, 1), sub(1, 'running', 45, 0), sub(2, 'done', 44, 1, {ms: 38e3})], work: 6, began: ago(84)})],
+  failed: ['Een subagent is mislukt', () => turn({steps: plan([D, B, T, T, T], 1, 71), subs: [sub(0, 'running', 69, 2), sub(1, 'failed', 68, 2, {ms: 52e3, said: 'geen toegang tot de mailserver'}), sub(2, 'done', 67, 1, {ms: 38e3})], work: 6, began: ago(107)})],
+  stuck: ['Een stap zit vast', () => turn({steps: plan([D, D, D, 'stuck', B], 4, 9).map((s, i) => i === 3 ? {...s, since: ago(125), note: 'De testwinkel geeft geen antwoord. Zet hem aan, of zeg dat ik dit mag overslaan.'} : s), subs: doneSubs(), work: 11, began: ago(412), now: 'Edit: docs/retour.md', nowAt: ago(4)})],
+  asks: ['Een subagent vraagt iets', () => turn({phase: 'asks', steps: plan([D, B, T, T, T], 1, 62), subs: [sub(0, 'running', 60, 1), sub(1, 'asking', 59, 2), sub(2, 'done', 58, 1, {ms: 38e3})], work: 6, began: ago(98)})],
+  done: ['Alles klaar', () => turn({phase: 'done', steps: plan([D, D, D, D, D]), subs: doneSubs(), work: 11, ms: 522e3})],
+  only: ['Alleen subagents, geen lijst', () => turn({user: 'Waarom haken klanten af bij het afrekenen? Laat een paar subagents zoeken.', intro: 'Drie subagents zoeken tegelijk: in de pagina zelf, in de metingen en in de klachten.', began: ago(39),
+    subs: [{...sub(0, 'running', 33), n: 'De pagina doorlopen', doing: 'Read: src/pages/checkout.js'}, {...sub(1, 'running', 32), n: 'Metingen lezen', doing: 'Bash: node tools/funnel.js'}, {...sub(2, 'done', 31, 0, {ms: 24e3}), n: 'Klachten lezen', said: 'Verzendkosten komen te laat in beeld'}]})],
+  steps: ['Alleen stappen (zoals Codex)', () => turn({who: 'ChatGPT', intro: 'Ik zet eerst de stappen neer en begin dan.', steps: ['Kijken hoe bestellen nu gaat', 'Nakijken hoe betalen, e-mail en voorraad werken', ...STEPS.slice(2)].map((t, i) => step(t, i < 2 ? D : i > 2 ? T : B, 33)), work: 3, began: ago(131), now: 'Edit: src/pages/retour.js', nowAt: ago(7)})],
+  stopped: ['Halverwege gestopt', () => turn({phase: 'stopped', steps: plan([D, D, 'stopped', T, T]), subs: doneSubs(), work: 7, ms: 214e3})],
+  long: ['Lange lijst van 12', () => turn({user: 'De prijzen zijn niet overal gelijk. Zoek het uit en maak het goed, in de hele winkel.', intro: 'Dit raakt veel plekken. Ik zet de stappen neer.', steps: LONG.map((t, i) => step(t, i < 6 ? D : i > 6 ? T : B, 52, {subs: i === 6})), work: 11, began: ago(1290),
+    subs: [{...sub(0, 'running', 44), n: 'Bedragen in de e-mails vergelijken met die in de winkelwagen', doing: 'Read: src/mail/templates/order-confirmation-with-discount.js'}, {...sub(1, 'running', 43), n: 'Pakbon nakijken', doing: 'Bash: npm test packing-slip'}]})],
+};
+const VARIANTS = {a: ['A. In het gesprek', 'De subagents staan onder de stap waar ze bij horen.'], b: ['B. Gesprek, subagents apart', 'Eerst de stappen, daaronder in hetzelfde blok de subagents.'], c: ['C. In zicht tijdens het werk', 'Het blok staat op de balk, en komt in het gesprek als de beurt klaar is.']};
+const KINDS = {session: 'Gewone sessie', thread: 'Thread van een coordinator', coordinator: 'Coordinator'};
+const NOTES = ['De afgeronde hoeken zijn nieuw: Workmate heeft nu nergens ronde blokken. Alle kleuren, letters en maten zijn die van nu.',
+  'In A en B zegt de rustige regel onder het blok hoelang de agent bezig is. De balk boven het berichtvak zegt dat ook. In C is alleen die balk er.',
+  'Als er een lijst is, klapt Focus ook de laatste losse stappen in. De lijst zegt al wat er gebeurt.',
+  'Als alle subagents klaar zijn, klappen ze in. Een mislukte blijft genoemd in die ene regel.',
+  'Na Stop houdt de stap van dat moment een vierkantje en het woord "stopped". De rest blijft open staan.',
+  'Bij een coordinator staat er geen blok, zoals nu. De threads staan in de kolom rechts en in het gesprek.',
+  'Een tik op een subagent opent zijn eigen stappen, zoals nu. Vraagt hij iets, dan gaat de tik naar de vraag.',
+  'De kolommen links zijn alleen om te zien. Het paneel zelf en de strook eronder horen niet bij Workmate.'];
+
+// ---- What shows ----
+let variant = 'a', at = 'subs', kind = 'session', scene, chose = new Map, inSub = null, timers = [], playing = false, back = 0;
+const inTurn = () => scene.phase === 'busy' || scene.phase === 'asks', live = () => inTurn() || !!scene.after?.busy;
+const MARK = {
+  todo: '<circle cx="8" cy="8" r="6.4" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="0 3.351"/>',
+  busy: '<circle class="ring" cx="8" cy="8" r="6.4" stroke-width="1.6"/><circle class="arc" cx="8" cy="8" r="6.4" stroke-width="1.8" stroke-dasharray="25 40.21"/>',
+  done: '<circle class="full" cx="8" cy="8" r="7.3"/><path class="chk" d="M4.8 8.3 7 10.5 11.2 5.8"/>',
+  stuck: '<circle class="full" cx="8" cy="8" r="7.3"/><path d="M8 4.3v4.2M8 11.6v.01"/>',
+  failed: '<circle cx="8" cy="8" r="6.6" stroke-width="1.6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6" stroke-width="1.7" stroke-linecap="round"/>',
+  stopped: '<circle cx="8" cy="8" r="6.6" stroke-width="1.6"/><path class="sq" d="M5.6 5.6h4.8v4.8H5.6z"/>',
+};
+MARK.asking = MARK.stuck; MARK.running = MARK.busy;
+const mark = s => `<svg class="mk ${s === 'running' ? 'busy' : s}" data-k="mk-${s}" viewBox="0 0 16 16" aria-hidden="true">${MARK[s]}</svg>`;
+const WORD = {todo: 'to do', busy: 'busy', done: 'done', stuck: 'stuck', stopped: 'stopped'};
+const count = (list, s) => list.filter(x => x.s === s).length;
+const subsLive = () => scene.subs.some(x => x.s === 'running' || x.s === 'asking');
+const isOpen = (key, or) => chose.has(key) ? chose.get(key) : or;
+
+function subRow(x) {
+  const on = x.s === 'running' || x.s === 'asking';
+  const says = x.s === 'asking' ? `<b class="you">asks you</b>${esc(x.doing)}` : on ? esc(x.doing) : x.s === 'done' ? esc(x.said) : x.s === 'failed' ? 'Failed: ' + esc(x.said) : 'Stopped, because the turn ended';
+  return `<li data-k="${x.id}" class="${x.s}"><button class="sb" data-do="${x.s === 'asking' ? 'toask' : 'sub'}" data-id="${x.id}" title="${esc(x.s === 'asking' || on ? x.doing : x.said)}">${mark(x.s)}<span class="nm">${esc(x.n)}</span><span class="vh">, ${x.s === 'running' ? 'at work' : x.s}, </span><span class="do">${says}</span><time>${lasted(on ? since(x.since) : x.ms)}</time></button></li>`;
+}
+const rows = open => `<div class="fold${open ? '' : ' shut'}" data-k="fold"${open ? '' : ' inert'}><ol aria-label="Subagents">${scene.subs.map(subRow).join('')}</ol></div>`;
+const wrong = () => [['failed', 'bad'], ['stopped', '']].map(([s, c]) => count(scene.subs, s) ? `<span class="${c}">· ${count(scene.subs, s)} ${s}</span>` : '').join('');
+// Under their step: a line each while they work, and one line together after that.
+function nested() {
+  if (!scene.subs.length) return '';
+  const works = subsLive(), open = works || isOpen('subs', false);
+  return `<div class="subs" data-k="subs">${works ? '' : `<button class="fh" data-k="fh" data-do="fold" data-id="subs" aria-expanded="${open}"><span>${many(scene.subs.length, 'subagent')}</span>${wrong()}</button>`}${rows(open)}</div>`;
+}
+// Variant b: a part of their own in the same block.
+function apart() {
+  if (!scene.subs.length) return '';
+  const open = isOpen('subs', subsLive());
+  return `<div class="part2" data-k="part2"><button class="fh" data-do="fold" data-id="subs" aria-expanded="${open}"><b>Subagents ${count(scene.subs, 'done')}/${scene.subs.length}</b>${wrong()}</button>${rows(open)}</div>`;
+}
+function stepRow(x, i) {
+  const clock = x.s === 'busy' || x.s === 'stuck';
+  return `<li data-k="s${i}" class="${x.s}"${x.s === 'busy' ? ' aria-current="step"' : ''}>${mark(x.s)}<div class="tx"><span class="t">${esc(x.t)}</span>${x.s === 'stuck' ? `<div class="nt"><b class="wd">Stuck:</b> ${esc(x.note)}</div>` : x.s === 'stopped' ? '<div class="nt">Stopped</div>' : `<span class="vh">, ${WORD[x.s]}</span>`}</div><time>${clock ? lasted(since(x.since)) : ''}</time>${x.subs && variant !== 'b' ? nested() : ''}</li>`;
+}
+const inside = () => (scene.steps.length ? `<ol class="steps" data-k="steps">${scene.steps.map(stepRow).join('')}</ol>` : '') + (variant === 'b' ? apart() : scene.steps.some(x => x.subs) ? '' : nested());
+const has = () => scene.steps.length || scene.subs.length;
+const title = () => scene.steps.length ? `Steps ${count(scene.steps, 'done')}/${scene.steps.length}` : `Subagents ${count(scene.subs, 'done')}/${scene.subs.length}`;
+const block = () => has() ? `<section class="plan" data-k="plan" aria-label="${title()}">${inside()}</section>` : '';
+function dock() {
+  if (variant !== 'c' || !inTurn() || !has()) return '';
+  const open = isOpen('dock', !PHONE.matches), ask = scene.subs.find(x => x.s === 'asking'), stuck = scene.steps.find(x => x.s === 'stuck'), now = scene.steps.find(x => x.s === 'busy');
+  const says = ask ? `<b class="you">asks you</b><span>${esc(ask.n)}</span>` : stuck ? `<span><span class="bad">! stuck:</span> ${esc(stuck.t)}</span>` : now ? `<span>${esc(now.t)}</span>` : `<span>${esc(scene.subs.filter(x => x.s === 'running').map(x => x.n).join(', '))}</span>`;
+  const t = ask || stuck || now;
+  return `<section class="plan dock" data-k="dock" aria-label="${title()}"><button class="dh" data-do="fold" data-id="dock" aria-expanded="${open}"><b>${title()}</b>${open ? '' : says + (t ? `<time>${lasted(since(t.since))}</time>` : '')}</button>${open ? `<div class="dl" data-k="dl" tabindex="-1">${inside()}</div>` : ''}</section>`;
+}
+// The folded work line of Focus.
+const DID = [['Bash', 'ran', 'command'], ['Read', 'read', 'file'], ['Edit', 'changed', 'file'], ['Grep', 'searched', 'time']];
+function work() {
+  const all = WORK.filter(w => scene.subs.length || w[0] !== 'Agent').slice(0, scene.work); if (!all.length) return '';
+  const did = DID.map(([t, v, w]) => { const n = all.filter(x => x[0] === t || t === 'Edit' && x[0] === 'Write').length; return n ? `${v} ${many(n, w)}` : '' }).filter(Boolean); if (all.some(x => x[0] === 'Agent')) did.push('used Agent');
+  const text = did.join(', '), open = isOpen('work', false);
+  return `<div class="ln" data-k="work"><button data-do="fold" data-id="work" aria-expanded="${open}"><span class="g"></span><span>${many(all.length, 'step')}</span><span class="o">${text[0].toUpperCase() + text.slice(1)}</span></button>${open ? `<div class="stepsin">${all.map(([t, x]) => line(t, x, 'done')).join('')}</div>` : ''}</div>`;
+}
+const line = (t, x, r) => `<div class="ln"><div class="l"><span class="g">·</span><span>${t}</span><span class="o">${esc(x)}</span><span class="sm${r === 'failed' ? ' bad' : ''}">${r}</span></div></div>`;
+const said = (key, html) => `<div class="a" data-k="${key}">${html}</div>`;
+const card = x => `<div class="ask" data-k="ask"><b>May I use Bash?</b><p>The subagent “${esc(x.n)}”${kind === 'coordinator' ? ` of ${TITLE}` : ''} asks this.</p><pre>${esc(x.doing.replace('Bash: ', ''))}</pre><div class="ops"><button class="b main" data-do="yes">Approve</button><button class="b" data-do="no">Refuse</button></div></div>`;
+const quiet = () => scene.phase === 'asks' ? `<div class="quiet you1" data-k="end"><span>${scene.who} waits for you</span><time>${took(since(scene.began))}</time></div>` : `<div class="quiet" data-k="end"><span>${scene.who} is working</span><time>${took(since(scene.began))}</time></div>`;
+const ended = () => `<div class="end" data-k="end">${scene.phase === 'done' ? 'Done in' : 'Stopped after'} ${took(scene.ms)}</div>`;
+
+function talk() {
+  if (kind === 'coordinator') return bossTalk();
+  const ask = scene.subs.find(x => x.s === 'asking'), lands = variant !== 'c' || !inTurn(), first = variant !== 'c';
+  const taskOpen = isOpen('task', true);
+  return [kind === 'thread' ? `<div class="ln" data-k="task"><button data-do="fold" data-id="task" aria-expanded="${taskOpen}"><span class="g"></span><span>Task</span><span class="o">from ${BOSS}</span></button>${taskOpen ? `<div class="bx">${esc(scene.user)}</div>` : ''}</div>` : `<div class="u" data-k="u"><div>${esc(scene.user)}</div></div>`,
+    scene.intro ? said('intro', `<p>${esc(scene.intro)}</p>`) : '',
+    first ? block() : '', work(), !first && lands ? block() : '',
+    ask ? card(ask) : '',
+    ...(scene.extra || []).map((t, i) => `<div class="u" data-k="x${i}"><div>${esc(t)}</div></div>`),
+    scene.phase === 'done' ? said('answer', scene.answer) : '',
+    inTurn() ? variant === 'c' ? '' : quiet() : ended(),
+    scene.after ? `<div class="u" data-k="u2"><div>${esc(scene.after.text)}</div></div>` + (scene.after.busy ? variant === 'c' ? '' : `<div class="quiet" data-k="q2"><span>${scene.who} is working</span><time>${took(since(scene.after.began))}</time></div>` : said('a2', '<p>Dit is een prototype, dus hier antwoordt niemand echt.</p>') + '<div class="end" data-k="e2">Done in 2s</div>') : ''].join('');
+}
+const threadState = () => scene.phase === 'asks' ? ['asking', 'asks you'] : live() ? ['running', 'working'] : scene.phase === 'stopped' && !scene.after ? ['off', 'stopped'] : ['idle', 'ready'];
+const sign = ([c, w]) => `<span class="st ${c}">${w}</span>`;
+function bossTalk() {
+  const ask = scene.subs.find(x => x.s === 'asking');
+  return [`<div class="u" data-k="cu"><div>Kunnen klanten straks zelf een bestelling terugsturen?</div></div>`,
+    `<div class="tl" data-k="ct"><span class="chat" aria-hidden="true"></span><button data-do="kind" data-id="thread">${TITLE}</button>${sign(threadState())}</div>`,
+    said('ca', '<p>Ik heb er een sessie op gezet. Je hoort van mij als er iets te kiezen is.</p>'), `<div class="turnline" data-k="cl">3 steps in 21s · 17:49</div>`,
+    ask ? card(ask) : '', scene.phase === 'done' ? said('cd', '<p>De pagina voor retouren is klaar. Hij staat nog niet live. Kijk hem even na, dan zet ik hem klaar.</p>') + '<div class="turnline" data-k="ce">2 steps in 9s · 17:58</div>' : ''].join('');
+}
+const doing = () => { const n = scene.subs.filter(x => x.s === 'running' || x.s === 'asking').length; return n ? 'Waits for ' + many(n, 'subagent') : scene.now };
+function bar() {
+  let k = '', head = 'Ready', text = 'Your turn', dur = '', time = (scene.over ? lasted(since(scene.over)) : '1m') + ' ago';
+  if (scene.phase === 'asks') [k, head, text, time] = ['asks', 'Waits for you', 'May I use Bash?', ''];
+  else if (kind === 'coordinator') { if (live()) [k, head, text, time] = ['waits', 'Waits for 1 session', doing(), lasted(since(scene.began))] }
+  else if (live()) { [k, head, text] = ['busy', 'Working', scene.after ? 'Thinks' : doing()]; if (!scene.after && text === scene.now && scene.nowAt) dur = took(since(scene.nowAt)); time = lasted(since(scene.after?.began || scene.began)) }
+  else if (scene.phase === 'stopped' && !scene.after) [k, head, text, time] = ['waits', 'Stopped', 'Send it again, or write what to do', ''];
+  return `<button class="now ${k}" data-k="now" data-do="toend"><b>${head}</b><span>${esc(text)}</span><time class="dur">${dur}</time><time>${time}</time></button>`;
+}
+function top() {
+  const up = kind === 'thread' ? `<button class="upto" data-do="kind" data-id="coordinator"><span aria-hidden="true">←</span><b>Back to ${BOSS}</b>${sign(live() ? ['off', 'waits'] : ['idle', 'ready'])}</button>` : '';
+  const boss = kind === 'coordinator', st = boss ? scene.phase === 'asks' ? ['asking', 'asks you'] : live() ? ['off', 'waits'] : ['idle', 'ready'] : threadState(), model = boss ? 'Opus 5.6 · medium · personal' : scene.who === 'Claude' ? 'Opus 5.6 · high · personal' : 'GPT-A · high · ChatGPT';
+  return `${up}<div class="head"><button class="i back" data-do="none" aria-label="Back">←</button><h2>${boss ? BOSS : TITLE}</h2>${sign(st)}${!boss && live() ? '<button class="i" data-do="stop" aria-label="Stop" title="Stop">■</button>' : ''}<button class="i" data-do="none" aria-label="More">⋯</button></div>
+<div class="seg"><span>● desktop</span><span>webshop</span><span>${model}</span></div><div class="at"><b>D:\\work\\webshop</b><span class="dim">${boss ? 'coordinator' : 'direct'}</span></div>`;
+}
+// The steps of one subagent, as Workmate shows them now.
+function subView(x) {
+  const on = x.s === 'running' || x.s === 'asking', src = SUBS[+x.id[1]].does.slice(0, 3);
+  morph($('top'), `<button class="upto" data-do="unsub"><span aria-hidden="true">←</span><b>Back to ${TITLE}</b>${sign(threadState())}</button><div class="head"><h2>${esc(x.n)}</h2>${sign(on ? ['running', 'working'] : x.s === 'done' ? ['idle', 'done'] : ['failed', x.s])}<span class="sm">${lasted(on ? since(x.since) : x.ms)}</span></div>`);
+  morph($('log'), `<div class="ln" data-k="vt"><button data-do="none"><span class="g"></span><span>Task</span><span class="o">from ${TITLE}</span></button></div><div data-k="vl">${(on ? [...src.filter(d => d !== x.doing), x.doing] : src).map((d, i, all) => { const [t, ...r] = d.split(': '); return line(t, r.join(': '), i < all.length - 1 || !on ? x.s === 'failed' && i === all.length - 1 ? 'failed' : 'done' : '') }).join('')}</div>${on ? '' : said('vs', `<p>${x.s === 'failed' ? 'Mislukt: ' : ''}${esc(x.said)}.</p>`)}`);
+  morph($('low'), '<div class="head" style="border:0;border-top:1px solid var(--line)" data-k="vf"><span class="dim sm" style="flex:1">A subagent only gets work from its session.</span><button class="b" data-do="unsub">Go to the session</button></div>');
+}
+
+// ---- Drawing ----
+// morph changes only what differs, so a turning mark goes on turning and the focus stays.
+function morph(live, html) { const t = document.createElement('template'); t.innerHTML = html; mend(live, t.content) }
+function mend(from, to) {
+  const keyed = new Map([...from.children].filter(e => e.dataset.k).map(e => [e.dataset.k, e])); let cur = from.firstChild;
+  for (const n of [...to.childNodes]) {
+    const k = n.dataset?.k, m = k ? keyed.get(k) : cur && !cur.dataset?.k && cur.nodeName === n.nodeName ? cur : null;
+    if (!m || m.nodeName !== n.nodeName) { from.insertBefore(n, cur); continue }
+    if (m === cur) cur = cur.nextSibling; else from.insertBefore(m, cur);
+    if (m.isEqualNode(n)) continue;
+    if (m.nodeType === 3) { m.data = n.data; continue }
+    for (const a of [...m.attributes]) if (!n.hasAttribute(a.name)) m.removeAttribute(a.name);
+    for (const a of n.attributes) if (m.getAttribute(a.name) !== a.value) m.setAttribute(a.name, a.value);
+    mend(m, n);
+  }
+  while (cur) { const next = cur.nextSibling; cur.remove(); cur = next }
+}
+let heard = '', nowKey = '';
+function draw(toEnd) {
+  const log = $('log'), end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 24, x = inSub && scene.subs.find(s => s.id === inSub);
+  $('who').hidden = $('cmp').hidden = !!x;
+  if (x) subView(x);
+  else {
+    morph($('top'), top()); morph(log, talk()); morph($('low'), (kind === 'coordinator' ? '' : dock()) + bar());
+    if (end) log.scrollTop = log.scrollHeight;
+  }
+  const model = kind === 'coordinator' ? 'Opus 5.6 · medium' : scene.who === 'Claude' ? 'Opus 5.6 · high · personal' : 'GPT-A · high · ChatGPT';
+  if ($('mdl').textContent !== model) { $('mdl').textContent = model; $('use').textContent = scene.who === 'Claude' ? '5 hours 28% · week 42%' : '5 hours 3% · week 8%' }
+  $('sub').hidden = kind !== 'session'; $('threads').hidden = kind === 'session';
+  morph($('sub'), `<div class="where">desktop / work /</div><h2>webshop</h2><h3>Sessions <span class="dim">3</span></h3><div class="row is"><b>${TITLE}</b>${sign(threadState())}<small>${live() ? 'now' : '1m'}</small></div><div class="row"><b>Foto's sneller laden</b>${sign(['idle', 'ready'])}<small>2h</small></div><div class="row"><b>Kortingscodes opruimen</b>${sign(['idle', 'ready'])}<small>1d</small></div>`);
+  const g = scene.phase === 'asks' ? 'Waiting for you' : live() ? 'At work' : 'Ready';
+  morph($('threads'), `<button class="row sup${kind === 'coordinator' ? ' is' : ''}" data-do="kind" data-id="coordinator"><b>${BOSS}</b><small>the coordinator</small></button><h3 class="${scene.phase === 'asks' ? 'bad' : ''}">${g} <span class="dim">1</span></h3><button class="row${kind === 'thread' ? ' is' : ''}" data-do="kind" data-id="thread"><b>${TITLE}</b>${sign(threadState())}<small>session${scene.subs.length ? ' · ' + many(scene.subs.length, 'subagent') : ''}</small><small>${live() ? esc(doing()) : ''}</small></button>`);
+  // For who does not see the marks, and only when a step changes.
+  const busy = scene.steps.findIndex(s => s.s === 'busy'), says = kind === 'coordinator' || !has() ? '' : `${title()} done${busy >= 0 ? '. Now: ' + scene.steps[busy].t : ''}${scene.phase === 'asks' ? '. Waits for you' : ''}`;
+  if (says !== heard) { if (heard) $('told').textContent = says; heard = says }
+  // In a long list on the bar, the step of now is in sight.
+  const dl = document.querySelector('.dl'), key = dl ? at + busy : ''; if (dl && key !== nowKey) { const li = dl.querySelector('li.busy'); if (li) dl.scrollTop += li.getBoundingClientRect().top - dl.getBoundingClientRect().top - 34 } nowKey = key;
+}
+// While a fold glides, who reads the end stays at the end.
+$('log').addEventListener('transitionrun', e => { const log = $('log'); if (log.scrollHeight - log.scrollTop - log.clientHeight > 24) return; const t = performance.now(), go = () => { log.scrollTop = log.scrollHeight; if (performance.now() - t < 280) requestAnimationFrame(go) }; go() });
+
+function halt() { timers.forEach(clearTimeout); timers = []; playing = false }
+function open(state) { halt(); at = state; scene = STATES[state][1](); chose.clear(); inSub = null; nowKey = '' }
+function address() { history.replaceState(null, '', `#${variant}` + (at !== 'subs' || kind !== 'session' ? `/${at}` : '') + (kind !== 'session' ? `/${kind}` : '')) }
+function fromAddress() {
+  const [v, s, k] = location.hash.slice(1).split('/');
+  variant = VARIANTS[v] ? v : 'a'; kind = KINDS[k] ? k : 'session'; open(STATES[s] ? s : 'subs'); draw(true); panel();
+}
+// A whole turn in some 15 seconds.
+function play() {
+  open('begun'); playing = true; if (kind === 'coordinator') kind = 'session';
+  scene = turn({intro: '', began: Date.now()});
+  const later = (t, f) => timers.push(setTimeout(() => { f(); draw() }, t * 1000)), s = i => scene.steps[i], set = (i, st) => Object.assign(s(i), {s: st, since: Date.now()});
+  const now = (text, n) => { scene.now = text; scene.nowAt = Date.now(); scene.work = n };
+  const begin = i => scene.subs.push(sub(i, 'running', 0)), does = (i, k) => scene.subs[i].doing = SUBS[i].does[k], ends = i => Object.assign(scene.subs[i], {s: 'done', ms: since(scene.subs[i].since)});
+  later(.9, () => scene.intro = INTRO);
+  later(1.7, () => { scene.steps = plan([T, T, T, T, T]) });
+  later(2.2, () => { set(0, B); now('Read: src/pages/order.js', 1) });
+  later(3.1, () => now('Read: src/pages/account.js', 2));
+  later(4, () => { set(0, D); set(1, B); now('Thinks', 3) });
+  later(4.4, () => { begin(0); scene.work = 4 }); later(4.7, () => { begin(1); scene.work = 5 }); later(5, () => { begin(2); scene.work = 6 });
+  later(5.8, () => does(0, 1)); later(6.2, () => does(2, 1)); later(6.6, () => does(1, 1)); later(7.2, () => ends(2)); later(7.5, () => does(0, 2)); later(7.9, () => does(1, 2)); later(8.4, () => ends(0)); later(9.1, () => ends(1));
+  later(9.7, () => { set(1, D); set(2, B); now('Write: src/pages/retour.js', 7) }); later(10.7, () => now('Edit: src/routes.js', 8));
+  later(11.5, () => { set(2, D); set(3, B); now('Bash: npm run test:small', 10) });
+  later(12.9, () => { set(3, D); set(4, B); now('Edit: docs/retour.md', 11) });
+  later(14.2, () => { set(4, D); now('Writes an answer', 11) });
+  later(15, () => { scene.phase = 'done'; scene.over = Date.now(); scene.ms = since(scene.began); playing = false; at = 'done'; address(); panel() });
+  draw(true);
+}
+function stop() {
+  halt(); if (scene.after?.busy) { scene.after.busy = false; return }
+  scene.phase = 'stopped'; scene.ms = since(scene.began);
+  for (const s of scene.steps) if (s.s === 'busy') s.s = 'stopped';
+  for (const x of scene.subs) if (x.s === 'running' || x.s === 'asking') { x.s = 'stopped'; x.ms = since(x.since) }
+}
+let sayT; const say = t => { $('say').textContent = t; clearTimeout(sayT); sayT = setTimeout(() => $('say').textContent = '', 2500) };
+function send() {
+  const box = $('msg'), text = box.value.trim(); if (!text) return box.focus();
+  if (kind === 'coordinator') return say('Schrijven kan hier niet');
+  box.value = '';
+  if (inTurn()) (scene.extra ||= []).push(text);
+  else { scene.after = {text, busy: true, began: Date.now()}; timers.push(setTimeout(() => { if (scene.after) scene.after.busy = false; scene.over = Date.now(); draw() }, 2400)) }
+  draw(true);
+}
+function panel() {
+  const p = $('pp'), pick = (what, id, on, text, more = '') => `<button class="b" data-do="${what}" data-id="${id}" aria-pressed="${on}"${more}>${text}</button>`;
+  morph(p, `<h3>Variant</h3><div class="g" style="grid-template-columns:1fr">${Object.entries(VARIANTS).map(([k, [n]]) => pick('variant', k, k === variant, n)).join('')}</div><p class="dim sm" style="margin-top:6px">${VARIANTS[variant][1]}</p>
+<button class="b main" data-do="play">${playing ? 'Stop met afspelen' : 'Speel een beurt af (15 s)'}</button>
+<h3>Toestand</h3><div class="g">${Object.entries(STATES).map(([k, [n]]) => pick('state', k, !playing && k === at, n)).join('')}</div>
+<h3>Soort sessie</h3><div class="g" style="grid-template-columns:1fr">${Object.entries(KINDS).map(([k, n]) => pick('kind', k, k === kind, n)).join('')}</div>
+<h3>Kleuren</h3><div class="g th">${[['', 'Apparaat'], ['light', 'Licht'], ['dark', 'Donker']].map(([k, n]) => pick('theme', k, k === (document.documentElement.dataset.theme || ''), n)).join('')}</div>
+<h3>Wat ik aannam</h3><ul>${NOTES.map(n => `<li>${n}</li>`).join('')}</ul>`);
+}
+function show(on, focus) { $('pp').hidden = !on; $('pb').setAttribute('aria-expanded', String(on)); if (on) { panel(); $('pp').querySelector('[aria-pressed=true]').focus({preventScroll: true}); $('pp').scrollTop = 0 } else if (focus) $('pb').focus() }
+const toAsk = () => { const q = document.querySelector('.ask'); if (!q) return false; q.scrollIntoView({block: 'nearest'}); q.querySelector('.main').focus({preventScroll: true}); return true };
+const DO = {
+  panel: () => show($('pp').hidden, true),
+  variant: id => { variant = id; nowKey = ''; address(); draw(true); panel(); if (PHONE.matches) show(false, true) },
+  state: id => { open(id); address(); draw(true); panel(); if (PHONE.matches) show(false, true) },
+  kind: id => { kind = id; inSub = null; address(); draw(true); panel(); if (PHONE.matches) show(false) },
+  theme: id => { document.documentElement.dataset.theme = id; panel() },
+  play: () => { if (playing) { open(at); address(); draw(true); panel() } else { play(); show(false, true) } },
+  fold: (id, b) => { chose.set(id, b.getAttribute('aria-expanded') !== 'true'); nowKey = id === 'dock' ? '' : nowKey; draw() },
+  sub: id => { back = $('log').scrollTop; inSub = id; draw(); $('log').scrollTop = 0; $('top').querySelector('button').focus() },
+  unsub: () => { const id = inSub; inSub = null; draw(); $('log').scrollTop = back; document.querySelector(`.sb[data-id="${id}"]`)?.focus({preventScroll: true}) },
+  toask: toAsk, toend: () => { if (!toAsk()) $('log').scrollTop = $('log').scrollHeight },
+  yes: () => answer(1), no: () => answer(0), stop: () => { stop(); address(); draw(true); document.querySelector('.now').focus() }, send, none: () => say('Hoort niet bij dit prototype'),
+};
+function answer(yes) { const x = scene.subs.find(s => s.s === 'asking'); x.s = 'running'; if (!yes) x.doing = SUBS[1].does[1]; scene.phase = 'busy'; draw(); document.querySelector('.now').focus() }
+document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) DO[b.dataset.do](b.dataset.id, b); else if (!$('pp').hidden && !e.target.closest('#pp')) show(false) });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('pp').hidden) show(false, true); else if (inSub) DO.unsub() } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target === $('msg')) { e.preventDefault(); send() } });
+addEventListener('hashchange', fromAddress); PHONE.addEventListener('change', () => draw(true));
+$('side').innerHTML = '<span>»</span><span>desk</span><i>AR</i><i class="on">WE</i><i>PR</i><i>SC</i>';
+setInterval(() => { if (!document.hidden) draw() }, 1000);
+fromAddress(); }
+</script>
+</body>
+</html>
