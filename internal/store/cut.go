@@ -503,7 +503,8 @@ func (s *session) stop() {
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
 // so does one that may begin to. A turn that the agent began by itself has no message to name, so
-// that Stop has an ID of its own, until the app says that it has it.
+// that Stop has an ID of its own, until the app says that it has it. A lead keeps it also if it only
+// waits, because what comes back would let it go on.
 func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	return s.halt(id, by, func(ses *session) []string { return ses.stoppable(false) })
 }
@@ -527,7 +528,7 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	halt := wire.Event{Kind: wire.Halt, By: by, Names: names(ses)}
+	halt, lead := wire.Event{Kind: wire.Halt, By: by, Names: append(names(ses), ses.toldNow()...)}, ses.sum.Role == wire.Lead
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}
@@ -541,10 +542,10 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 			return nil, nil
 		}
 	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
-		if halt.ID == "" {
+		if halt.ID == "" && !(lead && ses.sum.Halter == "") {
 			return nil, nil
 		}
-		halt.Alone = true
+		halt.Alone = !lead
 	}
 	return ses.addLocked([]wire.Event{halt})
 }

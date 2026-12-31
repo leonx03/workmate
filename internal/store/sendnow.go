@@ -185,6 +185,7 @@ func (s *session) neverGot(seq int64) {
 		s.never = map[int64]bool{}
 	}
 	s.never[seq] = true
+	s.unhears(seq)
 }
 
 // Never gives the messages, by their place, that were stopped before a model got them. No later

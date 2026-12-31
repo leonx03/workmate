@@ -1646,6 +1646,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("the coordinator stopped that work") // else that would make the lead go on
 	case me.Role == wire.Lead && me.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped it") // until somebody writes in it
+	case stoppedLead(me):
+		return deaf("the user stopped it")
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
 	case l == nil:
@@ -1655,6 +1657,10 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	}
 	return nil
 }
+
+// stoppedLead reports whether somebody stopped a lead and nobody wrote in it since. It hears nothing
+// then, or it would go on by itself. What it missed comes after the next message.
+func stoppedLead(x wire.Session) bool { return x.Role == wire.Lead && x.Halter != "" }
 
 // asksSupervisor is all that the app needs to ask a supervisor about work of a
 // session under it: who that is, and how its agent starts. The question shows what
