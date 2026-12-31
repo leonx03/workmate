@@ -413,7 +413,9 @@ jobs:
         if: ${{ !cancelled() && needs.green.outputs.run == '' }}
         shell: bash
         run: |
-          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk 2>&1 | tee desktop.txt
+          # These use the real mouse, keyboard and screen, so elsewhere they skip. Here they may not.
+          for name in TestWindowsPerson; do grep -q -- "--- PASS: $name " desktop.txt; done
           go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
   windows-through:
     needs: green
