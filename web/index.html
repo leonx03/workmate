@@ -3042,6 +3042,9 @@ function missedLine(e, opened) {
   b.addEventListener('click', () => { if (box.hidden) opened.delete(e.id); else opened.add(e.id) });
   return el('div', {class: 'ln'}, b, box);
 }
+// drawTold draws what became of a press in this row. When that went wrong, the box that the row is in gets its own height:
+// the words about it are under the button, and who pressed must see them and be able to press again.
+function drawTold(d, wrong) { const mine = ses; mine.presses = wrong ? d.closest('#log > *') : null; try { moves(drawBelow) } finally { mine.presses = null } }
 // heldBox is the card of one thread, in the list or in the tray. The box of a reply stands under it, so
 // that what is typed stays when the card changes.
 function heldBox(x, cls) {
@@ -3055,7 +3058,7 @@ function heldBox(x, cls) {
     catch (e) { x.wrong = e.status === 403 || e.status === 409 ? sentence(e.says) : e.message }
     x.sent = false; if (ses !== mine) return x.wrong && note(x.wrong);
     if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); // the last one
-    moves(drawBelow); if (document.activeElement === document.body && !x.over) (at.isConnected ? at : body.querySelector('[data-k="go"]'))?.focus({preventScroll: true});
+    drawTold(d, x.wrong); if (document.activeElement === document.body && !x.over) (at.isConnected ? at : body.querySelector('[data-k="go"]'))?.focus({preventScroll: true});
     lookBelow();
   };
   d.classList.add('calm'); d.append(under); under.of = id; under.icon = el('button');
@@ -3166,7 +3169,7 @@ function choiceBox(x, where) {
     catch (e) { const lost = !e.status || [408, 502, 503, 504].includes(e.status); x.unused = e.status === 409; x.wrong = {text: e.message, again: lost && e.told ? text : ''} }
     x.sent = false; off(false); if (ses !== mine) return x.wrong && note(x.wrong.text);
     if (had && document.activeElement === document.body) (at.isConnected ? at : d).focus({preventScroll: true}); // a button that is off loses it
-    if (where !== 'under') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); moves(drawBelow); lookBelow() } else { moves(drawUnder); lookUnder(true) }
+    if (where !== 'under') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); drawTold(d, x.wrong); lookBelow() } else { moves(drawUnder); lookUnder(true) }
   };
   const own = () => { if (performance.now() - movedAt[where] >= 500 && !x.sent) ses.ownWords({boss: x.of, id: x.a.choice.id}) };
   const swaps = (...kids) => { const on = body.contains(document.activeElement) && document.activeElement.dataset.k; body.replaceChildren(...kids); if (on !== false) (body.querySelector(`[data-k="${on}"]`) || d).focus({preventScroll: true}) };
@@ -3794,7 +3797,7 @@ function readsOn(log) {
 // came, a press right after it does nothing.
 // What only a coordinator has can change its height between two texts: a card of a session, a question, the
 // list, a choice and a reply. For who reads back, such a box keeps the height that it had until it is out of
-// sight, until they are at the end again, or until they press a button in it. The lowest one in sight has nothing
+// sight, until they are at the end again, or until they press a button in it or that press went wrong. The lowest one in sight has nothing
 // under it to move. Its buttons can move when it is freed, so that only happens inside moves.
 const BOXES = '.by:has(>.th), .askq, .told, .wfy, .cq';
 const readsNow = () => new Set(ses.keeping && !ses.goes ? ses.sight : []);
@@ -3808,7 +3811,7 @@ function cuts(d) {
 }
 function holdsBoxes(sizes) {
   for (const [d, high, under] of sizes) {
-    if (!d.isConnected || !d.checkVisibility() || d.contains(ses.pressed) || d.contains(ses.reply?.d) || Math.abs(d.getBoundingClientRect().height - high) < .5 && getComputedStyle(d).marginBottom === under) continue;
+    if (!d.isConnected || !d.checkVisibility() || d === ses.presses || d.contains(ses.pressed) || d.contains(ses.reply?.d) || Math.abs(d.getBoundingClientRect().height - high) < .5 && getComputedStyle(d).marginBottom === under) continue;
     ses.fixed.add(d); d.classList.add('fixed'); d.style.height = high + 'px'; d.style.marginBottom = under;
   }
 }

@@ -37,6 +37,7 @@ function stand({talk, row, size}) {
   window.fetch = async (url, o) => {
     const at = String(url).split('?')[0], before = +/before=(\d+)/.exec(url)?.[1];
     if (o?.method === 'POST') W.posts.push(at.replace('/api/sessions/', ''));
+    if (W.breaks && /\/messages$/.test(at)) { if (W.breaks > 1) await new Promise(r => setTimeout(r, W.breaks)); throw new TypeError('no connection') }
     if (at === '/api/me') return json({id: 'p1', name: 'phone', mayApprove: true, version: '0.0', page: 'old'});
     if (at === '/api/live') return new Response(new ReadableStream({start(c) { line = c; tell('state', {sessions: [s, ...W.others || []], computers: [{id: 'c1', name: 'desktop', os: 'linux', online: true, folders: ['/work'], accounts: [account], rights: []}], devices: [], files: [], notes: []}) }}));
     if (/\/events$/.test(at)) { const end = before ? before - 1 : all.length, from = Math.max(0, end - size); return json({first: from + 1, last: end, events: all.slice(from, end), partial: ''}) }
@@ -387,6 +388,20 @@ const cases = {
     const [was, now] = await t.do(async () => { W.end(); await W.frame(); const was = W.middle(W.approve(0)); W.kid(0, {updated: Date.now()}); await W.freed(4); await new Promise(r => setTimeout(r, 60)); return [was, W.middle(W.approve(1))] });
     await press(...was); await press(...now); await none('a press right after the list got longer');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads], touch: by === 'touch'}]])),
+  // A press that goes wrong, at once or a moment later: the words about it are in sight, the button stays where it is once they
+  // are, and it can be pressed again. At the end, and for who reads back. On a phone a choice is first scrolled into sight.
+  ...Object.fromEntries([['Ask again', 0], ['Ask again', 40], ['Blue', 0], ['Blue', 40]].flatMap(([name, px]) => [1, 80].map(ms => [`held-wrong-${name === 'Blue' ? 'choice-' : ''}${ms > 1 ? 'late' : 'now'}-${px || 'end'}`, [async t => {
+    await t.do(async ([ms]) => { W.kid(0, {}); W.kid(1, {}); W.more(); W.waits = {...W.waits, asks: []}; W.steps(['showed', {}]); W.news.text(1); await W.seen(); W.breaks = ms }, ms); await t.rest(); if (px) await t.up(px);
+    const it = f => t.do(`(${f})(W.answers().find(b => b.closest('.wfy') && b.textContent.includes('${name}')))`);
+    // came is where the button is at the moment that the words come, before the page does anything else.
+    await t.do(([name]) => { let gone = true; new MutationObserver(() => { if (!document.querySelector('#log .wfy [role=alert]')) gone = true; else if (gone) { gone = false; W.came = W.answers().find(b => b.closest('.wfy') && b.textContent.includes(name)).getBoundingClientRect().y } }).observe(document.getElementById('log'), {childList: true, subtree: true}) }, name);
+    const press = async () => { await t.do(() => { W.came = null }); await it(b => { const {top, bottom} = document.getElementById('log').getBoundingClientRect(), r = b.getBoundingClientRect(); if (r.top < top || r.bottom > bottom) b.scrollIntoView({block: 'center'}) }); await t.p.waitForTimeout(700); const [x, y] = await it(b => W.middle(b)); await t.p.mouse.click(x, y) };
+    const at = () => it(b => { const a = document.querySelector('#log .wfy [role=alert]'), box = b.closest('.wfy').getBoundingClientRect(); return {by: Math.round(b.getBoundingClientRect().y - W.came), cut: a.getBoundingClientRect().bottom > box.bottom + 1, dead: !!b.closest('[inert]')} });
+    for (const n of [1, 2]) {
+      await press(); await t.p.waitForFunction(n => W.posts.length === n && W.came !== null, n).catch(() => { throw new Error(`press ${n} does nothing`) });
+      await t.do(() => W.seen()); const now = await at(); t.must(!now.cut, `press ${n}: nobody sees that it went wrong`); t.must(!now.dead, `press ${n}: the button is out of reach`); t.must(Math.abs(now.by) <= 1, `press ${n}: the button moves ${now.by} px after the words came`);
+    }
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]]))),
   // What does not fit in a box that kept its height is out of reach too: for Tab and Enter, and for who hears the page.
   'held-keys': [async t => {
     await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.more(); await W.seen(); await W.calm(); W.posts = []; W.approve(0).focus() }); const seen = [];
