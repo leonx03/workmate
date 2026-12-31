@@ -2539,3 +2539,74 @@ func TestAPressThatNoAgentGot(t *testing.T) {
 		}
 	}
 }
+
+// A yes or a no of a person to a question says that they are there, so the messages in a row without
+// one are counted anew, and only in the session that asked. What nobody said, or what counts for
+// nothing, changes nothing.
+func TestAnAnswerOfAPersonCountsAsOne(t *testing.T) {
+	phone := func(ok bool) wire.Event { return wire.Event{Kind: wire.Answer, ID: "q", OK: ok, By: "phone"} }
+	window := func(ok bool) wire.Event {
+		return wire.Event{Kind: wire.Answer, ID: "q", OK: ok, By: "pc", Src: "app", N: 2}
+	}
+	gone := wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled", Src: "app", N: 3}
+	from := func(id, from string) wire.Event { return wire.Event{Kind: wire.User, ID: id, Text: id, From: from} }
+	person := wire.Event{Kind: wire.User, ID: "me", Text: "go", By: "phone"}
+	back := wire.Event{Kind: wire.TakeBack, ID: "user:me", OK: true, By: "phone"}
+	const had = 3
+	for what, x := range map[string]struct {
+		evs  []wire.Event
+		want int
+	}{
+		"a yes":                              {[]wire.Event{phone(true)}, 0},
+		"a no":                               {[]wire.Event{phone(false)}, 0},
+		"a yes in the window":                {[]wire.Event{window(true)}, 0},
+		"a no in the window":                 {[]wire.Event{window(false)}, 0},
+		"a yes, and then a message":          {[]wire.Event{phone(true), from("more", "kid")}, 1},
+		"nobody":                             {[]wire.Event{Nobody("q")}, had},
+		"nobody, and then a message":         {[]wire.Event{Nobody("q"), from("more", "kid")}, had + 1},
+		"a yes in the window just before":    {[]wire.Event{Nobody("q"), window(true)}, 0},
+		"a no in the window just before":     {[]wire.Event{Nobody("q"), window(false)}, 0},
+		"nobody, and then the end of it":     {[]wire.Event{Nobody("q"), gone}, had},
+		"the question is taken back":         {[]wire.Event{gone}, had},
+		"it ended with long work":            {[]wire.Event{{Kind: wire.Answer, ID: "q", By: "the user", Src: "app", N: 2}}, had},
+		"a yes that no agent heard":          {[]wire.Event{phone(true), gone}, had},
+		"a no that no agent heard":           {[]wire.Event{phone(false), gone}, had},
+		"such a yes, with a message between": {[]wire.Event{phone(true), from("more", "kid"), gone}, had + 1},
+		"such a yes, and a person wrote":     {[]wire.Event{phone(true), person, gone}, 0},
+		"an answer to another question":      {[]wire.Event{{Kind: wire.Answer, ID: "other", OK: true, By: "phone"}}, had},
+		"a message that a person took back":  {[]wire.Event{person, back}, had},
+		"a yes after such a message":         {[]wire.Event{person, phone(true), back}, 0},
+		"a yes before such a message":        {[]wire.Event{phone(true), from("more", "kid"), person, back}, 1},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		add := func(id string, evs ...wire.Event) {
+			t.Helper()
+			if _, err := s.Append(id, evs...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		boss, _, _ := s.Create(wire.Session{Title: "C", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+		id, evs, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Lead, Parent: boss}, "one", boss)
+		kid, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Parent: id}, "two", id)
+		add(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		for _, one := range []string{boss, id, kid} {
+			now, _ := s.Session(one)
+			for i := now.Alone; i < had; i++ {
+				add(one, from(one+string(rune('a'+i)), "kid"))
+			}
+		}
+		add(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "push", Src: "app", N: 1})
+		for _, ev := range x.evs {
+			add(id, ev)
+		}
+		for _, when := range []string{"at once", "after a restart"} {
+			for one, want := range map[string]int{id: x.want, boss: had, kid: had} {
+				if now, _ := s.Session(one); now.Alone != want {
+					t.Errorf("%s, %s: %d in a row in %s, not %d", what, when, now.Alone, now.Title, want)
+				}
+			}
+			s = open(t, dir)
+		}
+	}
+}

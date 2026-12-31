@@ -1377,6 +1377,16 @@ func (s *Server) hearsAgain(x wire.Session) {
 	}
 }
 
+// personAnswered looks whether an answer ended that. Was is the session just before it.
+func (s *Server) personAnswered(was wire.Session) {
+	if was.Role == "" || was.Alone < maxAlone {
+		return
+	}
+	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone {
+		s.hearsAgain(now)
+	}
+}
+
 // leadUnderCoordinator reports whether a session is a lead that a coordinator started.
 func (s *Server) leadUnderCoordinator(id string) bool {
 	x, err := s.store.Session(id)

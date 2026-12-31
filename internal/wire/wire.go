@@ -45,6 +45,12 @@ const (
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
+// GaveBack says that the agent got again what was asked of the session, because its conversation was
+// shortened or began anew. Text is exactly what it got, and More how many messages stand in that
+// after the first one. From is the session that wrote the first one, if no person did. Without OK it
+// did not get it yet, and Why says the reason.
+const GaveBack = "gaveback"
+
 // Halt is a person who stops what a session does. The server keeps it before the
 // computer hears of it, so that nothing of that goes on after a crash. ID is that of the
 // Stop, if it is for a turn that the agent began by itself.
@@ -464,6 +470,7 @@ type Event struct {
 	// turn began. The server adds it when it gives that step to a page, and never keeps it.
 	Closes *ShutList `json:"closes,omitempty"`
 
+	More  int      `json:"more,omitempty"`  // of a GaveBack
 	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
 	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
 
@@ -1326,16 +1333,19 @@ func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && m
 type Desktop struct {
 	Program string `json:"program"`
 	Task    string `json:"task"`
-	Now     string `json:"now,omitempty"`  // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
-	Until   int64  `json:"until"`          // Unix milliseconds; 0 without an end of its own
-	State   string `json:"state"`          // one of the states below; empty means that it is over
-	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
-	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
-	Card    bool   `json:"card,omitempty"` // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
-	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
-	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
-	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
-	Wide    bool   `json:"wide,omitempty"` // the session may use every program that Workmate allows, see ThisComputer
+	Now     string `json:"now,omitempty"`    // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
+	Until   int64  `json:"until"`            // Unix milliseconds; 0 without an end of its own
+	State   string `json:"state"`            // one of the states below; empty means that it is over
+	By      string `json:"by,omitempty"`     // with DeskTaken: the session that has it
+	Asks    bool   `json:"asks,omitempty"`   // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Card    bool   `json:"card,omitempty"`   // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
+	Itself  bool   `json:"itself,omitempty"` // with DeskPaused: it goes on by itself, so nobody has to do anything
+	Back    int64  `json:"back,omitempty"`   // with Itself: when that is, in Unix milliseconds of its computer; 0 while a person is busy there
+	Left    int64  `json:"left,omitempty"`   // with Back: how many milliseconds that is from now, for who has another clock
+	Wait    int64  `json:"wait,omitempty"`   // number of this wait for a person, higher than of the one before; an older app gives none
+	Shot    int64  `json:"shot,omitempty"`   // number of the last picture; the server gives it
+	Run     int64  `json:"run,omitempty"`    // number of this use, higher than of the one before; an older app gives none
+	Wide    bool   `json:"wide,omitempty"`   // the session may use every program that Workmate allows, see ThisComputer
 
 	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }

@@ -75,6 +75,7 @@ type Server struct {
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
+	gave     gaveBack
 	mux      *http.ServeMux
 	closing  closing
 
@@ -1340,6 +1341,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.passAnswer(id, far, evs)
+	s.personAnswered(sum)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1538,6 +1540,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		log.Printf("storage: %v", err) // the next start tries again
 	}
 	s.clearPartial(sum.ID)
+	s.gave.forget(sum.ID)
 	s.endFars(sum.ID)
 	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it
 	s.desks.forget(sum.ID)
@@ -1705,8 +1708,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
-					before, skip := s.store.CutFrom(id, ev) // the text of that message comes along
-					c.History = s.store.HistoryFor(ev.Own, id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
+					var back *wire.Event
+					c.History, back = s.historyOf(l, sum, ev)
+					s.gave.keep(id, ev.Seq, back)
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -2044,7 +2048,7 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.GaveBack, wire.Landing}
 	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
 )
 
@@ -2135,6 +2139,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				}
 				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
 					evs = append(evs, s.anewRow(sum, evs, ev))
+				} else if ev.Kind == wire.Agent && s.store.Anew(id, ev) {
+					if row, is := s.gaveRow(sum, evs, ev); is {
+						evs = append(evs, row)
+					}
 				}
 			} else {
 				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
@@ -2209,6 +2217,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
 			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody })) // what was asked in vain
 			s.answeredParked(id)
+			s.personAnswered(sum)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

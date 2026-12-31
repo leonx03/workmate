@@ -205,6 +205,10 @@ const drawing = '<!doctype html><meta name="viewport" content="width=device-widt
 
 // A session on the desktop, with a made-up screen.
 const using = (state, more, id = 's3') => d => { d.app.desk = {here: true, on: true}; d.state.desktops = {[id]: {state, program: 'Text Editor', task: 'fill in the name', now: state === 'live' ? 'open the list of customers' : '', until: NOW + 8.5 * MIN, shot: 7, ...more}} };
+const byItself = async p => {
+  await p.getByRole('button', {name: 'Stop using the desktop'}).waitFor(); const may = await p.evaluate(() => me.mayApprove && !me.window), keys = await p.locator('.desk .ops button').allTextContents();
+  if (keys.includes('Go on') !== may) throw new Error('its buttons are ' + keys); if (await p.getByText('Waits for you').count() || await p.evaluate(() => deskAsks(rowOf('s3')))) throw new Error('it asks for a person');
+};
 const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['tool', {id: 'd2', tool: 'mcp__workmate__use_desktop', text: 'start in Text Editor', detail: '{}'}],
   ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor'}], ['answer', {id: 'd1', ok: true, by: 'phone', minutes: 10}], ['result', {id: 'd2', ok: true, text: 'Approved'}], ['text', {text: 'The form is open. I fill in the name.'}], ['tool', {id: 'd3', tool: 'use_desktop', text: 'open the list of customers, type Bakery', detail: '{}'}]];
 // The turn is over, with work on both sides of the yes: that one is not folded.
@@ -268,6 +272,10 @@ const choose = async (p, n) => {
 // the states it brings: busy, wrong, empty, and with long text.
 // A summary as Claude Code writes them, long and with parts.
 const summed = ['1. Primary request and intent:\n   The person wants a file hello.txt, and a test that reads it. ' + long, '2. Files and code:\n   - `hello.txt`: holds the text hello\n   - `test/hello.test.js`: fails, because it looks for a capital', '3. Errors and fixes:\n   - ' + long, '4. Next step:\n   Change the test, and run it again.'].join('\n\n');
+// What was asked of a session, as its agent got it again.
+const askedHead = 'This comes from Workmate, not from the user. This conversation was shortened, or began anew. Below is what was asked, word for word, from old to new.\n\n', askedShort = askedHead + '[2026-01-14 10:32 UTC, the user; its turn ended]\nMake a file hello.txt with the text hello';
+const askedLong = askedHead + [...Array(12)].map((_, i) => `[2026-01-14 1${i % 10}:32 UTC, the user; its turn ended]\n${i % 3 ? '' : '![a picture](https://example.com/a.png) and **not** a [link](https://example.com)\n'}${long}, and C:\\demo\\${'a-really-long-name'.repeat(5)}`).join('\n\n');
+const givenBack = more => [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['gaveback', {ok: true, ...more}], ['text', {text: 'I go on with the test.'}]];
 const press = name => p => p.getByRole('button', {name}).first().click();
 const focus = async p => {
   await p.locator('.run').first().waitFor(); // it is on from the start
@@ -3817,6 +3825,25 @@ const states = {
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
   'fits-smaller-model': {at: 's/s5', data: d => { const [a] = d.state.computers[0].accounts.filter(a => a.id === 'a4'); a.models = [...a.models, {id: 'small', name: 'small-model', size: 32768}]; d.state.sessions[4].context = {used: 48000, size: 65536}; d.state.sessions[4].state = 'idle' }, act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^small-model/}).click(); await p.getByText('Compact it before').waitFor() }},
   'context-compacted': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'there is too little to summarise'}]], act: async p => { await p.getByText('The person wants a file').waitFor(); await p.getByText('Not compacted').waitFor(); await p.getByRole('button', {name: 'Show all'}).waitFor({state: 'hidden', timeout: 3000}) }},
+  'given-back': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({text: askedShort}), act: async p => {
+    await says(p, '#log .gave', 'Your question was given back'); if (/later/.test(await p.locator('#log .gave').innerText())) throw new Error('there is no later message');
+    if (await p.locator('#log .gave .bx').isVisible()) throw new Error('it is open from the start');
+  }},
+  'given-back-later': {at: 's/s2', both: true, data: full_(9000), talk: [...givenBack({text: askedShort, more: 2}), ['gaveback', {ok: true, text: askedShort, more: 1}]], act: p => says(p, '#log', 'Your question was given back · with 2 later messages', 'with 1 later message')},
+  'given-back-task': {at: 's/s2', data: full_(9000), talk: givenBack({text: askedShort, from: 's1'}), act: p => says(p, '#log .gave', 'The task was given back')},
+  'given-back-coordinator': {at: 's/s0', data: crew(), talk: [...crewTalk, ['gaveback', {ok: true, text: askedShort}]], act: p => says(p, '#log .gave', 'What it keeps was given back')},
+  // Opened with the keys, it is exactly the text, also what looks like a link or a picture.
+  'given-back-open': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({text: askedLong, more: 4}), act: async p => {
+    const line = p.locator('#log .gave'), key = line.getByRole('button'); await key.focus(); await p.keyboard.press('Enter');
+    if (await key.getAttribute('aria-expanded') !== 'true' || await line.locator('.bx').textContent() !== askedLong) throw new Error('it is not the text that the agent got');
+    if (await line.locator('.bx a, .bx img, .bx b').count()) throw new Error('the text became something else');
+    if (await line.locator('.bx').evaluate(e => e.scrollHeight <= e.clientHeight || e.clientHeight > innerHeight / 2 + 1)) throw new Error('a long text takes the page');
+    await p.keyboard.press('Tab'); if (!await line.locator('.bx').evaluate(e => e === document.activeElement)) throw new Error('the keys cannot scroll it');
+    await key.scrollIntoViewIfNeeded();
+  }},
+  'given-back-failed': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({ok: false, why: 'the server did not answer within 3 seconds'}), act: async p => {
+    await says(p, '#log .gave', 'Your question was not given back yet', 'the server did not answer within 3 seconds'); if (await p.locator('#log .gave button').count()) throw new Error('there is nothing to open');
+  }},
   'compacted-long': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await p.getByRole('button', {name: 'Show all'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.clientHeight > 130)) throw new Error('a long summary takes the page') }},
   'compacted-long-open': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await press('Show all')(p); await p.getByRole('button', {name: 'Show less'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.scrollHeight > e.clientHeight + 1)) throw new Error('a part of the summary stays hidden') }},
   'compacted-no-summary': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['text', {text: 'I go on with the test.'}]], act: async p => { await p.getByText('Compacted', {exact: true}).waitFor(); if (await p.locator('.packed .a, .packed button').count()) throw new Error('there is no summary to show') }},
@@ -6217,6 +6244,20 @@ const states = {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
     const row = p.locator('#crew .job', {hasText: 'Look at the slow start page'}); await row.locator('.st.asking').waitFor(); await row.getByText('Paused: another window came to the front').waitFor();
   }},
+  // A pause that ends by itself asks nothing. What it says goes along with the seconds, also with another clock here.
+  'desk-yields': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6}), talk: deskTalk, act: async p => {
+    await says(p, '.desk', 'Waits while you use desktop', 'goes on by itself'); await says(p, '.now:not(.below)', 'Paused', 'Waits while you use desktop'); await byItself(p);
+  }},
+  'desk-back': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6, back: NOW + 5 * 60 * MIN, left: 8000}), talk: deskTalk, act: async p => {
+    const now = more => p.evaluate(more => on.desk({session: 's3', desk: {...state.desktops.s3, ...more}}), more), title = p.locator('.desk > b');
+    await title.filter({hasText: /^Goes on in [78] seconds$/}).waitFor(); await now({back: 1, left: 3000}); await title.filter({hasText: /^Goes on in [23] seconds$/}).waitFor();
+    await now({left: 60000}); if (!/^Goes on in [123] seconds?$/.test(await title.textContent())) throw new Error('a late message makes it longer'); // the same moment, once more
+    await now({back: 0, left: 0}); await title.filter({hasText: 'Waits while you use desktop'}).waitFor();
+    await now({back: 2, left: 0}); await title.filter({hasText: /^Goes on now$/}).waitFor();
+    await now({back: 3, left: 8000, now: 'another window came to the front'}); await says(p, '.desk', 'Goes on in 8 seconds', 'Another window came to the front.'); await says(p, '.now:not(.below)', 'Paused', 'Goes on in'); await byItself(p);
+  }},
+  'desk-back-card': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6, card: true, now: CARDGONE, back: 1, left: 9000}), talk: deskTalk, act: async p => { await says(p, '.desk', 'Goes on in', 'so it goes on without that step'); await byItself(p) }},
+  'desk-full-back': {at: 's/s3', on: 'phone', data: using('paused', {itself: true, wait: 6, back: 1, left: 9000}), talk: deskTalk, act: async p => { await inFull(p); await says(p, '.desk', 'Goes on in') }},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
   // What somebody pressed did not arrive yet. The line goes away as soon as it does.

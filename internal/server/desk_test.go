@@ -348,12 +348,14 @@ func TestTakeBackAfterALongTime(t *testing.T) {
 	for i, x := range []struct {
 		name, path string
 		body       any
+		wide       bool
 	}{
-		{"Take back", "/desk", map[string]string{"do": wire.DeskStop}},
-		{"putting it away", "/archive", map[string]bool{"ok": true}},
+		{"Stop for one program", "/desk", map[string]string{"do": wire.DeskStop}, false},
+		{"Take back", "/desk", map[string]string{"do": wire.DeskStop}, true},
+		{"putting it away", "/archive", map[string]bool{"ok": true}, true},
 	} {
 		run := int64(5 + i)
-		n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskLive, Run: run, Wide: true})
+		n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskLive, Run: run, Wide: x.wide})
 		if i == 0 {
 			told := []wire.Posted{}
 			for _, ev := range n.srv.store.Pending(id) {
@@ -363,7 +365,7 @@ func TestTakeBackAfterALongTime(t *testing.T) {
 		}
 		cut()
 		n.until("the desktop does not count as used any more", func() bool { return n.srv.linkOf(pc) == nil && !n.srv.desks.usedOn(pc) })
-		if d := n.srv.desks.list()[id]; d.State != wire.DeskRest || !d.Wide {
+		if d := n.srv.desks.list()[id]; x.wide != (d.State == wire.DeskRest) || d.Wide != x.wide {
 			t.Errorf("%s: the page has %+v", x.name, d)
 		}
 		if got := n.do("phone", "", "POST", "/api/sessions/"+id+x.path, x.body); got != 204 {
