@@ -2012,5 +2012,8 @@ func boxEnv(a Account) []string {
 	if u, err := url.Parse(a.URL); err == nil {
 		where += u.Path
 	}
-	return accountEnv(a, box.Login, where, "")
+	return append(accountEnv(a, box.Login, where, ""), boxMore[a.Kind]...)
 }
+
+// boxMore is only there in a build for the checks: see box_check.go.
+var boxMore map[string][]string
