@@ -1874,9 +1874,6 @@ func (s *Server) tell(r ending) error {
 		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
-		if me.Role == wire.Lead { // the row says these
-			ev.Checks = slices.Collect(maps.Keys(s.store.Checked(x.ID)))
-		}
 		ev.Fine = s.reportFine(me, r, ev)
 		return ev
 	})
@@ -1965,6 +1962,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	for _, p := range x.PRs { // the row says these
 		if f, is := p.Fault(); is {
 			ev.Faults = append(ev.Faults, f)
+		}
+		if c, is := p.Checked(); is && me.Role == wire.Lead { // not what ended while this waited
+			ev.Checks = append(ev.Checks, c)
 		}
 	}
 	return ev

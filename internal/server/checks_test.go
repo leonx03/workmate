@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -391,4 +392,35 @@ func TestChecksWhereALeadMayNotLead(t *testing.T) {
 	q.l.hello.Rights = rights
 	q.again()
 	q.newsIs(lead, "with rights", 1, "me/shop#3 at commit c1: passed")
+}
+
+// A report can wait until the lead has room, and says how the checks were when the turn ended.
+// What ended since then comes after it, once.
+func TestChecksThatEndWhileAReportWaits(t *testing.T) {
+	for _, x := range [][2]string{{ciRuns, ciPassed}, {ciRuns, ciFailed}, {ciFailed, ciPassed}} {
+		q, lead, kid := ciLead(t)
+		q.work(kid)
+		q.looks(kid, ci(3, "c2", x[0]))
+		q.s.hitLimit(seat{q.pc, "c"}, "m", "You've hit your usage limit", time.Now())
+		was := len(q.reports(lead, kid))
+		q.ends(kid)
+		q.looks(kid, ci(3, "c2", x[1]))
+		if len(q.reports(lead, kid)) != was || busy(q.session(lead)) {
+			t.Fatalf("%v: the report does not wait", x)
+		}
+		q.newsIs(lead, "the report waits", 0)
+		q.s.mu.Lock()
+		clear(q.s.spent)
+		q.s.mu.Unlock()
+		q.s.tellHeld(q.pc)
+		if list := q.reports(lead, kid); len(list) != was+1 || !strings.Contains(list[was], "checks "+x[0]) {
+			t.Fatalf("%v: the report: %q", x, list)
+		}
+		q.newsIs(lead, "it reads the report", 0)
+		for range 2 {
+			q.ends(lead)
+			q.again()
+		}
+		q.newsIs(lead, x[0]+", then "+x[1], 1, "me/shop#3 at commit c2: "+x[1])
+	}
 }
