@@ -33,6 +33,7 @@ type presses struct {
 
 	heardYet map[string][2]int64 // by its question, an answer from a phone that the agent may not have heard yet: the place of that, and of the question
 	void     map[int64]int64     // of those that it never heard; see Withdrawn
+	signs    []sign              // each message, and each answer of a person to a question; see counts
 }
 
 // addressed is a message, and what the row said before it that a message changes.
@@ -40,7 +41,6 @@ type addressed struct {
 	msg          wire.Event
 	aside, wrote bool
 	asker        string
-	alone        int
 	asked        int64
 	account      string
 	model        string
@@ -49,6 +49,35 @@ type addressed struct {
 	context      *wire.Context
 
 	looked, anew int64
+}
+
+// sign is a step that says whether a person is there: a message, or their answer to a question.
+type sign struct {
+	seq    int64
+	person bool
+}
+
+// counts takes such a step for the number of messages in a row that did not come from a person.
+func (s *session) counts(seq int64, person bool) {
+	s.signs = append(s.signs, sign{seq, person})
+	s.inARow()
+}
+
+// uncounts is for a step that counts for nothing any more: a message that no model gets, or an
+// answer that no agent heard.
+func (s *session) uncounts(seq int64) {
+	s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.seq == seq })
+	s.inARow()
+}
+
+func (s *session) inARow() {
+	s.sum.Alone = 0
+	for _, x := range slices.Backward(s.signs) {
+		if x.person {
+			return
+		}
+		s.sum.Alone++
+	}
 }
 
 // turnsTo takes from a message whose work this is now, and which model does it.
@@ -77,13 +106,11 @@ func (s *session) turnsTo(ev wire.Event) {
 	if ev.Reply() {
 		// Only who is between this session and that coordinator hears of it. The coordinator
 		// can have given this work itself, and else it is who started the session.
-		if x.Alone = 0; x.Asker != ev.Via {
+		if x.Asker != ev.Via {
 			x.Asker = x.Parent
 		}
-	} else if x.Asker = ev.From; ev.From == "" {
-		x.Alone = 0
 	} else {
-		x.Alone++
+		x.Asker = ev.From
 	}
 	if x.Role != "" && (ev.From == "" || ev.ByWorkmate()) { // who leads answers to who started it, not to who else writes in it
 		x.Asker = x.Parent
@@ -98,7 +125,7 @@ func (s *session) keepsWhose(ev wire.Event) {
 		s.whose = nil
 	}
 	x := s.sum
-	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, x.Alone, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew})
+	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew})
 }
 
 // asIfNever puts the row back as it was before a message that no model gets, with what the
@@ -109,9 +136,10 @@ func (s *session) asIfNever(seq int64) {
 		return
 	}
 	s.unlooks(seq)
+	s.uncounts(seq)
 	a, x, after, measured := s.whose[i], &s.sum, s.whose[i+1:], s.sum.Context
 	s.whose = slices.Clone(s.whose[:i])
-	x.Aside, x.Wrote, x.Asker, x.Alone, s.asked = a.aside, a.wrote, a.asker, a.alone, a.asked
+	x.Aside, x.Wrote, x.Asker, s.asked = a.aside, a.wrote, a.asker, a.asked
 	x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context = a.account, a.model, a.effort, a.auto, a.own, a.context
 	for _, b := range after {
 		s.keepsWhose(b.msg)
@@ -362,6 +390,7 @@ func (s *session) withdrawn(id string) {
 			s.void = map[int64]int64{}
 		}
 		s.void[x[0]] = x[1]
+		s.uncounts(x[0])
 		delete(s.heardYet, id)
 	}
 	for _, b := range []*begun{s.now, s.cut, s.last} {

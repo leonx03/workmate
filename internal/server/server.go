@@ -1322,6 +1322,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.passAnswer(id, far, evs)
+	s.personAnswered(sum)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2187,6 +2188,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
 			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody })) // what was asked in vain
 			s.answeredParked(id)
+			s.personAnswered(sum)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
