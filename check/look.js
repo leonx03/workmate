@@ -854,8 +854,10 @@ const stuck = (kind, text, more) => ({step: '', problem: {kind, text}, ...more})
 // newsOf is that something changed at the server.
 const newsOf = (p, more) => p.evaluate(({more, w}) => { window.arrivalNow(more, w); on.state({...state, arrivals: more ? [w] : []}) }, {more, w: more && partOf(waitFor(more))});
 const sentNow = async (p, n = 1) => { await p.waitForFunction(n => window.sent?.length >= n, n).catch(() => { throw new Error('nothing is sent') }); await calm(p); const all = await p.evaluate(() => sent); if (all.length !== n) throw new Error(`it sends ${all.length} times`); return all.at(-1) };
-// breaksFiles lets no file arrive while window.broken, and holdsFiles keeps what is in one until arrives().
-const breaksFiles = p => p.evaluate(() => { window.broken = true; const real = fetch; window.fetch = (u, o) => window.broken && /added/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) });
+// quickTries takes away the pauses between the tries of a file, and no other wait.
+const quickTries = p => p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, TRIES.includes(ms / 1000) ? 5 : ms, ...x) });
+// breaksFiles lets no file arrive while window.broken, without the pauses between the tries, and holdsFiles keeps what is in one until arrives().
+const breaksFiles = async p => { await quickTries(p); await p.evaluate(() => { window.broken = true; const real = fetch; window.fetch = (u, o) => window.broken && /added/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }) };
 const holdsFiles = p => p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => { if (/parts\/.+at=/.test(u)) await new Promise(r => { window.arrives = r }); return real(u, o) } });
 const notSent = p => p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'});
 const same = (now, want) => { for (const [k, v] of Object.entries(want)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) throw new Error(`${k} is ${JSON.stringify(now[k])}, not ${JSON.stringify(v)}`) };
@@ -2668,7 +2670,7 @@ const states = {
   }},
   // Who went to another page meanwhile hears there that it was not sent, and finds the line with the files. Who stayed only gets the line.
   ...Object.fromEntries([['session', 's/s2', 's/s3'], ['list', 's/s2', ''], ['coordinator', coordinatorAt(shop), 's/s3'], ['new', newIn(shop), 's/s3'], ['stays', 's/s2']].map(([name, at, to]) => ['files-left-' + name, {at, act: async p => {
-    await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /added/.test(u) ? new Promise((_, no) => { window.breaks = () => no(new TypeError('Failed to fetch')) }) : real(u, o) });
+    await quickTries(p); await p.evaluate(() => { const real = fetch, lost = () => new TypeError('Failed to fetch'); window.fetch = (u, o) => !/added/.test(u) ? real(u, o) : window.broke ? Promise.reject(lost()) : new Promise((_, no) => { window.breaks = () => { window.broke = true; no(lost()) } }) }); // and it stays broken, through all tries
     const line = p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'}), note = p.locator('#note', {hasText: 'Not sent. The server gave no answer.'}), goes = async to => { await p.evaluate(to => { location.hash = to }, to); await p.waitForFunction(to => view === to, to) };
     await p.getByRole('textbox', {name: 'Message'}).fill('What is wrong here?'); await choose(p, 1); await begin(p).click(); await p.getByText('sending…').waitFor();
     await p.waitForFunction(() => window.breaks); if (to !== undefined) await goes(to);
@@ -2698,16 +2700,22 @@ const states = {
   }},
   // After a break it goes on where it was. Also a try of a person does, and a server that started again gets it anew.
   'files-goes-on': {at: 's/s2', act: async p => {
-    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 1000 && ms <= 30000 ? 5 : ms, ...x); window.went = []; const was = fetch; window.fetch = async (u, o) => /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : was(u, o);
+    await quickTries(p); await p.evaluate(() => { window.went = []; const was = fetch; window.fetch = async (u, o) => /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : was(u, o);
       let n = 0; window.partNo = x => { n++; if (n === 3) { x.got += 1000; return new TypeError('Failed to fetch') } if (n === 5) return new Response('no way', {status: 502}); if (n === 7) { delete partsNow[x.id]; return new Response('gone', {status: 404}) } } });
     await addLarge(p, 'plants.json', 60e6); await press('Send')(p); await p.waitForFunction(() => window.went.length); const all = await p.evaluate(() => [went.join(' '), ...Object.values(partsNow).map(x => x.got)].join());
     if (all !== 'i2,60000000') throw new Error('sent: ' + all); await p.locator('.chip').waitFor({state: 'detached'}); if (await p.evaluate(() => window.partsGone)) throw new Error('it takes away what is in a message');
+  }},
+  // Also before anything of a file is there, as between two photos.
+  'files-break-first': {at: 's/s2', act: async p => {
+    await quickTries(p); await p.evaluate(() => { window.went = []; window.asks = 0; const was = fetch;
+      window.fetch = async (u, o) => { if (/messages$/.test(u)) { went.push(JSON.parse(o.body).files.join()); return new Response(null, {status: 204}) } if (/parts\?/.test(u) && [2, 3].includes(++asks)) throw new TypeError('Failed to fetch'); return was(u, o) } });
+    await choose(p, 2); await press('Send')(p); await p.waitForFunction(() => window.went.length || document.querySelector('.att [role=alert]')); const all = await p.evaluate(() => went.join(' ') + ' ' + asks); if (all !== 'i1,i2 4') throw new Error('sent: ' + all); await p.locator('.chip').first().waitFor({state: 'detached'});
   }},
   'files-break': {at: 's/s2', act: async p => {
     await p.evaluate(() => { window.partNo = x => x.got > 45e6 && new TypeError('Failed to fetch') }); await addLarge(p, 'plants.json', 1e8); await press('Send')(p); await p.locator('.chip', {hasText: /waits, \d+%/}).waitFor();
   }},
   'files-break-again': {at: 's/s2', act: async p => {
-    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 1000 && ms <= 30000 ? 5 : ms, ...x); window.partNo = x => x.got > 45e6 && new TypeError('Failed to fetch') }); await addLarge(p, 'plants.json', 1e8); await press('Send')(p); await notSent(p).waitFor();
+    await quickTries(p); await p.evaluate(() => { window.partNo = x => x.got > 45e6 && new TypeError('Failed to fetch') }); await addLarge(p, 'plants.json', 1e8); await press('Send')(p); await notSent(p).waitFor();
     await p.evaluate(() => { window.partNo = null; window.partHolds = 8e7; window.began = partsNow.i1.got }); await p.screenshot({path: path.join(out, `files-break-again-line-${await p.evaluate(() => innerWidth)}.png`)}); await p.getByRole('button', {name: 'Try again'}).click(); await p.locator('.chip', {hasText: /\d+% of/}).waitFor();
     await p.waitForFunction(() => partsNow.i1.got >= 8e7); if (await p.evaluate(() => Object.keys(partsNow).join()) !== 'i1') throw new Error('it begins anew');
     await p.getByRole('button', {name: 'Stop sending plants.json'}).click(); await p.locator('.att [role=alert]', {hasText: 'You stopped it.'}).waitFor(); await p.getByRole('button', {name: 'Remove plants.json'}).click(); await p.waitForFunction(() => window.partsGone?.join() === 'i1');

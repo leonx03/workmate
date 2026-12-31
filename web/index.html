@@ -1566,7 +1566,7 @@ async function bringParts(x, signal, far) {
     if (signal.aborted) throw signal.reason;
     if (e.told) throw e;
     const lost = isLost(e) || e.status === 409; // 409: a part came that this page heard nothing of
-    if (!x.part) throw lost ? new TypeError(e.message) : [404, 405].includes(e.status) ? new Error('Your Workmate server is too old to take files in parts. Load this page again.') : says(e.message);
+    if (!x.part && !lost) throw [404, 405].includes(e.status) ? new Error('Your Workmate server is too old to take files in parts. Load this page again.') : says(e.message);
     if (e.status === 404 && anew++ < 3) { x.part = ''; continue } // the server started again, and has nothing of it
     if (!lost) { letGo(x); throw says(e.message) }
     if (tries >= TRIES.length) throw new TypeError(e.message);

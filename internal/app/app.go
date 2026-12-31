@@ -160,7 +160,7 @@ type App struct {
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
 
-	adding  sync.Map                         // folders with files that are on their way to a sandbox
+	adding  sync.Map                         // folders with files that come in, or are on their way to a sandbox
 	diskOf  func(string) (store.Disk, error) // for tests; nil is the system
 	brought func()                           // for tests: the files of a message are in their place
 }
@@ -451,6 +451,7 @@ func (a *App) Run(ctx context.Context) {
 	a.journal.write("start " + a.opt.Version)
 	defer a.journal.write("stop")
 	a.opt.Agent.Sweep()
+	a.dropHalves()
 	wg.Go(a.tidyHolder)
 	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
