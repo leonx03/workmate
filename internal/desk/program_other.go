@@ -15,6 +15,7 @@ func Front() (Window, error)          { return Window{}, errSystem }
 func At(x, y int) (Window, error)     { return Window{}, errSystem }
 func Raise(p Program) (Window, error) { return Window{}, errSystem }
 func Used() time.Time                 { return time.Time{} }
+func Elevated() bool                  { return false }
 func resident() bool                  { return false }
 func quiet(*exec.Cmd)                 {}
 func tie(*exec.Cmd) (func(), error)   { return func() {}, nil }
