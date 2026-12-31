@@ -98,11 +98,13 @@ function stand({talk, row, size}) {
       W.kid(2, {state: 'idle'}); W.asks(2); const at = Date.now(); W.choice = {id: 'z1', question: 'Which colour gets the button?', options: ['Blue', 'Red'], session: 'w0', at, seq: W.seq + 1};
       Object.assign(W.waits, {choices: [W.choice], held: [{session: 'w2', way: ['w2'], since: at, mark: 'one', locked: true, missed: [{seq: 40, at, kind: 'ask', id: 'q9', tool: 'Bash', text: 'npm test'}]}]}); W.steps(['choice', {choice: W.choice}]);
     },
-    calm: () => new Promise(r => setTimeout(r, 700)), // what moved before counts no more
+    // calm waits until what moved before counts no more, and stops the clock of the page. So what is pressed next comes right
+    // after what moves next, however busy this computer is. later lets the clock go on, and waits until that counts no more.
+    async calm() { await new Promise(r => setTimeout(r, 700)); const at = performance.now(); performance.now = () => at }, async later() { delete performance.now; await new Promise(r => setTimeout(r, 700)) },
     async seen() { lookBelow(); await W.frames(3); while (ses.below.soon || ses.below.got < ses.below.asked) await W.frame(); await W.frames(4) },
-    // freed waits until no box keeps an old height and there are this many buttons that answer, and gives how long that took.
+    // freed waits until no box keeps an old height and there are this many buttons that answer.
     answers: () => [...log().querySelectorAll(':is(.askq, .wfy, .cq, .told) button:not([data-to])')].filter(e => e.checkVisibility()),
-    async freed(n) { const from = performance.now(); while (!ses?.last || ses.fixed.size || W.answers().length < n) { if (performance.now() - from > 3000) throw new Error('it is not freed'); await new Promise(r => requestAnimationFrame(r)) } return performance.now() - from },
+    async freed(n) { const from = Date.now(); while (!ses?.last || ses.fixed.size || W.answers().length < n) { if (Date.now() - from > 3000) throw new Error('it is not freed'); await new Promise(r => requestAnimationFrame(r)) } },
     middle: e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] },
     // approve is the button of the question of this session, there where it shows.
     approve: i => [...log().querySelectorAll('.askq')].find(e => e.checkVisibility() && e.textContent.includes('Look at page ' + (i + 1)) && e.querySelector('.ops .b'))?.querySelector('.ops .b'),
@@ -375,7 +377,7 @@ const cases = {
     const keys = await t.do(() => W.after), said = keys.join(', '); for (const k of back ? ['Approve', 'Refuse'] : ['Approve', 'Refuse', 'Blue', 'Something else…', 'Answer', 'Ask again', 'Reply']) t.must(said.includes(k), `there is no ${k} in ${said}`);
     await t.settle(6); const did = await t.do(() => [...W.posts, ses.reply && 'a reply opens', ses.below.open && 'the tray opens', document.activeElement.matches('.cmp textarea') && 'own words'].filter(Boolean).join()), mine = way === 'press' ? 'w0/answer' : '';
     t.must(did === mine, `right after that these did something: ${did}`);
-    await t.do(async () => { await W.calm(); W.posts = []; W.approve(1)?.click(); await W.frames(3) }); t.must(await t.do(() => W.posts[0]) === 'w1/answer', 'a moment later the button does nothing');
+    await t.do(async () => { await W.later(); W.posts = []; W.approve(1)?.click(); await W.frames(3) }); t.must(await t.do(() => W.posts[0]) === 'w1/answer', 'a moment later the button does nothing');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]])),
   // The same with a real mouse, and with a finger: one press for the first question, 60 ms after the second one took its place,
   // and two presses in the room of a question that somebody answered elsewhere.
@@ -399,7 +401,7 @@ const cases = {
     }
     t.must(seen.includes('Refuse'), `Tab does not go to what is in sight: ${seen.join()}`); const did = await t.do(() => W.posts.join()); t.must(!did, `the keyboard did ${did}`);
     // Free again all of it is there.
-    await t.do(async () => { W.end(); await W.freed(7); await W.calm() }); t.must(await t.do(() => !document.querySelector('#log [inert]')), 'something stays out of reach'); await t.do(() => W.approve(1).focus()); await t.p.keyboard.press('Enter'); await t.settle(); t.must(await t.do(() => W.posts.join()) === 'w1/answer', 'the second question cannot be answered later');
+    await t.do(async () => { W.end(); await W.freed(7); await W.later() }); t.must(await t.do(() => !document.querySelector('#log [inert]')), 'something stays out of reach'); await t.do(() => W.approve(1).focus()); await t.p.keyboard.press('Enter'); await t.settle(); t.must(await t.do(() => W.posts.join()) === 'w1/answer', 'the second question cannot be answered later');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
   // A question of the coordinator itself stands under such a box, and moves with it.
   'held-own': [async t => {
@@ -407,7 +409,7 @@ const cases = {
     await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.asks(2); await W.seen(); W.steps(['ask', {id: 'q0', tool: 'Bash', text: 'npm run release', detail: 'command: npm run release'}]); W.row({state: 'asking'}); await W.frames(3); W.up(6 - W.left()); await W.calm(); W.posts = [] });
     const was = await at(); await t.do(async () => { movedAt.log = performance.now(); W.approve(0).click(); await W.freed(4) }); const by = await at() - was; // a press in the list that comes too soon frees it, and does nothing else
     t.must(Math.abs(by) > 20, `it moved only ${by} px`); const did = await press(); t.must(!did, `a press right after it moved: ${did}`);
-    await t.do(() => W.calm()); t.must(await press() === 's1/answer', 'a moment later the button does nothing');
+    await t.do(() => W.later()); t.must(await press() === 's1/answer', 'a moment later the button does nothing');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
   ...Object.fromEntries(['mouse', 'touch'].map(by => [`held-room-${by}`, [async t => {
     const press = (x, y) => by === 'touch' ? t.p.touchscreen.tap(x, y) : t.p.mouse.click(x, y);
