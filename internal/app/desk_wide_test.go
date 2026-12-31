@@ -241,7 +241,7 @@ func TestWideEndsWithTheUse(t *testing.T) {
 		r.may("during the question", true)
 		meanwhile()
 		c.answer(c.phone, c.id, q.ID, true)
-		if c.state(other).State != wire.DeskLive {
+		if c.a.desks.of(other) == nil { // else it waits for that one
 			get(t, out)
 		}
 	}
@@ -359,6 +359,7 @@ func TestWideEndsHoweverItIsStopped(t *testing.T) {
 		if !linked { // a phone still reaches the server
 			c.loses.Store(func(path string) bool { return from != phone || strings.HasPrefix(path, "/api/app/") })
 			c.hs.CloseClientConnections()
+			http.DefaultClient.CloseIdleConnections() // else it can press on one that is gone
 			eventually(t, name+": the line is gone", func() bool { return c.a.LinkState() != Linked && c.state(r.id).State == wire.DeskRest })
 		}
 		free := func() {}
