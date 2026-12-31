@@ -1889,6 +1889,13 @@ Each model holds a different amount of text, its window. Above the message a bar
 - **What was said to a local model** goes to an outside one only as the conversation itself does.
 - **With an app or a server from before this**, or a Codex that cannot do it, all is as it was. An older app and an older server show no line.
 - **Private threads stay as they were:** nothing comes back there after a summary.
+- **Whether it helps** is not proven. `check/asked_trial.go` measures it, on a made-up project with six limits, a later message that turns one around, and three summaries with work after each. It counts limits that were broken, the change that was missed and steps that were done twice, with and without giving back, ten times each for one model of Claude Code and one of Codex. It prints only numbers. It uses a real account, so the checks only run its counting, and the whole of it with a made-up model. A person starts it, first with one run of each, which says what that took:
+
+  ```
+  go test -tags check -count=1 -timeout 0 -run '^TestAskedTrialForReal$' -v ./check -args -trial=first -trial-numbers=FILE -trial-claude=FOLDER -trial-codex=FOLDER
+  ```
+
+  The folders are those with the sign-in of each account, and FILE keeps the numbers of each run, all with their whole path. `-trial-claude-model` and `-trial-codex-model` choose another model than the usual one. The same with `-trial=rest` does the other 36, and only if the first 4 are in that file. A run that went wrong, such as at a limit, does not count, and stops that kind of agent; starting it again does what is missing. The agents work directly on the computer, in a temporary folder that goes afterwards, may change files and run commands there, and get a no to all else. As with each session, the agent keeps its own record of the conversation in the folder of the account.
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
