@@ -1150,10 +1150,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		if q.GoOn == "" {
-			return s.store.Say(id, ev)
+		switch {
+		case q.GoOn != "":
+			return s.store.Press(id, ev, func(m store.Missed, ev *wire.Event) error { return ofPress(m, ev, q.GoOn) })
+		case again.Pressed == wire.PressedAsk:
+			return s.store.Press(id, ev, pressAgain)
 		}
-		return s.store.Press(id, ev, func(m store.Missed, ev *wire.Event) error { return ofPress(m, ev, q.GoOn) })
+		return s.store.Say(id, ev)
 	}()
 	if err != nil {
 		s.backFiles(c, id, brought)
@@ -2020,7 +2023,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.SendNow, wire.Past}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
 )
 
 // newer reports whether this server does not know a kind of step.

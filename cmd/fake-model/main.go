@@ -27,6 +27,7 @@
 // one. "[seen]" in a line is the first word with quince in it that a tool gave.
 // "load: <tool>" makes it ask for the tool search of Claude Code, and what that
 // gives is refused, as the templates of own models do.
+// After Ask again of a person it runs the command of the first question that nobody answered.
 // "busy: <times>" is refused that often as too busy, and then answered.
 // "beside: <answer>" gives that answer, also if the agent puts words of its own
 // around the question, and "count: <word>" tells how often that word is in all that
@@ -122,6 +123,9 @@ func stage(text string, results int) (now string, more bool) {
 	return text, results == 0
 }
 
+// asked is the command in what a session hears of Ask again.
+var asked = regexp.MustCompile(`^This comes from a button in Workmate [^\n]*\n- Bash: (.*)\n`)
+
 var quince = regexp.MustCompile(`quince[a-z-]*`)
 
 // answer decides what the "model" does: text, or a tool with its input.
@@ -157,6 +161,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 				last = t
 			}
 		}
+	}
+	if m := asked.FindStringSubmatch(last); m != nil {
+		last = "run: " + m[1]
 	}
 	last, more := stage(last, results)
 	if results > 0 && !more {

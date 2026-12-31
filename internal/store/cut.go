@@ -50,6 +50,9 @@ type begun struct {
 	hide    []int64       // steps that only say that there was a limit
 
 	joined []joined // messages that the model read while this went on, in that order. Replaced, never changed
+
+	wrote  bool // a person wrote the message that it is about, and did not only press something
+	showed bool // the list of what waits for the user stands in it
 }
 
 // joined is a message that the model read in the turn of another one.
@@ -115,7 +118,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 		return
 	}
 	was := s.cut
-	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
+	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), wrote: writes(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
 	if s.now.turns = slices.Clone(s.onward[msg.Seq]); len(s.now.turns) == 0 {
 		s.now.turns = []int64{0}
 	}
@@ -135,7 +138,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	if msg.Cut != "" && was != nil {
 		s.now.held, s.now.at = was.held, was.at
 		s.now.text, s.now.seq, s.now.own, s.now.said, s.now.limited = was.text, was.seq, was.own, was.said, was.limited
-		s.now.joined = was.joined
+		s.now.joined, s.now.wrote, s.now.showed = was.joined, was.wrote, was.showed
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
 			s.now.tells = was.tells
