@@ -646,11 +646,13 @@ func (s *Server) putsOver(is func(store.PrivateThread) bool) (err error) {
 	}
 	for _, x := range list {
 		if word, _ := s.privates.ended(x.ID); word == "" && is(x) {
-			if no := s.privates.book.PutOf(x.ID, privateGoes, x.Computer); no != nil && s.privates.book.Err() != nil {
+			s.asks.mu.Lock() // else the one that asked can hear of the end before it says whether this one began
+			no := s.privates.book.PutOf(x.ID, privateGoes, x.Computer)
+			if no != nil && s.privates.book.Err() != nil {
+				s.asks.mu.Unlock()
 				err = no
 				continue
 			}
-			s.asks.mu.Lock()
 			s.partGoes(x)
 			s.asks.mu.Unlock()
 			s.lookPrivate(x.Computer)
