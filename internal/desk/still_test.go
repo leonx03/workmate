@@ -12,14 +12,21 @@ import (
 // board is a part of a made-up screen that a test draws on.
 type board struct {
 	*image.RGBA
-	at Rect
+	at    Rect
+	reads int            // how often it was read from the top
+	next  func(read int) // draws what the next one sees
 }
 
 func newBoard(m *madeUpWindows, at Rect) *board {
-	b := &board{image.NewRGBA(image.Rect(0, 0, at.Width, at.Height)), at}
+	b := &board{RGBA: image.NewRGBA(image.Rect(0, 0, at.Width, at.Height)), at: at}
 	draw.Draw(b, b.Rect, image.White, image.Point{}, draw.Src)
 	m.set(func() {
 		m.paints = func(part Rect, strip []byte) {
+			if part.Y == at.Y {
+				if b.reads++; b.next != nil {
+					b.next(b.reads)
+				}
+			}
 			for y := range part.Height {
 				from := b.PixOffset(part.X-at.X, part.Y-at.Y+y)
 				copy(strip[y*part.Width*4:(y+1)*part.Width*4], b.Pix[from:])
@@ -30,13 +37,17 @@ func newBoard(m *madeUpWindows, at Rect) *board {
 }
 
 func (b *board) paint(m *madeUpWindows, x, y, w, h int, c color.Color) {
-	m.set(func() { draw.Draw(b, image.Rect(x, y, x+w, y+h), image.NewUniform(c), image.Point{}, draw.Src) })
+	m.set(func() { b.draws(x, y, w, h, c) })
+}
+
+func (b *board) draws(x, y, w, h int, c color.Color) {
+	draw.Draw(b, image.Rect(x, y, x+w, y+h), image.NewUniform(c), image.Point{}, draw.Src)
 }
 
 // TestStill: each pixel of a window counts, apart from a caret that was seen to blink and from what
 // is not of the window. It is read in strips, so a large one is never in memory at once.
 func TestStill(t *testing.T) {
-	const blink, most = 60 * time.Millisecond, 200 * time.Millisecond
+	const blink, most = 60 * time.Millisecond, time.Minute
 	at := Rect{X: 10, Y: 20, Width: 2000, Height: 1200}
 	shot := func() (Picture, error) { return Picture{}, nil }
 
@@ -102,25 +113,22 @@ func TestStill(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, h := madeUpHands(t, nil)
 			b := newBoard(m, at)
-			done, gone := make(chan bool), make(chan bool)
-			go func() {
-				defer close(gone)
-				for on := true; ; on = !on || x.stays {
+			// It changes from one read to the next, and not by the clock, so a slow computer sees it too.
+			m.set(func() {
+				b.next = func(read int) {
 					c := color.Color(color.White)
-					if on {
+					if read%2 == 0 || x.stays && read > 1 {
 						c = color.Black
 					}
-					select {
-					case <-done:
-						return
-					case <-time.After(blink / 2):
-						b.paint(m, x.x, x.y, x.w, x.h, c)
-					}
+					b.draws(x.x, x.y, x.w, x.h, c)
 				}
-			}()
+			})
+			most := most
+			if !x.stays && !x.caret { // it never rests
+				most = 3 * blink
+			}
 			s, _, err := Settle(t.Context(), h, at, blink, most, shot)
-			close(done)
-			<-gone
+			m.set(func() { b.next = nil })
 			if x.stays { // it rests again, with that line in it, which is no caret then
 				if err != nil || !s.caret.Empty() {
 					t.Fatalf("%+v %v", s, err)

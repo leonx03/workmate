@@ -64,7 +64,7 @@ func TestRealDesk(t *testing.T) {
 	c.begins(t, "own-model")
 	steps := []any{map[string]any{"do": "type", "text": "one"}, map[string]any{"do": "key", "keys": []string{"enter"}}, map[string]any{"do": "type", "text": "two"}}
 	for range 4 { // so that there is time to look at the memory
-		steps = append(steps, map[string]any{"do": "wait", "ms": 5000})
+		steps = append(steps, map[string]any{"do": "wait", "seconds": 5})
 	}
 	act, _ := json.Marshal(map[string]any{"do": "act", "steps": steps})
 	c.fills(t, "Message", `first: call: use_desktop {"do":"start","program":"Check Editor","task":"write two lines"} then: call: use_desktop `+string(act))
