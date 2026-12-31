@@ -9,19 +9,20 @@ import (
 
 var sendInput = user32.NewProc("SendInput")
 
-// onlyThere skips a test that uses the mouse, the keyboard or the screen, but not on the build
-// machine of GitHub: nobody works there.
+// onlyThere skips a test that uses the mouse, the keyboard or the screen, but not in the step
+// "The desktop" on the build machine of GitHub: nobody works there, and no other test runs then,
+// which could make the machine so slow that Windows calls too late.
 func onlyThere(t *testing.T) {
 	t.Helper()
-	if os.Getenv("GITHUB_ACTIONS") == "" {
-		t.Skip("this uses the real mouse and keyboard, so it runs on the build machine only")
+	if os.Getenv("GITHUB_ACTIONS") == "" || os.Getenv("WORKMATE_TEST_DESKTOP") != "1" {
+		t.Skip("this uses the real mouse and keyboard, so it runs on the build machine only, in a step of its own")
 	}
 }
 
 // presses is what a program can send. Windows takes a mouse and a key in the same place.
 type presses struct {
 	kind uint32
-	in   [32]byte
+	in   [4]uint64 // begins at 8, as in Windows
 }
 
 func sends(t *testing.T, list ...presses) {
@@ -61,10 +62,10 @@ func keyPress(code uint16, up bool) (out presses) {
 // TestWindowsPerson has Windows call for real input. A test cannot be a person, so in one part
 // what a program made counts as one.
 func TestWindowsPerson(t *testing.T) {
-	onlyThere(t)
 	if size := unsafe.Sizeof(presses{}); size != 40 && unsafe.Sizeof(uintptr(0)) == 8 {
 		t.Fatalf("an input has %d bytes", size)
 	}
+	onlyThere(t)
 	in := func(what string, is func() bool) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
