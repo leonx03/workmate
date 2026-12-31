@@ -163,7 +163,7 @@ func answersAsAgent() {
 		case strings.HasSuffix(text, "(fills)"): // says that the conversation is long
 			packed = true
 			fmt.Println(`{"type":"result"}`)
-		case strings.HasSuffix(text, "(ends)"):
+		case strings.HasSuffix(text, "(ends)"), strings.Contains(text, "(ends)\n\n---\n\nThe user added these files"): // the ID in a path can have a word of below
 			fmt.Println(`{"type":"result"}`)
 		case strings.HasSuffix(text, "(waits)"):
 			waitsFor(file + ".goes")
