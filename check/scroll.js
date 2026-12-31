@@ -36,6 +36,7 @@ function stand({talk, row, size}) {
     if (o?.method === 'POST') W.posts.push(at);
     if (at === '/api/me') return json({id: 'p1', name: 'phone', mayApprove: true, version: '0.0', page: 'old'});
     if (at === '/api/live') return new Response(new ReadableStream({start(c) { line = c; tell('state', {sessions: [s, ...W.others || []], computers: [{id: 'c1', name: 'desktop', os: 'linux', online: true, folders: ['/work'], accounts: [account], rights: []}], devices: [], files: [], notes: []}) }}));
+    if (/\/state$/.test(at)) return json(W.kept);
     if (/\/events$/.test(at)) { const end = before ? before - 1 : all.length, from = Math.max(0, end - size); return json({first: from + 1, last: end, events: all.slice(from, end), partial: ''}) }
     return json({});
   };
@@ -72,6 +73,10 @@ function stand({talk, row, size}) {
       const tasks = [...Array(count)].map((_, i) => ({text: `Step ${i + 1}: look at page ${i + 1}`, state: i < busy ? 'done' : i === busy ? 'busy' : 'todo', ...(i === busy && {since: Date.now() - 6e4})}));
       W.row({tasks, list: {id: 5}, now: W.now('Bash', 'npm test', {subs: subs.map((state, i) => ({id: 'b' + i, name: 'Read part ' + i, state, since: Date.now() - 5e3, for: tasks[busy]?.text}))})});
     },
+    // What a lead keeps: what the row says of it, and what the server gives when it is open.
+    kept: {n: 3, asked: [1, 2, 3].map(n => ({id: 'm' + n, seq: n, at, text: `Question ${n}. How is the shop today?`})), lines: ['avoid', 'decided', 'decided'].map((part, i) => ({id: 'k' + (3 - i), part, at, text: `Line ${3 - i}. The button is blue.`, why: 'It has to stand out.'}))},
+    keeps(row, more) { W.kept = {...W.kept, ...more, n: W.kept.n + 1}; const s = state.sessions.find(s => s.id === 's1'); W.row({keeps: {...s.keeps, ...row, n: W.kept.n}}) },
+    line(n = ++W.n) { const lines = [{id: 'k' + n, part: 'decided', at: Date.now(), text: `Line ${n}. The cart keeps its sizes.`, why: 'Asked for.'}, ...W.kept.lines]; W.keeps({decided: lines.length - 1, at: Date.now(), since: Date.now()}, {lines}) },
     blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
   };
 }
@@ -97,6 +102,7 @@ class Tab {
   must(ok, what) { if (!ok) this.wrong.push(what) }
 }
 const UP = [2, 10, 40, 79, 150], comes = (t, what) => t.do(async ([what]) => { W.news[what](); await W.frames(4) }, what);
+const opens = async t => { await t.p.locator('.sl').evaluate(e => e.click()); await t.p.locator('#leadin [data-k="i/m1"]').waitFor({state: 'attached'}); await t.settle() }, shuts = async t => { await t.p.locator('.sl').evaluate(e => e.click()); await t.p.locator('#leadin').waitFor({state: 'detached'}); await t.settle() };
 const cases = {
   // Before the browser tells of a scroll, and after it.
   ...Object.fromEntries(['text', 'remark', 'step', 'row', 'writes', 'request'].map(what => [`up-${what}`, async t => {
@@ -269,6 +275,38 @@ const cases = {
       await t.still('reading back');
     }
   },
+  // The state of a lead stands above the conversation. It takes and gives back room there, for who is at the end and for who reads back.
+  ...Object.fromEntries(Object.entries({
+    'open': async (t, is) => { for (let i = 0; i < 2; i++) { await opens(t); await is('it opens'); await shuts(t); await is('it closes') } },
+    'line': async (t, is) => {
+      const line = async what => { const n = await t.do(() => { W.line(); return W.n }); if (what) await t.p.locator(`#leadin [data-k="i/k${n}"]`).waitFor(); await t.settle() };
+      await line(); await is('a line comes while it is closed'); await opens(t); await is('it opens'); for (let i = 0; i < 5; i++) { await line(true); await is('a line comes while it is open') }
+      await t.do(() => { document.getElementById('leadin').scrollTop = 200 }); await line(true); await is('a line comes while somebody reads in it');
+      await comes(t, 'text'); await is('the lead goes on meanwhile', true); await shuts(t); await is('it closes');
+    },
+    'strike': async (t, is) => {
+      const press = async k => { await t.p.locator(`#leadin [data-k="${k}"]`).evaluate(e => e.click()); await t.settle() };
+      await opens(t); await press('i/k2'); await is('a line is pressed');
+      for (const off of ['phone', '']) {
+        await press('strike/k2'); await t.p.locator('#leadin .off').waitFor({state: off ? 'attached' : 'detached'}); await is(off ? 'it is struck out' : 'it counts again');
+        await t.do(async ([off]) => { W.steps(['struck', {id: 'k2', ok: !off, by: 'phone', text: 'Line 2. The button is blue.'}]); W.keeps({decided: off ? 1 : 2}, {lines: W.kept.lines.map(x => x.id === 'k2' ? {...x, off} : x)}); await W.frames(6) }, off); await is('the server says so too', true);
+      }
+      await press('i/k2'); await is('its buttons go'); await shuts(t); await is('it closes');
+    },
+    // Each notice comes and goes, while it is closed and while it is open.
+    ...Object.fromEntries([['held', {held: 1}, {held: 0}, 'not saved'], ['late', {since: 1}, {since: 0}, 'out of date']].map(([name, on, off, says]) => [name, async (t, is) => {
+      const bad = t.p.locator('.sl .bad', {hasText: says}), box = t.p.locator('#leadin .sbox');
+      for (const open of [false, true]) {
+        if (open) { await opens(t); await is('it opens') }
+        await t.do(([r]) => { W.keeps('since' in r ? {since: Date.now() - 46 * 6e4} : r) }, on); await bad.waitFor(); if (open) await box.waitFor(); await t.settle(); await is(`${says} comes, ${open ? 'open' : 'closed'}`);
+        await t.do(([r]) => { W.keeps('since' in r ? {since: Date.now()} : r) }, off); await bad.waitFor({state: 'detached'}); if (open) await box.waitFor({state: 'detached'}); await t.settle(); await is(`${says} goes, ${open ? 'open' : 'closed'}`);
+      }
+      if (name === 'late') { await t.do(() => { const now = Date.now; Date.now = () => now() + 46 * 6e4 }); await box.waitFor(); await t.settle(); await is('it gets out of date by itself') }
+      await shuts(t); await is('it closes');
+    }])),
+  }).map(([name, act]) => ['lead-state-' + name, [async t => {
+    for (const px of [0, 10, 150, 700]) { await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark()); await act(t, async (what, came) => { if (!px) await t.atEnd(what); if (came && !px) await t.do(() => W.mark()); else await t.still(`${px} px up, ${what}`) }) }
+  }, {row: {role: 'manager', keeps: {n: 3, at: Date.now(), since: Date.now(), decided: 2, avoid: 1}}}]])),
   'stop-below': [async t => { // the button that a lead at rest gets, and what it asks
     const below = state => t.do(async ([state]) => { W.others = [{id: 's2', title: 'Look at the cart', state, parent: 's1', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: 1, last: 1}]; on.session(W.others[0]); await W.frames(4) }, state);
     for (const px of [2, 40, 150]) {

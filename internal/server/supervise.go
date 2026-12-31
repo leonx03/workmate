@@ -651,6 +651,9 @@ func (s *Server) superviseLook(me wire.Session, l *link) (wire.SupervisorAnswer,
 	}
 	if me.Role == wire.Lead {
 		b.WriteString("\n" + taskList(me.Tasks))
+		if lines := linesText(s.store.LeadState(me.ID), wire.MostAgain); lines != "" {
+			b.WriteString("\nYour state besides that list. " + lines)
+		}
 	}
 	return wire.SupervisorAnswer{Text: b.String()}, nil
 }
@@ -1185,6 +1188,9 @@ func (s *Server) superviseTasks(me wire.Session, q wire.SupervisorAsk) (wire.Sup
 	if me.Role == wire.Coordinator {
 		return wire.SupervisorAnswer{}, errors.New("a coordinator keeps no list of tasks; its sessions do")
 	}
+	if me.Role != wire.Lead && len(q.Lines) > 0 {
+		return wire.SupervisorAnswer{}, errors.New("only a lead keeps lines beside its list, so nothing is kept; give the list without them")
+	}
 	if len(q.Tasks) > maxTasks {
 		return wire.SupervisorAnswer{}, fmt.Errorf("at most %d tasks fit; put small ones together", maxTasks)
 	}
@@ -1194,6 +1200,9 @@ func (s *Server) superviseTasks(me wire.Session, q wire.SupervisorAsk) (wire.Sup
 		}
 		t.Done, t.Note = clip(t.Done, maxTask), clip(t.Note, maxTask)
 		q.Tasks[i] = t
+	}
+	if me.Role == wire.Lead {
+		return s.keepLead(me, q.Tasks, q.Lines)
 	}
 	evs, err := s.store.Append(me.ID, wire.Event{Kind: wire.Tasks, Tasks: q.Tasks})
 	if err != nil {

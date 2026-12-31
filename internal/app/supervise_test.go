@@ -346,3 +346,56 @@ func TestNoToolHasAnAccount(t *testing.T) {
 		t.Errorf("%v %q", ok, text)
 	}
 }
+
+// The tool of a lead has the lines of its state, and no other session has them.
+func TestLeadHasTheLinesOfItsState(t *testing.T) {
+	has := func(role string) bool {
+		for _, x := range roleTools(role) {
+			if x.Name == "keep_tasks" {
+				_, is := x.Input["properties"].(map[string]any)["lines"]
+				return is
+			}
+		}
+		return false
+	}
+	if !has(wire.Lead) || has("") || has(wire.Coordinator) {
+		t.Errorf("lead %v, ordinary %v, coordinator %v", has(wire.Lead), has(""), has(wire.Coordinator))
+	}
+	if !strings.Contains(leadNote, "as lines") || strings.Contains(listing().Description, "state") {
+		t.Error("the texts do not say who keeps lines")
+	}
+}
+
+func TestLeadGivesItsLinesWithTheList(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.SupervisorAsk
+	code, says := http.StatusOK, ""
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.SupervisorAsk{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	const lines = `{"tasks":[{"text":"one","state":"busy"}],"lines":[{"part":"decided","text":"blue","why":"it fits","replaces":"k1"}]}`
+	for _, x := range []struct {
+		what, in string
+		code     int
+		says     string
+		want     string
+		ok       bool
+	}{
+		{"kept", lines, 200, `{"text":"Kept. The new lines are k2.","lines":true}`, "Kept. The new lines are k2.", true},
+		{"an older server", lines, 200, `{"text":"Kept."}`, "The list is kept, but the lines are not", true},
+		{"an older server, and only a list", `{"tasks":[]}`, 200, `{"text":"Kept."}`, "Kept.", true},
+		{"not stored", lines, 400, "this is not kept yet, because x\n", "this is not kept yet, because x", false},
+	} {
+		code, says = x.code, x.says
+		text, ok := a.supervise("s", "keep_tasks", json.RawMessage(x.in))
+		if ok != x.ok || !strings.HasPrefix(text, x.want) {
+			t.Errorf("%s: %v %q", x.what, ok, text)
+		}
+		if want := strings.Count(x.in, "blue"); len(asked.Lines) != want || want > 0 && asked.Lines[0] != (wire.Line{Part: wire.LineDecided, Text: "blue", Why: "it fits", Replaces: "k1"}) {
+			t.Errorf("%s: the server hears %+v", x.what, asked.Lines)
+		}
+	}
+}

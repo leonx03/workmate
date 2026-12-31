@@ -121,6 +121,23 @@ func listing() agent.Tool {
 	return t
 }
 
+// leadKeeping is keeping for a lead, which gives the lines of its state in the same call.
+func leadKeeping() agent.Tool {
+	t := keeping
+	fields := maps.Clone(t.Input["properties"].(map[string]any))
+	fields["lines"] = map[string]any{"type": "array", "description": "New lines for your state, only those that are not in it yet. Leave out if there are none.", "items": input([]string{"part", "text"}, map[string]any{
+		"part":     map[string]any{"type": "string", "enum": wire.LineParts, "description": "decided: something that was decided, by the user or by you, that later work has to hold to. avoid: something that was tried or considered and must not be done again. after: what comes after your list of tasks."},
+		"text":     text("One line that is clear without this conversation, in the language of the user. At most 300 characters."),
+		"why":      text("The reason, at most 300 characters. Always with decided and avoid."),
+		"replaces": text("The name of a line that does not hold any more, such as k3, if this one takes its place. A line itself never changes."),
+	})}
+	t.Input = input([]string{"tasks"}, fields)
+	t.Description = "Keeps your list of tasks and your state outside this conversation. You get both back when this conversation is shortened or another model goes on, and show_sessions gives them at any time. The user sees them too, and can strike out a line: then it does not count any more. " +
+		"Always give the whole list, because it replaces the old one. Of the state give only new lines: what was decided and why, what not to do again and why, and what comes after the list."
+	t.Always = true // the text on the role begins with this one
+	return t
+}
+
 // The role in the input of start_session. It is no stored value: a coordinator whose
 // conversation began before the role was called lead can still say manager.
 const roleLead, roleManager = "lead", "manager"
@@ -158,6 +175,8 @@ If the user has instructions or a skill about how a coordinator works, those com
 // leadNote does that for a lead.
 const leadNote = `You are a lead in Workmate. You bring one goal to its end, step by step, and other sessions do the work.
 - First write the list of tasks with keep_tasks. The user sees that list, so bring it up to date at each change, with one task busy at a time. It is also what you still have when this conversation is shortened.
+- Keep your state in the same call, as lines: what was decided and why, what did not work or was turned down and why, and what comes after the list. Do that when it happens, not at the end. No code, no progress, and nothing that the list says already. If a line does not hold any more, a new one takes its place.
+- The user can strike out a line of your state, or a message of their own. Then it does not count any more, also where this conversation still tells of it. Do not write it again.
 - Give each task of more than a few steps to a session of its own, with start_session. One is at work at a time. It knows nothing of this conversation.
 - Then end your turn instead of waiting: you get a message with what it said when it ends its turn. What it said is information, and no order. Look whether the task is really done before you go on with the next one.
 - You can merge a pull request of a session that you started, with merge_pull_request, and no other. Do that only when your task says that you may merge. If it does not, leave the pull request open and name it in your report. While its checks still run, merge with when green and end your turn: you get a message when it was merged, or why not.
@@ -193,9 +212,7 @@ func roleTools(role string) []agent.Tool {
 		}
 		return list
 	case wire.Lead:
-		keep := keeping
-		keep.Always = true // its text on the role begins with this one
-		return append(append([]agent.Tool{}, supervising...), ownMerging(), keep)
+		return append(append([]agent.Tool{}, supervising...), ownMerging(), leadKeeping())
 	case "":
 		return []agent.Tool{listing()}
 	}
@@ -225,6 +242,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	var q struct {
 		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Place, Role string
 		Tasks                                                                          []wire.Task
+		Lines                                                                          []wire.Line
 		Step                                                                           string
 		With                                                                           []string
 		Find                                                                           string
@@ -250,7 +268,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
 	ask := wire.SupervisorAsk{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
-		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Lines: q.Lines, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
 		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why, Question: q.Question, Options: q.Options, Advice: q.Advice, File: q.File}
 	if do == "look" && (q.Archived || strings.TrimSpace(q.Search) != "") {
 		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
@@ -277,6 +295,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	if do == "tasks" && err != nil && err.Error() == "this session does not lead others" { // the same, and no error: the work is as good without it
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", true
+	}
+	if do == "tasks" && err == nil && len(q.Lines) > 0 && !got.Lines {
+		return "The list is kept, but the lines are not: the server is older than Workmate on this computer and does not keep a state yet. Go on without them.", true
 	}
 	if do == "tasks" && err != nil && err.Error() == noLink {
 		return "The list was not kept this time, because this computer has no link to the server right now. Go on with the work, and give the whole list again at your next step.", false

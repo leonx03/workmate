@@ -24,8 +24,11 @@ const TwiceText = "This comes from Workmate, not from the user. The agent or the
 	"If you did, do not do it a second time: look at what is there, and go on from that.\n\nThe message:\n\n"
 
 // MayJoin reports whether a message may join a turn that runs with its account, model and
-// effort: a person wrote it, and it is no command. What they only pressed waits for the end of that turn.
-func MayJoin(ev wire.Event) bool { return fromPerson(ev) && ev.Pressed == "" && !IsCommand(ev.Text) }
+// effort: a person wrote it, and it is no command. What they only pressed waits for the end of that turn, unless it is about
+// the state of a lead: that is for the work that goes on.
+func MayJoin(ev wire.Event) bool {
+	return fromPerson(ev) && (ev.Pressed == "" || ev.OfState()) && !IsCommand(ev.Text)
+}
 
 // IsCommand reports whether an agent takes a text as a command, which needs a turn of its own.
 func IsCommand(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), "/") }
@@ -84,6 +87,7 @@ func (s *session) isRead(ev wire.Event) {
 	}
 	s.bare = false
 	s.drops(ev.ID)
+	s.hearsStruck(msg)
 	b := s.now
 	if b == nil && s.sum.Parked {
 		b = s.cut
@@ -124,7 +128,7 @@ func (s *session) unread() (list []wire.Unread) {
 	behind := false
 	for _, p := range s.inOrder() {
 		name := CommandID(p)
-		if !ForAgent(p.Kind) || s.halts[name] {
+		if !ForAgent(p.Kind) || s.halts[name] || p.OfState() { // the state shows a press in it
 			continue
 		}
 		r := s.reach[name]

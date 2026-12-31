@@ -76,6 +76,7 @@ type Server struct {
 	nobody   nobodies
 	limits   limits
 	gave     gaveBack
+	states   keptStates
 	mux      *http.ServeMux
 	closing  closing
 
@@ -306,6 +307,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/waiting", s.viewer(s.waitsUnder))
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
 	s.mux.HandleFunc("GET /api/sessions/{id}/memory", s.viewer(s.remembers))
+	s.mux.HandleFunc("GET /api/sessions/{id}/state", s.viewer(s.readState))
+	s.mux.HandleFunc("POST /api/sessions/{id}/state/strike", s.viewer(s.strikeOut))
+	s.mux.HandleFunc("POST /api/sessions/{id}/state/keep", s.viewer(s.askToKeep))
+	s.mux.HandleFunc("POST /api/sessions/{id}/state/save", s.viewer(s.saveAgain))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
 	s.mux.HandleFunc("POST /api/added/parts", s.viewer(s.beginPart))
 	s.mux.HandleFunc("GET /api/added/parts/{id}", s.viewer(s.partAt))
@@ -703,7 +708,7 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past}, ev.Kind) {
 			if ev.Kind == wire.TakeBack && !ev.OK && ev.Why == "" { // only asked; the row says so
 				continue
 			}
@@ -1588,6 +1593,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.gave.forget(sum.ID)
+	s.states.forget(sum.ID)
 	s.endFars(sum.ID)
 	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it
 	s.desks.forget(sum.ID)
@@ -1750,6 +1756,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
 					c.Text = store.TwiceText + c.Text
 				}
+				if ev.Cut != "" {
+					c.Text = s.store.WithoutStruck(id, c.Text)
+				}
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
@@ -1758,15 +1767,18 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					var back *wire.Event
 					c.History, back = s.historyOf(l, sum, ev)
 					s.gave.keep(id, ev.Seq, back)
-					if len(sum.Tasks) > 0 && c.History != "" {
+					if len(sum.Tasks) > 0 && c.History != "" && sum.Role != wire.Lead { // a lead gets them with its state
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
 					if len(sum.Landings) > 0 && c.History != "" {
 						c.History += "\n\n" + landText(sum.Landings, math.MaxInt)
 					}
-				} else if l.hello.Again && ev.Kind == wire.User && s.store.Shortened(id) {
-					if c.Again, err = s.forAgain(l, sum, ev); err != nil { // the one after it brings it then
-						log.Printf("what was asked could not be read: %v", err)
+				} else {
+					c.Text = s.struckText(sum, ev) + c.Text // a new conversation gets a state that leaves it out
+					if l.hello.Again && ev.Kind == wire.User && s.store.Shortened(id) {
+						if c.Again, err = s.forAgain(l, sum, ev); err != nil { // the one after it brings it then
+							log.Printf("what was asked could not be read: %v", err)
+						}
 					}
 				}
 			}
@@ -2100,7 +2112,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.GaveBack, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
 )
 
 // newer reports whether this server does not know a kind of step.

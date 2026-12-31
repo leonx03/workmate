@@ -1906,7 +1906,7 @@ Each model holds a different amount of text, its window. Above the message a bar
 - **Before each message** stands its time, who wrote it, and whether its turn ended or the agent was at work on it, against doing something a second time. If a person stopped the work on it, that stands there too: it is no order that is still to do, but its words can matter for what came after.
 - **The room** is at most 9,000 characters, or a fifth of what the conversation may take if that is less, but at least 1,500. In the very smallest window it can be less for text of which a character takes several bytes. Up to five ninths are for the newest message and those of the running turn, up to two ninths for the first message, and the rest for others that fit whole, the newest first. How many did not fit is in the text. Of a message that is too long the first two thirds and the last third of what fits are there, with how many characters are left out in between. The conversation gets that much less room.
 - **Nothing stands there twice.** The conversation only names a message that stands above it, by its time. A long one that would be cut, but that the conversation still has whole, stays there and is named above. What comes along by itself, because its turn goes on, is in neither.
-- **On the page** it is one quiet line, where the other account began: **Your question was given back**, with how many later messages, or **The task** if the session that leads this one gave it. It opens and shows exactly the text that the agent got, as plain text. The server writes it right behind the step that began the conversation. Until then it holds the text in memory, so if the server restarts in between there is no line, because it does not know any more what the agent got.
+- **On the page** it is one quiet line, where the other account began: **Your question was given back**, with how many later messages, or **The task** if the session that leads this one gave it, or **The state was given back** of a lead. It opens and shows exactly the text that the agent got, as plain text. The server writes it right behind the step that began the conversation. Until then it holds the text in memory, so if the server restarts in between there is no line, because it does not know any more what the agent got.
 - A coordinator [begins in its own way](#coordinator-and-lead).
 
 **What was asked comes back after a summary.** A summary is made by a model, and can lose a limit that you set. So after each one, also in the middle of a turn, the agent gets what was asked again, in the same text as above, with the message that it is at work on. Automatic or by hand makes no difference. It works for Claude Code, own models and Codex.
@@ -2312,6 +2312,29 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 The server keeps in memory which steps are of a subagent, so a page asks for those of the session or of one subagent, and is full at once, however many steps of others are in between. A page from before an update still gets all of them. If the steps to begin with do not come, the page says why in the conversation. It tries again, less and less often, and stops at an answer that will not change.
 
 The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. The names of checks come on top of that, with [a limit of their own](#pull-requests). What is put away sends none of it.
+
+### The state of a lead
+
+A lead keeps a state outside its conversation, so that it goes on by it after a summary, and with another account. You read it above the conversation: one line, that opens.
+
+| Part | Who writes it | At most | Given back, in characters |
+| --- | --- | --- | --- |
+| What was asked, word for word | nobody: it is made from the messages | | 4,000 |
+| The steps | the lead, as [its list](#coordinator-and-lead) | 40 | 1,500: what is busy, stuck or to do, and how many are done |
+| Decided, with why | the lead | 40 lines | 2,000, the newest first |
+| Do not do again, with why | the lead | 20 lines | 1,000 |
+| After that: what comes after the list | the lead | 5 lines | 500 |
+
+- **The lines go in the same call as the list**, `keep_tasks`: all of it is kept, or nothing. A line has at most 300 characters, and so has its why. What is too long, or one too many, is refused with the reason and the names of the oldest lines, and never cut. A line never changes. A new one can take the place of an old one, which then does not show or go back any more. Only a lead has these lines. Any other session that gives one gets a no, and so does a subagent.
+- **Where it is.** Each line, and each time that something was struck out, is a step in the file of that session on the server (`line` and `struck`), so an older server goes over them. Archiving changes nothing. Deleting takes the state along with the conversation. An app cannot write these steps.
+- **Who reads it.** Every linked device that can read the conversation, with `GET /api/sessions/{id}/state`, and the lead itself. No other session gets a word of it, by any tool, also not the coordinator above it. The row of the session only has numbers and times.
+- **It goes back** [as what was asked does](#how-full-a-conversation-is), in the same text. With all parts full that is never more than 9,000 characters, and in a small window each part gets the same share of less. With another account it takes the place of the bare list. The line in the conversation says **The state was given back**.
+- **You can strike out** a line, or a message of what was asked, and take that back. Who may send a message there may do that. You change no words. What is struck out stays on the page, with the device that did it, and is in no later text for the lead, also not in the conversation that goes to another account. A summary that the agent made itself can still tell of it, so the text says that this does not count. If the lead wrote another line in the place of a struck one, that one stays struck out.
+- **When the lead hears of that.** At work at once, by a message that can join its turn. At rest nothing begins: its next message brings it, once. A lead that somebody stopped does not go on by it either, and a Stop takes along what was pressed and still waits. Such a press is no work of a person, so who leads that session, and who hears how its work ends, stays the same.
+- **Out of date.** If a lead worked for 45 minutes without keeping its list or a line, the page says so. Time at rest, or in which it waits for you, does not count. A button asks it to bring its state up to date. Workmate does not ask that by itself.
+- **Not saved.** If the server cannot store it, the lead hears that it is not kept yet and goes on. The server holds the lines in memory, names them on the page, and tries again every 30 seconds, at the button, and with the next call of the lead. If it stops before that they are gone, and the page says so.
+- **On the page** the state points to the block with the steps, and draws them itself only if there is none, so no step stands there twice. Open, it takes at most half of the screen. Opening it, a new line, a strike and its notices move nothing that you read in the conversation; `check/scroll.js` measures that.
+- **Older versions.** An older app has no lines in its tool. With an older server the lead hears that its list was kept and the lines were not.
 
 ### A lead under a coordinator
 

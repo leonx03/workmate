@@ -319,7 +319,7 @@ func (s *session) isBack(msg, ev wire.Event) {
 		s.unlooks(msg.Seq)
 		s.reopens(msg.Seq, ev.Seq)
 		if s.stops[msg.Seq] = true; fromPerson(msg) {
-			s.addUndone(wire.Undone{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter})
+			s.addUndone(s.withoutPresses([]wire.Undone{{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter}})...)
 		}
 	}
 	s.drops(name)

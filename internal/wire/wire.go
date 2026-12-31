@@ -294,6 +294,13 @@ const (
 	PressedOn  = "on"  // Go on
 )
 
+// What a person can press in the state of a Lead that is at work, for Event.Pressed. It is no work of
+// theirs, so who leads that session stays the same, and it may join the turn that runs.
+const (
+	PressedStruck = "struck" // they struck something out, or took that back
+	PressedKeep   = "keep"   // bring your state up to date
+)
+
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
 const (
 	SaysAll     = "all"     // the last text of that turn
@@ -319,6 +326,84 @@ const (
 	KeptState = "state"   // where it is, in Text, all of it each time
 	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
 )
+
+// What a Lead keeps outside its conversation, besides its list of steps. Only the server makes these.
+const (
+	KeptLine = "line"   // Line. It never changes: a later one can take its place
+	Struck   = "struck" // By struck out what ID names, or with OK unset took that back; Text is the begin of it, for the page
+)
+
+// The parts of the state of a Lead, for Line.Part.
+const (
+	LineDecided = "decided" // what was decided, with why
+	LineAvoid   = "avoid"   // what not to do again, with why
+	LineAfter   = "after"   // what comes after the list of steps
+)
+
+// LineParts are these, in the order in which they show.
+var LineParts = []string{LineDecided, LineAvoid, LineAfter}
+
+// Line is one line of the state of a Lead.
+type Line struct {
+	ID       string `json:"id,omitempty"` // k1, k2 and so on, by the server; never used twice
+	Part     string `json:"part"`
+	Text     string `json:"text"`
+	Why      string `json:"why,omitempty"`
+	Replaces string `json:"replaces,omitempty"` // the ID of the line of which it takes the place
+}
+
+// Keeps is what the row of a Lead says of its state. It has no word of that.
+type Keeps struct {
+	N       int64 `json:"n,omitempty"`     // Seq of the last step that changed it
+	At      int64 `json:"at,omitempty"`    // the lead last brought it up to date, or its list; 0 if it never did
+	Since   int64 `json:"since,omitempty"` // while it is at work: now less Since is how long it worked after that
+	Decided int   `json:"decided,omitempty"`
+	Avoid   int   `json:"avoid,omitempty"`
+	After   int   `json:"after,omitempty"`
+
+	// Held is how many changes the server could not store yet. It is made for a page, and never stored.
+	Held int `json:"held,omitempty"`
+}
+
+// MostSilent is after how long at work without a word about its state that of a Lead is out of date, in
+// milliseconds.
+const MostSilent = 45 * 60 * 1000
+
+// LeadState is all of that state for a page, without the steps: those are Session.Tasks. No session gets
+// it but the lead itself, and that as text.
+type LeadState struct {
+	N     int64       `json:"n,omitempty"` // as in Keeps
+	Asked []AskedLine `json:"asked"`       // from old to new
+	Lines []StateLine `json:"lines"`       // from new to old, without those that another one took the place of, unless they are struck out
+	Held  []Line      `json:"held,omitempty"`
+	List  bool        `json:"list,omitempty"` // the list of steps is not stored either
+}
+
+// AskedLine is a message that counts as what was asked.
+type AskedLine struct {
+	ID    string   `json:"id"`  // m and its Seq, for StrikeOut
+	Seq   int64    `json:"seq"` // of the message
+	At    int64    `json:"at"`
+	Text  string   `json:"text"`
+	Cut   bool     `json:"cut,omitempty"` // it is longer
+	Files []string `json:"files,omitempty"`
+	Led   bool     `json:"led,omitempty"` // the session that leads this one wrote it
+	Off   string   `json:"off,omitempty"` // the device that struck it out
+}
+
+// StateLine is a Line as it is now.
+type StateLine struct {
+	Line
+	At   int64  `json:"at"`
+	Off  string `json:"off,omitempty"`  // the device that struck it out
+	Over bool   `json:"over,omitempty"` // another one took its place, so it stays struck out
+}
+
+// StrikeOut is what a page sends to strike out a line or a message of the state, or to take that back.
+type StrikeOut struct {
+	ID  string `json:"id"`
+	Off bool   `json:"off"`
+}
 
 // LeftChoice is a step about a choice that a Coordinator left for the user: Event.Choice. The
 // first one with an ID holds the choice, and a later one what became of it. The message with
@@ -463,6 +548,7 @@ type Event struct {
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
+	Line     *Line    `json:"line,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on, or if no agent got the message, of what goes on beside it
@@ -518,6 +604,11 @@ type Event struct {
 // device that name, but what a person writes has no From.
 func (ev Event) ByWorkmate() bool {
 	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands)+len(ev.Checks) > 0 || ev.From != "" && ev.By == Self
+}
+
+// OfState reports whether a person pressed this in the state of a Lead.
+func (ev Event) OfState() bool {
+	return ev.Kind == User && (ev.Pressed == PressedStruck || ev.Pressed == PressedKeep)
 }
 
 // Reply reports whether a person wrote this message from the conversation of the coordinator
@@ -604,6 +695,7 @@ type Session struct {
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
 	List       *List    `json:"list,omitempty"`     // which list Tasks is, if there is one; never changed, only replaced
+	Keeps      *Keeps   `json:"keeps,omitempty"`    // of a Lead; nil from an older server; never changed, only replaced
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
@@ -808,6 +900,7 @@ type SupervisorAsk struct {
 	Number  int    `json:"number,omitempty"`
 	Commit  string `json:"commit,omitempty"` // for pr and merge: the last one of the pull request, as GitHub says now
 	Tasks   []Task `json:"tasks,omitempty"`
+	Lines   []Line `json:"lines,omitempty"` // for tasks, of a Lead: new lines for its state. Without Tasks its list stays as it is
 
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
 	With []string `json:"with,omitempty"` // other sessions that do it
@@ -841,6 +934,7 @@ type SupervisorAnswer struct {
 	Text   string `json:"text"`
 	Ask    string `json:"ask,omitempty"`
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
+	Lines  bool   `json:"lines,omitempty"`  // the server took the lines that came along; an older one leaves them out and does not say so
 
 	// What Ask is about: the work leaves the sandbox of the supervisor, or
 	// a session on a local model tells an outside model something. An older server says
