@@ -4393,7 +4393,7 @@ const states = {
   // The most that a line has to hold: 30 checks, many pull requests, a lead with tasks, and long names.
   'pieces-long': {at: 's/s0', both: true, width: 1024, data: full_pieces, talk: crewTalk, act: async p => {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
-    await says(p, '#crew', '#1204 windows (a check with a name that is really too long, 1) failed test failed build running look waiting windows skipped', '+27 windows (a check', '#1203 test passed test passed test passed test passed test passed +2 ', '#1202 waiting for review · checks running', 'and 2 more pull requests', 'Tasks 1/3', '#1301 U+202Eodd failed U+202E odd', '4m ago working Read what was built');
+    await says(p, '#crew', '#1204 windows (a check with a name that is really too long, 1) failed test failed build running look waiting windows skipped', '+27 windows (a check', '#1203 test passed test passed test passed test passed test passed +2 ', '#1202 waiting for review · checks running', 'and 2 more pull requests', 'Steps 1/3', '#1301 U+202Eodd failed U+202E odd', '4m ago working Read what was built');
     if (await p.locator('#crew .runs').evaluateAll(l => l.some(r => { const all = [...r.children].map(e => e.getBoundingClientRect()); return all.some((e, i) => i && e.left < all[i - 1].right) || [...r.children].slice(0, -1).some(e => !e.matches('.st') && e.scrollWidth > e.clientWidth + 1) }))) throw new Error('a number, a mark and a name stand over each other');
     const n = await p.locator('#crew .pc').nth(1).locator('.runs .st').count(); if (n !== 10) throw new Error(`${n} marks, not 5 for each of two pull requests`);
   }},
