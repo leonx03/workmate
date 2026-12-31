@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +36,23 @@ func waysIn(t *testing.T, folder string) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return waysOf(filepath.Dir(filepath.Dir(dir)))
+}
+
+// waysOf is waysIn for the real path of a folder. It looks at nothing.
+func waysOf(folder string) map[string]string {
+	short, _ := ownBranch(addedTo)
+	dir := filepath.Join(folder, ".workmate", short+sharedExt)
 	return map[string]string{"of Workmate": filepath.Dir(dir), "of the session": dir, "of one file": filepath.Join(dir, addedID)}
+}
+
+func realOf(t *testing.T, dir string) string {
+	t.Helper()
+	real, err := baseOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
 }
 
 // A file only comes in the folder itself, and never where a link in its place leads to. Also no
@@ -174,5 +193,156 @@ func TestFilesInAFolderBehindALink(t *testing.T) {
 				isThere(t, true, work1)
 			})
 		}
+	}
+}
+
+// All stays in the folder itself, also if a link gets its name between the look and the act. Each
+// has much to do here, so that this can happen in the middle of it.
+func TestAFolderThatBecomesALinkMeanwhile(t *testing.T) {
+	short, _ := ownBranch(addedTo)
+	short += sharedExt
+	many := []string{}
+	for i := range 300 {
+		many = append(many, fmt.Sprintf("file%012d", i))
+	}
+	deep := filepath.Join(slices.Repeat([]string{"a"}, 40)...)
+	each := func(name string) func(t *testing.T, mark string) {
+		return func(t *testing.T, mark string) {
+			for _, id := range many {
+				putFile(t, filepath.Join(mark, short, fmt.Sprintf(name, id)))
+			}
+		}
+	}
+	for kind, leads := range links() {
+		for what, c := range map[string]struct {
+			own, there func(t *testing.T, mark string) // what is in the folder, and where the link leads to
+			does       func(a *App, folder string)
+			begun      string // this is made or gone by then
+		}{
+			"a file comes in": {
+				func(*testing.T, string) {}, func(t *testing.T, mark string) { folder(t, mark, deep) },
+				func(_ *App, in string) {
+					keepAt(in, filepath.Join(in, ".workmate", deep), "x.txt", strings.NewReader("hello"))
+				},
+				filepath.Join("a", "a"),
+			},
+			"half a file goes": {
+				each(addedID + "/.new-%s"), each(addedID + "/.new-%s"),
+				func(a *App, in string) { a.dropHalf(in, filepath.Join(in, ".workmate", short, addedID)) },
+				filepath.Join(short, addedID, ".new-"+many[0]),
+			},
+			"the files of a session go": {
+				each("%s/x.txt"), each("%s/x.txt"),
+				func(a *App, in string) {
+					a.dropAdded(context.Background(), addedTo, work{Folder: in, Place: wire.Direct, Added: many})
+				},
+				filepath.Join(short, many[0]),
+			},
+			"a session goes": {each("%s/x.txt"), each("%s/x.txt"), func(_ *App, in string) { dropGiven(in, addedTo) }, ""},
+		} {
+			t.Run(kind+" "+what, func(t *testing.T) {
+				a, in, other := serving(t, "hello"), realOf(t, t.TempDir()), t.TempDir()
+				c.there(t, other)
+				was := allIn(t, other)
+				mark, link := filepath.Join(in, ".workmate"), filepath.Join(in, "link")
+				leads(t, other, link)
+				is := func(at string) bool { _, err := os.Lstat(at); return err == nil }
+				// Windows gives no folder another name while something in it is open. It is asked again
+				// at once, to be there in the middle.
+				goes := func(from, to string) {
+					var err error
+					for end := time.Now().Add(inTime); time.Now().Before(end); runtime.Gosched() {
+						if err = os.Rename(from, to); err == nil {
+							return
+						}
+					}
+					t.Fatal(err)
+				}
+				for n := range 4 {
+					folder(t, mark)
+					c.own(t, mark)
+					sign := filepath.Join(mark, c.begun)
+					before, done := is(sign), make(chan bool)
+					go func() { defer close(done); c.does(a, in) }()
+					if c.begun == "" {
+						time.Sleep(time.Duration(n) * 2 * time.Millisecond)
+					}
+					for over := false; !over && c.begun != "" && is(sign) == before; {
+						select {
+						case <-done:
+							over = true
+						default:
+						}
+					}
+					goes(mark, filepath.Join(in, fmt.Sprint("away", n)))
+					goes(link, mark)
+					<-done
+					if now := allIn(t, other); !slices.Equal(now, was) {
+						t.Fatalf("the other folder has %d things, and had %d", len(now), len(was))
+					}
+					goes(mark, link)
+				}
+			})
+		}
+	}
+}
+
+// Deleting a session in a linked folder leaves what is behind a link, also what has its name.
+func TestDeletingASessionFollowsNoLink(t *testing.T) {
+	name, branch := ownBranch(addedTo)
+	for kind, leads := range links() {
+		for _, which := range []string{"of Workmate", "of the session"} {
+			t.Run(kind+" "+which, func(t *testing.T) {
+				a, repo, other := serving(t, "hello"), repository(t), t.TempDir()
+				a.LinkFolder(repo)
+				at := waysIn(t, repo)[which]
+				if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if which == "of Workmate" {
+					putFile(t, filepath.Join(other, name+sharedExt, addedID, "x.txt"))
+					// As if it were the copy of the session, to git too.
+					gitIn(t, repo, "worktree", "add", "-q", "-b", branch, filepath.Join(other, name))
+				} else {
+					putFile(t, filepath.Join(other, addedID, "x.txt"))
+				}
+				was := allIn(t, other)
+				leads(t, other, at)
+				a.works.change(addedTo, func(w *work) {
+					w.Folder, w.Dir, w.Place, w.Added = repo, filepath.Join(repo, ".workmate", name), wire.Direct, []string{addedID}
+				})
+				a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: addedTo, ID: "f"})
+				a.works.pending.Wait()
+				if now := allIn(t, other); !slices.Equal(now, was) {
+					t.Errorf("the other folder has %q, and had %q", now, was)
+				}
+			})
+		}
+	}
+}
+
+// Deleting a session works as ever in a folder that is itself behind a link.
+func TestDeletingASessionBehindALink(t *testing.T) {
+	name, _ := ownBranch(addedTo)
+	for kind, leads := range links() {
+		t.Run(kind, func(t *testing.T) {
+			a, real, link := serving(t, "hello"), repository(t), filepath.Join(t.TempDir(), "link")
+			leads(t, real, link)
+			a.keep(func(c *Config) { c.Folders = append(c.Folders, wire.Folder{Path: link}) })
+			dir, err := a.place(t.Context(), wire.Command{Session: addedTo, Folder: link, Account: "c", Place: wire.Direct})
+			if err != nil || dir != filepath.Join(link, ".workmate", name) {
+				t.Fatal(dir, err)
+			}
+			a.works.change(addedTo, func(w *work) { w.Folder, w.Place, w.Added = link, wire.Direct, []string{addedID} })
+			got, _, err := a.bringAdded(t.Context(), withAdded(link, wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			isThere(t, true, got[0].Path, dir)
+			a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: addedTo, ID: "f"})
+			a.works.pending.Wait()
+			isThere(t, false, filepath.Dir(filepath.Dir(got[0].Path)), dir)
+			isThere(t, true, filepath.Join(real, ".git"))
+		})
 	}
 }

@@ -440,6 +440,9 @@ func entryOf(path string) (string, error) {
 // repair" does too, but that also looks at the places it was not asked about. If another
 // repository is at the old place by now, it takes the copies of that one.
 func mendOne(common, path string, known Known) error {
+	if err := straight(path); err != nil {
+		return err
+	}
 	link := filepath.Join(path, ".git")
 	name, err := entryOf(path)
 	if err != nil {
@@ -540,6 +543,9 @@ func takeAway(ctx context.Context, folder, path string) error {
 	places.RLock()
 	defer places.RUnlock()
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return err
+	}
+	if err := straight(path); err != nil { // the look at what is in it can take long
 		return err
 	}
 	_, err := run(ctx, folder, "worktree", "remove", "--force", path)

@@ -452,3 +452,15 @@ func TestAFileThatComesInIsInUse(t *testing.T) {
 		t.Error("it counts as in use for ever")
 	}
 }
+
+// pathsLike are the paths of what is in a folder and has such a name. It is not filepath.Glob,
+// which also takes a [ in the path of the folder itself for a pattern.
+func pathsLike(dir, name string) (list []string) {
+	all, _ := os.ReadDir(dir)
+	for _, x := range all {
+		if is, _ := filepath.Match(name, x.Name()); is {
+			list = append(list, filepath.Join(dir, x.Name()))
+		}
+	}
+	return list
+}

@@ -378,6 +378,9 @@ func ignoreLine(e entry) string {
 // first commit. It is made aside in temp, on the same disk, and gets its place
 // when all is ready: a break before that leaves the folder as it was.
 func Begin(ctx context.Context, folder, temp, mark string, take []string, s Sorts) (commit, branch string, err error) {
+	if err := straightTo(temp); err != nil {
+		return "", "", err
+	}
 	if err := errors.Join(os.RemoveAll(temp), os.MkdirAll(temp, 0o755)); err != nil {
 		return "", "", err
 	}

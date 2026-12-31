@@ -789,7 +789,10 @@ func (a *App) forgetCopies(ctx context.Context, session string, w work) error {
 	for _, x := range w.Copies {
 		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch, a.copiesOf(x.Clone)))
 	}
-	os.Remove(filepath.Join(w.Folder, git.Dir, name)) // only if nothing is left in it
+	if mark, err := markIn(w.Folder, false); err == nil {
+		mark.Remove(name) // only if nothing is left in it
+		mark.Close()
+	}
 	return errors.Join(problems...)
 }
 
