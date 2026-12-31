@@ -78,7 +78,7 @@ func (d breakHands) Do(ctx context.Context, s desk.Step) error {
 }
 
 func (d breakHands) State(ctx context.Context) (string, error) {
-	if d.who.Last().After(d.from) {
+	if !d.who.Last().Before(d.from) {
 		return desk.Paused, nil
 	}
 	return d.breakDriver.State(ctx)

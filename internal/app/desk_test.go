@@ -185,7 +185,7 @@ func (m *madeUp) Hands(_ context.Context, who DeskPerson, may desk.May) (DeskDri
 	return &madeUpHands{m.begins(), who, may, from}, nil
 }
 func (d *madeUpHands) State(ctx context.Context) (string, error) {
-	if d.who.Last().After(d.from) {
+	if !d.who.Last().Before(d.from) {
 		return desk.Paused, nil
 	}
 	return d.madeUpDriver.State(ctx)

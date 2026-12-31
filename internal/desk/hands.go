@@ -38,7 +38,7 @@ type Hands struct {
 	on   system
 	who  Watcher
 	may  May
-	from time.Time     // a touch after this is of a person who came
+	from time.Time     // a touch from here on is of a person who came
 	free func()        // lets another one start
 	stop chan struct{} // closed once it may do nothing more
 	once sync.Once
@@ -150,8 +150,9 @@ func (h *Hands) over() bool {
 	}
 }
 
-// came reports whether a person used the mouse or keyboard since it started.
-func (h *Hands) came() bool { return h.who.Last().After(h.from) }
+// came reports whether a person used the mouse or keyboard since it started. The clock of Windows
+// goes in steps, so a touch at the same moment counts too.
+func (h *Hands) came() bool { return !h.who.Last().Before(h.from) }
 
 // Kill is Close.
 func (h *Hands) Kill() { h.Close() }

@@ -389,6 +389,16 @@ func TestHands(t *testing.T) {
 		}
 	})
 
+	t.Run("a touch at the moment that it begins", func(t *testing.T) {
+		m, h := madeUpHands(t, nil)
+		for at, want := range map[time.Duration]string{-1: "running", 0: Paused, 1: Paused} {
+			m.set(func() { m.last = h.from.Add(at) })
+			if state, err := h.State(t.Context()); state != want || err != nil {
+				t.Errorf("%v later: %s %v", at, state, err)
+			}
+		}
+	})
+
 	t.Run("swapped buttons", func(t *testing.T) {
 		for name, other := range map[string]string{"left": "right", "right": "left", "middle": "middle"} {
 			if side(name, false) != name || side(name, true) != other {
