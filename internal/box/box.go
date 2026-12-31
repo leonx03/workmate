@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -942,7 +943,15 @@ func (b *Box) Real(ctx context.Context, path string) (string, error) {
 
 // Put writes a file in the sandbox, for the commands of the agent.
 func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
-	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `mkdir -p "$1" && cat > "$1/.new" && mv -T "$1/.new" "$1/$2"`, "put", dir, name)
+	return b.PutWhole(ctx, dir, name, -1, from)
+}
+
+// put leaves nothing of a file that did not come whole. To cat, one that broke off just ends.
+const put = `mkdir -p "$1" && cat > "$1/.new" && { [ "$3" = -1 ] || [ "$(stat -c %s "$1/.new")" = "$3" ] || { echo "it is not complete" >&2; false; }; } && mv -T "$1/.new" "$1/$2" || { rm -f "$1/.new"; exit 1; }`
+
+// PutWhole is Put for a file of which the size is known. It can be of any size.
+func (b *Box) PutWhole(ctx context.Context, dir, name string, size int64, from io.Reader) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", put, "put", dir, name, strconv.FormatInt(size, 10))
 	if err != nil {
 		return err
 	}

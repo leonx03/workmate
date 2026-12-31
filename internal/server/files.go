@@ -33,11 +33,14 @@ type files struct {
 	one  int64 // the most in one file
 	mu   sync.Mutex
 	list []wire.File
-	may  func(wire.File) error // says why a file cannot come in its folder now; nil if there is nobody to ask
+	disk func(dir string) (store.Disk, error)
+	// parts are the files that are not whole yet, by ID. They are not in the list.
+	parts map[string]*coming
+	may   func(wire.File) error // says why a file cannot come in its folder now; nil if there is nobody to ask
 }
 
 func openFiles(dir string, one int64) (*files, error) {
-	f := &files{dir: dir, one: one}
+	f := &files{dir: dir, one: one, disk: store.DiskOf}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -186,7 +189,9 @@ func (f *files) tooLarge() error {
 // fits says whether there is room for one more beside those in a list.
 func (f *files) fits(list []wire.File, size int64) error {
 	for _, y := range list {
-		size += y.Size
+		if y.Size <= f.one { // a larger one came from a person, without a limit
+			size += y.Size
+		}
 	}
 	if size <= maxFiles {
 		return nil
@@ -259,7 +264,9 @@ func (f *files) remove(id string) (bool, error) {
 	return true, nil
 }
 
-func (s *Server) send(w http.ResponseWriter, x wire.File) { s.sendFrom(s.files, w, x) }
+func (s *Server) send(w http.ResponseWriter, r *http.Request, x wire.File) {
+	s.sendFrom(s.files, w, r, x)
+}
 
 func (s *Server) kept(w http.ResponseWriter, x wire.File, err error) {
 	var bad errFile
@@ -282,7 +289,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, _ caller) {
 		http.Error(w, "this file is gone", http.StatusNotFound)
 		return
 	}
-	s.send(w, x)
+	s.send(w, r, x)
 }
 
 // upload takes a file from a person, for a folder that is linked somewhere.
@@ -421,7 +428,7 @@ func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
 		json.NewEncoder(w).Encode(wire.File{ID: x.ID, Name: x.Name})
 		return
 	}
-	s.send(w, x)
+	s.send(w, r, x)
 }
 
 func (s *Server) appShare(w http.ResponseWriter, r *http.Request, c caller) {

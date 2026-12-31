@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/1password/onepassword-sdk-go v0.5.0
+	github.com/godbus/dbus/v5 v5.2.2
 	github.com/klauspost/compress v1.20.2
 	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889
 	github.com/wailsapp/wails/v3 v3.1.0
@@ -58,7 +59,6 @@ require (
 	github.com/go4org/hashtriemap v0.0.0-20260925222741-44e5305f85d9 // indirect
 	github.com/go4org/plan9netshell v0.0.0-20250324183649-788daa080737 // indirect
 	github.com/gobwas/glob v0.2.3 // indirect
-	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/leonx03/workmate/internal/admin"
 	"github.com/leonx03/workmate/internal/ready"
 )
 
@@ -18,7 +19,8 @@ const helperName = "workmate-admin.exe"
 func helperOf(app string) string { return filepath.Join(filepath.Dir(app), helperName) }
 
 // layHelper lays the helper that came with the new app beside the place of the old one.
-// A version without one, or with the same one, changes nothing.
+// A version without one, or with the same one, changes nothing. It has to belong to the
+// new app.
 func (r *runner) layHelper() error {
 	from, to := helperOf(r.o.fresh), helperOf(r.st.Place)
 	sum, err := sumOf(from)
@@ -37,8 +39,35 @@ func (r *runner) layHelper() error {
 	// Windows will ask a person to trust it, so it has to be what a person put ready.
 	if r.o.offer != nil && !r.o.names(sum) {
 		return fmt.Errorf("%s: %w", helperName, ready.ErrChanged)
+	} else if r.o.offer != nil && r.o.offer.List != nil {
+		return nil // its signed list names both
+	}
+	// Any other app names its helper itself. One that names none goes on without it: it
+	// would not set it up either.
+	app, err := os.ReadFile(r.st.Place + newExt)
+	if err != nil {
+		return err
+	} else if hashOf(app) != r.st.NewSum {
+		return errors.New("the new app changed while it was laid ready")
+	}
+	switch err := belongs(app, sum); {
+	case errors.Is(err, admin.ErrNoMark):
+		os.Remove(to + newExt)
+		r.st.Helper = ""
+		r.say("The new app does not say which %s belongs to it, so the one beside it does not come along. A build of check/build.sh says it.", helperName)
+	case err != nil:
+		return err
 	}
 	return nil
+}
+
+// belongs says whether an app names the helper with this hash.
+func belongs(app []byte, sum string) error {
+	want, err := admin.Marked(app)
+	if err == nil && want != sum {
+		err = fmt.Errorf("the %s beside the new app does not belong to it. Put the one there that was built with it, or take it away", helperName)
+	}
+	return err
 }
 
 // names reports whether what was put ready has this helper: for a release its signed list

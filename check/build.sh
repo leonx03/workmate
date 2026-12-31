@@ -53,61 +53,125 @@ right_server() { # FILE
 # other build has the page as it is, and works the same.
 pack_page() {
   page=$(mktemp -d) # not in bin, as all in there is handed on
-  trap 'rm -r "$page"' EXIT
+  trap 'rm -rf "$page" wails' EXIT # wails: see drop_methods
   page=$(cygpath -m "$page" 2>/dev/null || echo "$page") # go on Windows does not know /tmp
   gzip -9 -n -c web/index.html > "$page/index.html.gz"
   echo "{\"Replace\": {\"web/index.html\": \"$page/index.html.gz\"}}" > "$page/overlay.json"
   WORKMATE_TEST_PAGE=packed go test -count=1 -tags "$(cat cmd/workmate/tags)" -overlay "$page/overlay.json" ./web
 }
 
-# Wails looks up the methods of each service that an app hands it. This app hands it none,
-# but one such lookup makes the linker keep every exported method of every type, which is
-# 7 MB. So go sees Wails here as the folder wails, which is only in the overlay: the files of
-# the module as they are, but for one line. With that a service would be an error at the
-# start. Not on Linux, where the library for D-Bus has such a lookup too.
-drop_methods() {
-  go mod download github.com/wailsapp/wails/v3 # it may not be here yet, and this holds it to go.sum
-  from=$(go list -m -f '{{.Dir}}' github.com/wailsapp/wails/v3 | tr '\\' /)
-  file=pkg/application/bindings.go
-  lookup='getMethods(service.Instance())'
-  [ "$(grep -cF "$lookup" "$from/$file")" = 1 ] ||
-    { echo "$file of Wails does not have $lookup once, so look again how to leave it out" >&2; exit 1; }
-  sed "s/$lookup/[]*BoundMethod(nil), fmt.Errorf(\"this app is built without services, see check\/build.sh\")/" "$from/$file" > "$page/bindings.go"
-  {
-    sed 's/}}$/,/' "$page/overlay.json"
-    (cd "$from" && find go.mod go.sum internal pkg -type f ! -path "$file") | sed "s|.*|\"wails/&\": \"$from/&\",|"
-    echo "\"wails/$file\": \"$page/bindings.go\"}}"
-  } > "$page/all.json"
-  mv "$page/all.json" "$page/overlay.json"
+# One lookup of methods by reflection makes the linker keep every exported method of every
+# type, which is megabytes. Two libraries have one, and this app needs neither:
+#
+#   - Wails looks up the methods of each service that an app hands it. This app hands it
+#     none. With one there would be an error at the start.
+#   - On Linux, the library for D-Bus looks up the methods of what other programs may call:
+#     the icon in the tray, and the first app when a second one starts. Here these get their
+#     methods by name, with a function that the library has for that. For anything else it
+#     gives an error. TestWhatOthersCall in check looks whether all are there.
+#
+# So go sees both libraries as folders that are only in the overlay: the files of the module
+# as they are, but for those lines. This stops if a line is not there once any more, or if
+# Wails hands something new to D-Bus: then look again how to leave the lookup out.
+drop_methods() { # SYSTEM
   cp go.sum "$page/go.sum"
-  { cat go.mod; echo; echo 'replace github.com/wailsapp/wails/v3 => ./wails'; } > "$page/go.mod"
+  cp go.mod "$page/go.mod"
+  sed 's/}}$/,/' "$page/overlay.json" > "$page/files"
+  table='conn.ExportMethodTable(map[string]any'
+  as_folder wails github.com/wailsapp/wails/v3 go.mod go.sum internal pkg
+  change pkg/application/bindings.go 'getMethods(service.Instance())' \
+    '[]*BoundMethod(nil), fmt.Errorf("this app is built without services, see check/build.sh")'
+  if [ "$1" = linux ]; then
+    change pkg/application/single_instance_linux.go 'conn.Export(f, ' "$table{\"SendMessage\": f.SendMessage}, "
+    for node in node menuNode; do
+      new="introspect.NewIntrospectable(&$node)"
+      change pkg/application/systemtray_linux.go "conn.Export($new, " "$table{\"Introspect\": $new.Introspect}, "
+    done
+    # Those three. With nil something is only taken away.
+    [ "$(grep -rhF 'conn.Export(' --include='*.go' --exclude='*_test.go' "$from/pkg" "$from/internal" | grep -cvF 'conn.Export(nil, ')" = 3 ] ||
+      { echo "Wails hands something else to D-Bus than drop_methods knows" >&2; exit 1; }
+    # Files with C in them are built in their own folder, so that one has to be there. And go
+    # reads some files next to them past the overlay, such as a header with the system in its
+    # name. So all that is not Go is really there. Git ignores this folder, or the app would
+    # count as built with changes, and it goes away at the end.
+    grep -rl --include='*.go' '^import "C"' "$from/pkg" "$from/internal" | sed "s|^$from/||; s|/[^/]*$||" | sort -u > "$page/with_c"
+    while read -r c; do
+      mkdir -p "wails/$c"
+      find "$from/$c" -maxdepth 1 -type f ! -name '*.go' -exec cp {} "wails/$c/" \;
+    done < "$page/with_c"
+
+    as_folder godbus github.com/godbus/dbus/v5 .
+    change prop/prop.go 'conn.Export(p, ' "$table{\"Get\": p.Get, \"GetAll\": p.GetAll, \"Set\": p.Set}, "
+    change export.go 'return conn.export(getMethods(v, mapping), path, iface, false)' \
+      'if v != nil { return fmt.Errorf("dbus: this app is built without a lookup of the methods of %T, see check/build.sh", v) }; return conn.export(nil, path, iface, false)'
+  fi
+  sed '$ s/,$/}}/' "$page/files" > "$page/overlay.json"
+}
+
+as_folder() { # FOLDER MODULE WHAT...
+  folder=$1
+  go mod download "$2" # it may not be here yet, and this holds it to go.sum
+  from=$(go list -m -f '{{.Dir}}' "$2" | tr '\\' /)
+  printf '\nreplace %s => ./%s\n' "$2" "$folder" >> "$page/go.mod"
+  shift 2
+  (cd "$from" && find "$@" -type f) | sed "s|^\./||; s|.*|\"$folder/&\": \"$from/&\",|" >> "$page/files"
+}
+
+change() { # FILE TEXT NEW, in the module of the last as_folder
+  copy=$page/$folder/$1
+  if [ ! -e "$copy" ]; then
+    mkdir -p "${copy%/*}"
+    cat "$from/$1" > "$copy" # not cp, as nobody may write in the files of a module
+    sed "s|\"$from/$1\"|\"$copy\"|" "$page/files" > "$page/changed"
+    mv "$page/changed" "$page/files"
+  fi
+  [ "$(grep -cF "$2" "$copy")" = 1 ] ||
+    { echo "$1 of $folder does not have $2 once, so look again how to leave it out" >&2; exit 1; }
+  TEXT=$2 NEW=$3 awk '
+    at = index($0, ENVIRON["TEXT"]) { $0 = substr($0, 1, at - 1) ENVIRON["NEW"] substr($0, at + length(ENVIRON["TEXT"])) }
+    { print }' "$copy" > "$page/changed"
+  mv "$page/changed" "$copy"
+}
+
+# The names of all functions are in the app, for a stack trace. This one is only there if
+# something can call it.
+no_lookup() { # FILE
+  ! grep -aqF 'reflect.Value.Method' "$1" ||
+    { echo "$1 looks up methods by reflection, which costs megabytes: see drop_methods" >&2; exit 1; }
 }
 
 case ${1:-} in
 windows)
   mkdir -p "$out"
+  # The helper first: the app names the one that belongs to it, and takes no other.
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
+  sum=$(sha256sum < "$out/workmate-admin.exe" | cut -c1-64)
+  [ ${#sum} -eq 64 ] || { echo "$out/workmate-admin.exe has no hash" >&2; exit 1; }
+  mark=workmate-admin-sha256:$sum
+  name="$name -X $our/admin.Mark=$mark"
   pack_page
-  drop_methods
+  drop_methods windows
   go generate ./cmd/workmate
   CGO_ENABLED=0 go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
   right_app "$out/workmate.exe" "$out/workmate-release.exe"
   below "$out/workmate-admin.exe" 8000000
-  ! grep -aqF 'reflect.Value.Method' "$out/workmate.exe" ||
-    { echo "$out/workmate.exe looks up methods by reflection, which costs 7 MB: see drop_methods" >&2; exit 1; }
+  grep -aqF "$mark" "$out/workmate.exe" || { echo "$out/workmate.exe does not name its workmate-admin.exe" >&2; exit 1; }
+  no_lookup "$out/workmate.exe"
   ;;
 linux)
   mkdir -p "$out"
   pack_page
+  drop_methods linux
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
   CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
-  go build -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer$name" -o "$out/workmate" ./cmd/workmate
+  go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer$name" -o "$out/workmate" ./cmd/workmate
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release
   right_app "$out/workmate" "$out/workmate-release"
+  no_lookup "$out/workmate"
   right_server "$out/workmate-server"
   right_server "$out/workmate-server-arm64"
   ;;

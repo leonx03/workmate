@@ -1706,6 +1706,7 @@ type Hello struct {
 	Renames  bool      `json:"renames,omitempty"` // it knows Rename and AskRename
 	Moves    bool      `json:"moves,omitempty"`   // a person can move a folder in its window, and nowhere else
 	Files    bool      `json:"files"`             // it takes files with a message; an older app would drop them
+	AnyFiles bool      `json:"anyFiles"`          // of any size and number; an older app takes MaxAdded and MostAdded
 	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
 
@@ -2198,11 +2199,12 @@ type Computer struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
-	Looks    bool      `json:"looks,omitempty"`   // it can tell which folders are on its disk
-	Gets     bool      `json:"gets,omitempty"`    // it can begin a session in a repository from GitHub
-	Renames  bool      `json:"renames,omitempty"` // a phone can ask it for another name of a folder
-	Moves    bool      `json:"moves,omitempty"`   // a person can move a folder in its window; another device only says so
-	VPN      bool      `json:"vpn,omitempty"`     // it has one for its sandboxes
+	Looks    bool      `json:"looks,omitempty"`    // it can tell which folders are on its disk
+	Gets     bool      `json:"gets,omitempty"`     // it can begin a session in a repository from GitHub
+	Renames  bool      `json:"renames,omitempty"`  // a phone can ask it for another name of a folder
+	Moves    bool      `json:"moves,omitempty"`    // a person can move a folder in its window; another device only says so
+	AnyFiles bool      `json:"anyFiles,omitempty"` // with a message it takes files of any size
+	VPN      bool      `json:"vpn,omitempty"`      // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it

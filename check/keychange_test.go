@@ -714,7 +714,12 @@ func TestKeyChange(t *testing.T) {
 	if err := k.core.Change("check", true, true, list...); err != nil {
 		t.Fatal(err)
 	}
-	k.until("the server knows the folder", func() bool { c := k.state().Computers; return len(c) == 1 && len(c[0].Rights) > 0 })
+	k.until("the server knows what may happen in the folder", func() bool { // linking it comes first, and that is known sooner
+		c := k.state().Computers
+		return len(c) == 1 && slices.ContainsFunc(c[0].Rights, func(f wire.Folder) bool {
+			return f.Direct && !f.Sandbox && f.Who[account.ID].Write == wire.Yes
+		})
+	})
 	begin := func(text string) string {
 		t.Helper()
 		var made struct{ ID string }
