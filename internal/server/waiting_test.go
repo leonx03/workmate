@@ -1421,6 +1421,80 @@ func TestGoOnAfterSomethingChanged(t *testing.T) {
 	}
 }
 
+// A press that no agent got did nothing, so the card is there again with the same button. Sent again it
+// says what waits at that moment, and not what waited when it was pressed first.
+func TestAPressThatNoAgentGot(t *testing.T) {
+	for _, how := range []string{"taken back", "stopped"} {
+		q := newQuiet(t)
+		q.lets(true)
+		one := q.thread(q.boss, "", "one")
+		q.takes(one)
+		q.misses(one, "push")
+		q.misses(one, "mail")
+		was := q.card(one)
+		if code, why := q.goOn("phone", one, was.Mark); code != http.StatusNoContent {
+			t.Fatal(how, code, why)
+		}
+		q.holdsUp(how + ": it waits for the end of the turn")
+		waits := q.pressed(one)[0]
+		q.happen(one, wire.Event{Kind: wire.Got, ID: "has:" + store.CommandID(waits), OK: true})
+		if how == "stopped" {
+			q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
+			q.happen(one, wire.Event{Kind: wire.TakeBack, ID: store.CommandID(waits)}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+		} else {
+			if code, why := q.do("phone", "POST", "/api/sessions/"+one+"/back", map[string]any{"ids": []string{waits.ID}}); code != http.StatusAccepted {
+				t.Fatal(code, why)
+			}
+			orders := q.s.store.Orders(one)
+			if len(orders) != 1 {
+				t.Fatalf("%+v", orders)
+			}
+			q.happen(one, wire.Event{Kind: wire.Got, ID: wire.TakeBack + ":" + orders[0].ID, OK: true})
+			q.speaks(one, "x")
+		}
+		if now := q.card(one); now.Mark != was.Mark || len(now.Missed) != 2 {
+			t.Errorf("%s: %+v, and before that %+v", how, now, was)
+		}
+		if how != "stopped" {
+			if code, why := q.goOn("phone", one, was.Mark); code != http.StatusNoContent || len(q.pressed(one)) != 1 { // the first one is no message any more
+				t.Errorf("pressed again: %d %s", code, why)
+			}
+			continue
+		}
+		again := func() (int, string) {
+			return q.do("phone", "POST", "/api/sessions/"+one+"/messages", map[string]any{"again": waits.Seq, "via": q.boss, "shows": wire.ShowsAnswers})
+		}
+		// The coordinator gives new work meanwhile, and there one of the two is answered.
+		q.work(one)
+		q.answer(one, q.asks(one, "push"), false)
+		q.speaks(one, "not pushed")
+		if code, why := again(); code != http.StatusNoContent {
+			t.Fatal(code, why)
+		}
+		list := q.pressed(one)
+		if len(list) != 2 || list[1].Pressed != wire.PressedAsk || !strings.Contains(list[1].Text, "- Bash: mail\n") || strings.Contains(list[1].Text, "push") {
+			t.Errorf("%+v", list)
+		}
+	}
+	// If all of it was answered, there is nothing to send.
+	q := newQuiet(t)
+	q.lets(true)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.misses(one, "push")
+	q.goOn("phone", one, q.card(one).Mark)
+	waits := q.pressed(one)[0]
+	q.happen(one, wire.Event{Kind: wire.Got, ID: "has:" + store.CommandID(waits), OK: true})
+	q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
+	q.happen(one, wire.Event{Kind: wire.TakeBack, ID: store.CommandID(waits)}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	q.work(one)
+	q.answer(one, q.asks(one, "push"), false)
+	q.speaks(one, "not pushed")
+	if code, why := q.do("phone", "POST", "/api/sessions/"+one+"/messages", map[string]any{"again": waits.Seq, "via": q.boss}); code != http.StatusConflict || why != "Something changed here meanwhile, so nothing was sent." || len(q.pressed(one)) != 1 {
+		t.Errorf("it was answered: %d %s", code, why)
+	}
+}
+
 func TestWhatGoesWithGoOn(t *testing.T) {
 	q := newQuiet(t)
 	lead := q.thread(q.boss, wire.Lead, "lead")

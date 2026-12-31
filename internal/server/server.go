@@ -1150,10 +1150,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		if q.GoOn == "" {
-			return s.store.Say(id, ev)
+		switch {
+		case q.GoOn != "":
+			return s.store.Press(id, ev, func(m store.Missed, ev *wire.Event) error { return ofPress(m, ev, q.GoOn) })
+		case again.Pressed == wire.PressedAsk:
+			return s.store.Press(id, ev, pressAgain)
 		}
-		return s.store.Press(id, ev, func(m store.Missed, ev *wire.Event) error { return ofPress(m, ev, q.GoOn) })
+		return s.store.Say(id, ev)
 	}()
 	if err != nil {
 		s.backFiles(c, id, brought)

@@ -2477,3 +2477,65 @@ func TestAPressIsMadeWhenItIsStored(t *testing.T) {
 		t.Errorf("%+v", list)
 	}
 }
+
+// What a person missed is only dealt with once an agent got what they wrote or pressed. If it never does,
+// because somebody took that back or stopped it, the questions wait again, as they did before it.
+func TestAPressThatNoAgentGot(t *testing.T) {
+	const name = "user:press"
+	stop := wire.Event{Kind: wire.Halt, By: "phone", Names: []string{name}}
+	for what, x := range map[string]struct {
+		steps []wire.Event
+		want  []string
+	}{
+		"it waits":                  {nil, nil},
+		"taken back":                {[]wire.Event{{Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, []string{"a", "b"}},
+		"taken back from the app":   {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.TakeBack, ID: name, Order: "o"}, {Kind: wire.TakeBack, ID: name, Order: "o", OK: true}}, []string{"a", "b"}},
+		"only asked back":           {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.TakeBack, ID: name, Order: "o"}}, nil},
+		"stopped":                   {[]wire.Event{stop, {Kind: wire.TakeBack, ID: name, OK: true, Why: wire.OrderStopped}}, []string{"a", "b"}},
+		"the app gives it back":     {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.Got, ID: name}, {Kind: wire.Done}}, []string{"a", "b"}},
+		"the agent got it":          {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}}, nil},
+		"got, and stopped after it": {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}, stop, {Kind: wire.Done}}, nil},
+		"another reply behind it":   {[]wire.Event{{Kind: wire.User, ID: "more", Text: "more", By: "phone", Via: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, nil},
+		"and that one goes too": {[]wire.Event{{Kind: wire.User, ID: "more", Text: "more", By: "phone", Via: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"},
+			{Kind: wire.TakeBack, ID: "user:more", OK: true, By: "phone"}}, []string{"a", "b"}},
+		"work behind it": {[]wire.Event{{Kind: wire.User, ID: "work", Text: "more", From: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, []string{"a", "b"}},
+		"put away since": {[]wire.Event{{Kind: wire.Archive, OK: true}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, nil},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+		n := int64(0)
+		add := func(ev wire.Event) {
+			t.Helper()
+			if slices.Contains([]string{wire.Got, wire.Ask, wire.Done}, ev.Kind) {
+				n++
+				ev.Src, ev.N = "app", n
+			}
+			if _, err := s.Append(id, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		for _, q := range []string{"a", "b"} {
+			add(wire.Event{Kind: wire.Ask, ID: q, Tool: "Bash", Text: "make " + q})
+			add(Nobody(q))
+		}
+		was, _ := s.Missed(id)
+		add(wire.Event{Kind: wire.User, ID: "press", Text: "again", By: "phone", Via: boss, Pressed: wire.PressedAsk})
+		for _, ev := range x.steps {
+			add(ev)
+		}
+		for _, when := range []string{"", ", read from disk again"} {
+			got := []string(nil)
+			m, _ := s.Missed(id)
+			for _, z := range m.Left {
+				got = append(got, z.ID)
+			}
+			if !slices.Equal(got, x.want) || m.Session.LeftOut != len(x.want) || len(x.want) > 0 && m.Since != was.Since {
+				t.Errorf("%s%s: %q, %d in the row, since %d and not %d", what, when, got, m.Session.LeftOut, m.Since, was.Since)
+			}
+			s = open(t, dir)
+		}
+	}
+}

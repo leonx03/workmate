@@ -509,6 +509,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else if ForAgent(p.Kind) {
 				if knows && !ev.OK {
 					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent, own})
+					s.unlooks(p.Seq)
 				}
 				halted, first := s.halts[ev.ID] && !ev.OK, s.turns == 0
 				if halted && (knows || first) {

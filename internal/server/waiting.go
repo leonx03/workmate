@@ -452,6 +452,16 @@ func ofPress(m store.Missed, ev *wire.Event, mark string) error {
 	return nil
 }
 
+// pressAgain makes the words of a press that is sent again anew, of what waits there now: some of it can
+// have been answered since. If an agent had them and nothing waits any more, they stay as they were.
+func pressAgain(m store.Missed, ev *wire.Event) error {
+	had := slices.ContainsFunc(m.Session.Undone, func(x wire.Undone) bool { return x.Seq == ev.Again && x.Sent })
+	if had && len(m.Left) == 0 {
+		return nil
+	}
+	return ofPress(m, ev, holdsOf(m).mark)
+}
+
 // lastSaid is the end of what an agent said last. If that was on a local model and it is on an outside
 // one now, or it is not certain, there is nothing.
 func (s *Server) lastSaid(x wire.Session) string {
