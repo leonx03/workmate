@@ -52,7 +52,8 @@ func withHands(t *testing.T) {
 	go func() {
 		runtime.LockOSThread() // it ends with this one, and so does the window
 		class, _ := windows.UTF16PtrFromString("EDIT")
-		w, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), 0, 0x90000004, 100, 100, 400, 200, 0, 0, 0, 0)
+		text, _ := windows.UTF16PtrFromString("x") // a window without a text is none to Raise
+		w, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(text)), 0x90000004, 100, 100, 400, 200, 0, 0, 0, 0)
 		made <- w
 		var m [8]uint64
 		for w != 0 {
@@ -68,6 +69,10 @@ func withHands(t *testing.T) {
 		t.Fatal("Windows makes no window")
 	}
 	defer user32.NewProc("PostMessageW").Call(w, 0x10, 0, 0) // WM_CLOSE
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	who, err := desk.Listen()
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +90,7 @@ func withHands(t *testing.T) {
 	}
 	defer h.Close()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		user32.NewProc("SetForegroundWindow").Call(w)
+		desk.Raise(desk.Program{Path: own})
 		if x, err := desk.Front(); err == nil && x.ID == w {
 			break
 		} else if time.Now().After(end) {
@@ -106,12 +111,12 @@ func withHands(t *testing.T) {
 			t.Errorf("%+v: %v", s, err)
 		}
 	}
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) { // three ends of a line, of two signs each, one of them taken back, and six letters
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) { // the x, two ends of a line that stay, of two signs each, and six letters
 		n, _, _ := user32.NewProc("SendMessageW").Call(w, 0x0e, 0, 0)
-		if n == 10 {
+		if n == 11 {
 			break
 		} else if time.Now().After(end) {
-			t.Fatalf("its window has %d signs, and not 10", n)
+			t.Fatalf("its window has %d signs, and not 11", n)
 		}
 	}
 	if part, err := h.Closer(t.Context(), 200, 200); err != nil || part.Width != part.Bounds.Width || !part.Bounds.Holds(200, 200) {

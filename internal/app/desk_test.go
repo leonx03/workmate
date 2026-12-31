@@ -771,8 +771,12 @@ func TestHandsLookBeforeEachPiece(t *testing.T) {
 			r.m.set(func() { r.m.slow = true })
 			out := r.use(r.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}}})
 			eventually(t, "it types", func() bool { return len(r.m.done()) == 1 })
+			at := time.Now()
 			x.do(r)
 			got := get(t, out)
+			if took := time.Since(at); took > deskEye/2 {
+				t.Errorf("it ends after %v", took)
+			}
 			if !strings.Contains(got.text, x.hears) {
 				t.Errorf("the model hears %+v", got)
 			}

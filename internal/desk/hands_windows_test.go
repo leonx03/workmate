@@ -257,8 +257,9 @@ func handsWork(t *testing.T, knows bool) {
 	}
 	h := starts()
 	defer func() { h.Close() }()
-	setForeground.Call(uintptr(p.w))
-	p.soon("it is in front", func() bool { return windows.GetForegroundWindow() == p.w })
+	p.write("x") // a window without a text is none to Raise
+	p.soon("it is in front", func() bool { Raise(own); return windows.GetForegroundWindow() == p.w })
+	p.write("")
 	b := look(p.w).Bounds
 	t.Logf("%s at %+v", own.Path, b)
 	sees := func() Picture {
