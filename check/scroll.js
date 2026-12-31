@@ -22,6 +22,9 @@ const turn = n => [['user', {id: 'm' + n, text: `Question ${n}. How is the shop 
   ['text', {text: say(n, 'Answer', 2 + n % 4)}], ['done', {ms: 9000}]];
 const goes = [['user', {id: 'm99', text: 'Question 99. And now the rest of it?'}], ['text', {text: 'Remark 99. I begin with the cart.'}], ...did('a99', 'Read', 'cart.css'), ...did('b99', 'Bash', 'npm test'), ...did('c99', 'Grep', 'width'), ...did('d99', 'Edit', 'cart.css'),
   ['text', {text: say(99, 'Answer', 4)}], ...did('e99', 'Read', 'order.js'), ['tool', {id: 'f99', tool: 'Bash', text: 'npm run build', detail: 'npm run build'}]];
+// The same for a coordinator that starts two sessions, with their cards right above its answer, and that has a short text under them.
+const begins = (id, to) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]];
+const leads = [...goes.slice(0, 8), ['text', {text: say(97, 'Answer', 3)}], ...begins('g98', 'w0'), ...begins('h98', 'w1'), ['text', {text: say(98, 'Answer', 2)}], ...did('e99', 'Read', 'order.js'), ['tool', {id: 'f99', tool: 'Bash', text: 'npm run build', detail: 'npm run build'}]];
 const talk = [...Array(24)].flatMap((_, i) => turn(i + 1));
 
 // stand takes the place of the server. W is what the cases do and measure in the page.
@@ -37,16 +40,18 @@ function stand({talk, row, size}) {
     if (at === '/api/me') return json({id: 'p1', name: 'phone', mayApprove: true, version: '0.0', page: 'old'});
     if (at === '/api/live') return new Response(new ReadableStream({start(c) { line = c; tell('state', {sessions: [s, ...W.others || []], computers: [{id: 'c1', name: 'desktop', os: 'linux', online: true, folders: ['/work'], accounts: [account], rights: []}], devices: [], files: [], notes: []}) }}));
     if (/\/events$/.test(at)) { const end = before ? before - 1 : all.length, from = Math.max(0, end - size); return json({first: from + 1, last: end, events: all.slice(from, end), partial: ''}) }
+    if (/\/waiting$/.test(at)) return json(W.waits);
     return json({});
   };
   const log = () => document.getElementById('log'), top = e => e.getBoundingClientRect().top;
   // The texts are known by how they begin: what is being written becomes another element when it is a step.
-  const texts = () => [...log().querySelectorAll(':scope > .a, :scope > .u')].filter(e => e.checkVisibility() && e.textContent), key = e => e.textContent.slice(0, 14);
+  // With a coordinator the cards of its sessions, and what they ask, are read too.
+  const texts = () => [...log().querySelectorAll(':scope > :is(.a, .u, .by:has(> .th), .askq, .told)')].filter(e => e.checkVisibility() && e.textContent), key = e => (e.matches('.a, .u') ? '' : e.matches('.askq') ? 'Asks: ' : e.matches('.told') ? 'Told: ' : 'Card: ') + e.textContent.slice(0, 14);
   const seen = () => { const b = log().getBoundingClientRect(); return texts().map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.bottom > b.top + 4 && r.top < b.bottom - 4) };
   // Right before the picture is made, and after what the page itself does then. So it is what somebody sees.
   const frame = () => new Promise(r => requestAnimationFrame(() => { const o = new ResizeObserver(() => { o.disconnect(); if (window.W?.marks) W.look(); r() }); o.observe(document.body) }));
   window.W = {
-    posts: [], others: null, seq: all.length, n: 100,
+    posts: [], others: null, waits: {}, seq: all.length, n: 100,
     frame, async frames(n = 3) { for (let i = 0; i < n; i++) await frame() },
     left: () => log().scrollHeight - log().scrollTop - log().clientHeight,
     // up is a person who scrolls. mark is what is in sight then.
@@ -78,6 +83,17 @@ function stand({talk, row, size}) {
       if (boss === 'l1') on.session(one('l1', 'Lead the shop', 's1', {role: 'manager'}));
       rows.forEach((more, i) => on.session(one('w' + i, `Look at page ${i + 1}`, boss, more)));
     },
+    // What a session right below the coordinator does, asks (and which of that is answered), a choice for the user, and a turn on a report that hides itself.
+    pr: n => ({repo: 'example/shop', number: n, state: 'review', title: 'The cart', checks: 'running'}),
+    kid(i, more) { const id = 'w' + i; on.session({id, title: `Look at page ${i + 1}`, parent: 's1', state: 'running', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: Date.now(), last: 1, ...rowOf(id), ...more}) },
+    asks(n, ...done) {
+      const all = [...Array(n)].map((_, i) => ({session: 'w' + i % 2, id: 'q' + (i + 1), seq: 30 + i})), was = W.asked ||= new Set;
+      W.waits = {...W.waits, replies: true, asks: all.filter((x, i) => !done.includes(i + 1)).map(x => ({session: x.session, way: [x.session], event: {kind: 'ask', id: x.id, seq: x.seq, at: Date.now(), tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(5)}}))};
+      for (const [i, x] of all.entries()) for (const how of done.includes(i + 1) ? ['', 'approved'] : ['']) if (!was.has(x.id + how)) { was.add(x.id + how); W.steps(['asked', {...(!how && {text: 'Bash: npm publish'}), asked: {session: x.session, id: x.id, seq: x.seq, ...(how && {how, by: 'phone'})}}]) }
+    },
+    leaves(how) { const c = W.choice ||= {id: 'z1', question: 'Which colour gets the button? '.repeat(4), options: ['Blue', 'Red'], session: 'w0', at: Date.now(), seq: W.seq + 1}; W.waits = {replies: true, choices: how ? [] : [c]}; W.steps(['choice', {choice: how ? {...c, how: 'taken', why: 'It is blue already.'} : c}]) },
+    hears(n) { W.from = W.seq + 2; W.steps(['user', {id: 'r' + n, from: 'w1', threads: ['w1'], by: 'Workmate', text: 'This comes from Workmate.'}], ['got', {id: 'r' + n, ok: true}]); W.row({state: 'running', now: W.now()}) },
+    hides() { W.steps(['tool', {id: 'v1', tool: 'mcp__workmate__nothing_for_user', text: '', detail: 'why: its checks run'}], ['result', {id: 'v1', ok: true, text: 'Noted.'}], ['text', {text: 'HIDDEN. Its checks run now, so there is nothing to do.'}]); const last = W.seq + 1; W.steps(['done', {ms: 9000}], ['quiet', {threads: ['w1'], quiet: {first: W.from, last}}]); W.row({state: 'idle', now: undefined}) },
     blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
   };
 }
@@ -294,7 +310,6 @@ const cases = {
     };
     await t.rest(); if (px) await t.up(px);
     for (const [what, [f, n]] of Object.entries(all)) {
-      if (box && what === 'the turn ends') continue; // the case of the coordinator has that
       await t.do(f); await t.settle(what === 'the turn ends' ? 20 : 4); if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what); const now = await shows(); t.must(now === n, `${what}: ${now} sessions show, not ${n}`);
     }
   }, {row}]]))),
@@ -305,6 +320,33 @@ const cases = {
       t.worst = Math.max(t.worst, off); t.must(off <= 1, `${px} px up, the line moves ${Math.round(off)} px from under the finger`); await t.still(`${px} px up, the line is pressed`);
     }
   }, {row: {role: 'manager'}}],
+  // A turn of a coordinator that ends: its steps go into one line, and what is in sight then waits with that.
+  ...Object.fromEntries(['', 'box', 'cards'].flatMap(kind => [0, 2, 40, 150, 300].map(px => [`boss-ends${kind && '-' + kind}-${px || 'end'}`, [async t => {
+    if (kind === 'cards') await t.do(() => { W.below({}, {}); on.session({...rowOf('w0'), parent: 's1'}); on.session({...rowOf('w1'), parent: 's1'}) }); else if (kind) await t.do(() => W.below({state: 'failed'}, {}, {})); await t.rest(); if (px) await t.up(px);
+    const is = async what => { if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what) };
+    await comes(t, 'ends'); await t.do(() => W.frames(20)); await is('the turn ends');
+    for (const n of [101, 102]) { await t.do(async ([n]) => { W.steps(['user', {id: 'm' + n, from: 'w1', threads: ['w1', 'w0'], by: 'Workmate', text: 'This comes from Workmate.'}], ['got', {id: 'm' + n, ok: true}]); W.row({state: 'running', now: W.now()}); W.news.step(); W.news.step(); await W.frames(3); W.news.text(); W.news.ends(); await W.frames(20) }, n); await is('and turn ' + n + ' about its threads') }
+    if (!px) return;
+    // Once it is out of sight it is one line, as always.
+    const left = await t.do(async () => { W.marks = null; W.up(1500); await new Promise(r => setTimeout(r, 250)); await W.frames(3); W.end(); await new Promise(r => setTimeout(r, 250)); await W.frames(3); return [...document.querySelectorAll('#log > :is(.run, .ln, .by:has(> .th))')].filter(e => e.checkVisibility()).length }); t.must(!left, `${left} steps stay beside the line of their turn`); await t.atEnd('back at the end');
+  }, {row: {role: 'coordinator'}, talk: kind === 'cards' ? [...talk, ...leads] : undefined}]]))),
+  // What only a coordinator has, with words of it above and under that: a card of a session, a question of one, the
+  // list of what waits, a choice, a reply that goes and is answered, and a turn that hides itself.
+  ...Object.fromEntries(Object.entries({
+    card: [[], ['it asks', () => W.kid(0, {state: 'asking'})], ['it goes on', () => W.kid(0, {state: 'running'})], ['it gets a pull request', () => W.kid(0, {prs: [W.pr(7)]})], ['and one more', () => W.kid(0, {prs: [W.pr(7), W.pr(8)]})], ['it ends', () => W.kid(0, {state: 'idle'})], ['the other one stops', () => W.kid(1, {state: 'failed'})], ['one more starts', () => { on.session({...rowOf('w1'), id: 'w2'}); W.steps(['tool', {id: 'k1', tool: 'mcp__workmate__start_session', text: 'a title'}], ['result', {id: 'k1', ok: true, text: 'Started as w2. You get a message when it is finished, so do not wait or look for it in this turn.'}]) }], ['a text', () => W.news.text()], ['the turn ends', () => W.news.ends()]],
+    ask: [[() => W.asks(1), () => W.news.text(1)], ['another asks', () => W.asks(2)], ['a text', () => W.news.text()], ['the first is answered', () => W.asks(2, 1)], ['the other too', () => W.asks(3, 1, 2)], ['the turn ends', () => W.news.ends()]],
+    list: [[() => { W.waits = {held: []}; return W.asks(1) }, () => W.steps(['showed', {}]), () => W.news.text(1)], ['another asks', () => W.asks(2)], ['a text', () => W.news.text()], ['the first is answered', () => W.asks(2, 1)], ['the other too', () => W.asks(3, 1, 2)], ['the next list', () => W.steps(['showed', {}])], ['the turn ends', () => W.news.ends()]],
+    choice: [[() => W.leaves(), () => W.news.text(1)], ['a text', () => W.news.text()], ['the turn ends', () => W.news.ends()], ['it is answered', () => W.leaves(true)]],
+    reply: [[() => W.steps(['told', {text: 'And the cart?', told: {session: 'w0', seq: 9}}]), () => W.news.text(1)], ['its thread is at work', () => W.kid(0, {state: 'running', now: {since: Date.now() - 6e4}, unread: [{seq: 9, back: true}]})], ['it is asked something', () => W.kid(0, {state: 'asking'})], ['the thread read it', () => W.kid(0, {state: 'running', unread: []})], ['it answers', () => W.steps(['told', {text: 'The cart is fine. '.repeat(20), told: {session: 'w0', seq: 9, end: 18, how: 'done', says: 'all'}}])], ['a text', () => W.news.text()], ['the turn ends', () => W.news.ends()]],
+    calm: [[() => W.news.ends()], ['a report comes', () => W.hears(1)], ['its turn hides itself', () => W.hides()], ['a report again', () => W.hears(2)], ['a step breaks', () => W.steps(['tool', {id: 'k9', tool: 'Bash', text: 'npm test'}], ['result', {id: 'k9', ok: false, text: 'it failed'}])], ['that turn shows', () => { W.news.text(); W.news.ends() }]],
+  }).flatMap(([kind, [first, ...then]]) => [0, 2, 40, 150, 300].map(px => [`boss-${kind}-${px || 'end'}`, [async t => {
+    const does = async f => { await t.do(f); await t.do(async () => { lookBelow(); await W.frames(3); while (ses.below.soon || ses.below.got < ses.below.asked) await W.frame(); await W.frames(4) }) };
+    await t.do(() => { W.kid(0, {}); W.kid(1, {}) }); for (const f of first) await does(f);
+    await t.rest(); const still = px || kind === 'ask'; if (px) await t.up(px); else if (still) await t.do(() => W.mark()); // with its buttons in sight nobody goes along
+    for (const [what, f] of then) { await does(f); if (still) await t.still(`${px} px up, ${what}`); else await t.atEnd(what) }
+    // Once that is out of sight, all of it has its own height again.
+    const left = await t.do(async () => { W.marks = null; W.up(3000); await new Promise(r => setTimeout(r, 250)); await W.frames(3); return document.querySelectorAll('#log > .fixed').length }); t.must(!left, `${left} boxes keep an old height`);
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]]))),
   'coordinator': [async t => {
     for (const px of [2, 40, 150]) for (const what of ['text', 'step']) { await t.rest(); await t.up(px); await comes(t, what); await t.still(`${px} px up, ${what}`) }
     await t.rest(); await t.up(40); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still('40 px up, the turn ends');
