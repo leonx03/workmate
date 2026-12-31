@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -160,7 +159,7 @@ func (a *App) during(session string) (context.Context, context.CancelFunc) {
 // toolsFor gives an agent the actions that both halves allow.
 func (a *App) toolsFor(ctx context.Context, session string, w work, room int) (out []agent.Tool) {
 	for _, o := range a.toolsOffered(ctx, session, w, room).offers {
-		if a.mayHere(w, o) != toolbox.Once {
+		if a.mayHere(w, o) == toolbox.Off {
 			continue
 		}
 		in := map[string]any{}
@@ -203,106 +202,6 @@ func (a *App) offer(ctx context.Context, session string, w work, name string) (o
 		return o, 0, false
 	}
 	return l.offers[i], l.most, true
-}
-
-// sessionTool is a yes of a person for one session: for the reading actions of one tool, as they
-// were then, and for the account and model that asked.
-type sessionTool struct {
-	Tool    string   `json:"tool"`
-	Group   string   `json:"group"`
-	Round   int      `json:"round"`
-	Account string   `json:"account"`
-	Real    string   `json:"real"`
-	Sums    []string `json:"sums"`
-}
-
-const toolReads = "reads" // the only group of actions for now
-
-func (w work) saidYes(o toolbox.Offer) bool {
-	return slices.ContainsFunc(w.Tools, func(x sessionTool) bool {
-		return x.Tool == o.Tool && x.Group == toolReads && x.Round == o.Round && x.Account == w.Account && x.Real == w.Real && slices.Contains(x.Sums, o.Action.Sum)
-	})
-}
-
-// useTool carries out an action of a tool for a session.
-func (a *App) useTool(session string, was work, name string, input json.RawMessage) agent.Reply {
-	ctx, done := a.during(session)
-	defer done()
-	o, most, ok := a.offer(ctx, session, was, name)
-	if !ok || a.mayHere(was, o) != toolbox.Once {
-		return agent.Reply{Text: toolOff}
-	}
-	if len(input) == 0 {
-		input = json.RawMessage("{}")
-	}
-	if len(input) > maxToolInput {
-		return agent.Reply{Text: "This is more than 32 KB, so a person could not look at it. Nothing was sent. Ask for less at once."}
-	}
-	// It can have waited long for a person, so all is looked at again.
-	still := func() bool {
-		w := a.works.get(session)
-		return w.Account == was.Account && w.Real == was.Real && w.Folder == was.Folder && w.Place == was.Place && a.mayHere(w, o) == toolbox.Once
-	}
-	what := cmp.Or(line(o.Action.Title), o.Action.Name)
-	ask := wire.Event{Tool: o.As, Text: o.Name + ": " + what, Detail: shownInput(input), Of: o.Tool + ":" + o.Action.Sum}
-	if !was.saidYes(o) {
-		sums, names := a.reading(session, was, o)
-		ask.At, ask.Why = time.Now().UnixMilli(), o.Name+" is a service outside Workmate. A yes counts for all that this session may read there: "+strings.Join(names, ", ")+"."
-		if _, why := a.asksOr(session, was.use, ask, toolNo); why != "" {
-			return agent.Reply{Text: why}
-		} else if !still() {
-			return agent.Reply{Text: toolOff}
-		}
-		err := a.works.surely(session, func(w *work) {
-			w.Tools = append(slices.DeleteFunc(slices.Clone(w.Tools), func(x sessionTool) bool { return x.Tool == o.Tool }),
-				sessionTool{o.Tool, toolReads, o.Round, was.Account, was.Real, sums})
-		})
-		if err != nil {
-			return agent.Reply{Text: "This computer cannot write down that the user allowed this, so nothing was sent."}
-		}
-	}
-	q := wire.ToolCall{Session: session, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(o.Use), Input: input, Most: most}
-	res, code := a.sendTool(ctx, o.Name, q)
-	if code == http.StatusPreconditionRequired {
-		ask.At, ask.Why = time.Now().UnixMilli(), "This session asked "+o.Name+" for exactly this before, and nobody knows how that ended. It may have been done already. This yes is for one more time."
-		if _, why := a.asksOr(session, was.use, ask, toolNo); why != "" {
-			return agent.Reply{Text: why}
-		} else if !still() {
-			return agent.Reply{Text: toolOff}
-		}
-		q.Again = true
-		res, _ = a.sendTool(ctx, o.Name, q)
-	}
-	out := agent.Reply{Text: res.Text, OK: res.OK}
-	if len(res.Picture) > 0 {
-		if err := errors.New("this model does not read pictures"); !a.seesTool(was) {
-			out.Text += "\n[There was a picture too, but " + err.Error() + ".]"
-		} else if out.Image, err = smaller(res.Picture); err != nil {
-			out.Text += "\n[There was a picture too, but Workmate cannot read it.]"
-		}
-	}
-	return out
-}
-
-// reading gives the actions of the same tool that one yes covers, by sum and by name.
-func (a *App) reading(session string, w work, o toolbox.Offer) (sums, names []string) {
-	l, _ := a.toolLists.get(session)
-	for _, x := range l.offers {
-		if x.Tool == o.Tool && x.Round == o.Round && a.mayHere(w, x) == toolbox.Once {
-			sums, names = append(sums, x.Action.Sum), append(names, cmp.Or(line(x.Action.Title), x.Action.Name))
-		}
-	}
-	return sums, names
-}
-
-// shownInput is all of an input as a person sees it, in lines. What hides text or turns it
-// around is made visible.
-func shownInput(input json.RawMessage) string {
-	var b bytes.Buffer
-	if json.Indent(&b, input, "", "  ") != nil {
-		return toolbox.Visible(string(input))
-	}
-	return toolbox.Visible(b.String())
 }
 
 // sendTool sends a call once, and then only asks how it ended. The code is that of a server that
