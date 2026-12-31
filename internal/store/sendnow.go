@@ -185,6 +185,7 @@ func (s *session) neverGot(seq int64) {
 		s.never = map[int64]bool{}
 	}
 	s.never[seq] = true
+	s.unhears(seq)
 }
 
 // Never gives the messages, by their place, that were stopped before a model got them. No later
@@ -352,7 +353,7 @@ func (s *session) rests() bool {
 	if s.sum.State != wire.Running || s.turns > 0 || s.alone != nil || s.sum.Parked || s.atWork() {
 		return false
 	}
-	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived { // the message waited behind it
+	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && !s.stoppedLead() { // the message waited behind it
 		s.wait = s.cut.at
 	}
 	if s.sum.State = wire.Idle; s.fell || s.wait != nil {
