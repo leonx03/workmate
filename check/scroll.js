@@ -67,6 +67,12 @@ function stand({talk, row, size}) {
       request(n = ++W.n) { W.row({prs: [...state.sessions.find(s => s.id === 's1').prs || [], {repo: 'example/shop', number: n, state: 'review', title: 'The button', checks: 'running'}]}) },
       ends() { W.steps(['done', {ms: 9000}]); W.row({state: 'idle', now: undefined}) },
     },
+    // The steps that the session keeps: so many, of which the one at this place is busy, and who works under that one.
+    list(count, busy, subs = []) {
+      const tasks = [...Array(count)].map((_, i) => ({text: `Step ${i + 1}: look at page ${i + 1}`, state: i < busy ? 'done' : i === busy ? 'busy' : 'todo', ...(i === busy && {since: Date.now() - 6e4})}));
+      W.row({tasks, list: {id: 5}, now: W.now('Bash', 'npm test', {subs: subs.map((state, i) => ({id: 'b' + i, name: 'Read part ' + i, state, since: Date.now() - 5e3, for: tasks[busy]?.text}))})});
+    },
+    blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
   };
 }
 
@@ -126,6 +132,30 @@ const cases = {
     await t.do(async ([subs]) => { W.row({now: W.now('Agent', 'Read all', {subs})}); await W.frames(3) }, subs);
     await t.rest(); await t.do(async () => { W.row({now: W.now('Read', 'one.js')}); await W.frames(4) }); await t.atEnd('the subagents go');
   },
+  // A turn that runs with the block of steps under it, for who is at the end, and for who reads back.
+  ...Object.fromEntries([0, 10, 150].map(px => ['steps-turn-' + (px || 'end'), async t => {
+    const all = {
+      'the list comes': () => W.list(4, 0), 'a text': () => W.news.text(), 'an action': () => W.news.step(), 'the next step': () => W.list(4, 1), 'subagents come': () => W.list(4, 1, ['running', 'running', 'running']), 'one is done': () => W.list(4, 1, ['done', 'running', 'running']),
+      'they are done': () => W.list(4, 1, ['done', 'done', 'done']), 'a remark': () => W.news.remark(), 'a step is added': () => W.list(5, 2), 'the list gets long': () => W.list(9, 3), 'it writes': () => W.news.writes(),
+      'it asks': () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'npm publish'}]); W.row({state: 'asking'}) }, 'it got an answer': () => { W.steps(['answer', {id: 'q1', ok: true, by: 'phone'}]); W.row({state: 'running'}) }, 'the list gets short': () => W.list(2, 1), 'the turn ends': () => W.news.ends(),
+    };
+    await t.rest(); if (px) await t.up(px);
+    for (const [what, f] of Object.entries(all)) {
+      await t.do(f); await t.settle(what === 'the turn ends' ? 20 : 4); if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what);
+      const is = await t.do(() => W.blocks()); t.must(is.length === 1 && !/^not/.test(is[0]), `${what}: ${is.length} blocks ${is}`);
+    }
+  }])),
+  'steps-press': async t => { // what is pressed in the block stays under the finger
+    for (const px of [0, 5]) for (const [what, count, busy, subs] of [['3 subagents', 4, 1, ['running', 'running', 'done']], ['4 more', 14, 6, []], ['6 done', 14, 6, []]]) {
+      await t.do(([count, busy, subs]) => W.list(count, busy, subs), count, busy, subs); await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark());
+      const off = await t.do(async ([what]) => {
+        const at = () => document.querySelector('.block .unfold[aria-expanded=true]') || [...document.querySelectorAll('.block .unfold')].find(e => e.textContent.includes(what)), top = () => (what === '4 more' ? document.querySelector('.block') : at()).getBoundingClientRect().top;
+        let most = 0; for (let i = 0; i < 2; i++) { const was = top(); at().click(); await W.frames(4); most = Math.max(most, Math.abs(top() - was)) } return most;
+      }, what);
+      t.worst = Math.max(t.worst, off); t.must(off <= 1, `${px} px up, "${what}" moves ${Math.round(off)} px from under the finger`); await t.still(`${px} px up, "${what}" is pressed`);
+    }
+    await t.rest(); await comes(t, 'text'); await t.atEnd('after the presses');
+  },
   'keyboard': async t => { // it takes 320 px, and gives them back
     const {width, height} = t.p.viewportSize(), high = async h => { await t.p.setViewportSize({width, height: h}); await t.settle() };
     for (const px of [2, 10, 150]) { await t.rest(); await t.up(px); await high(height - 320); await t.still(`${px} px up, the keyboard comes`); await comes(t, 'text'); await high(height); await t.still(`${px} px up, the keyboard goes`) }
@@ -148,6 +178,18 @@ const cases = {
   'end-again': async t => { // who goes back to the end goes along again
     await t.up(150); await comes(t, 'text'); await t.still('150 px up'); await t.do(async () => { W.marks = null; W.end(); await W.frames(2) }); await comes(t, 'text'); await t.atEnd('back at the end');
     await t.do(async () => { W.up(150); await W.frames(2); W.end(); W.up(3); W.end(); W.news.text(); await W.frames(3) }); await t.atEnd('back at the end before the event');
+    // What was in sight up there folds a moment later, also while something new comes in.
+    for (const last of ['step', 'text']) for (const px of [10, 150]) for (const ms of [0, 60, 140, 200]) {
+      await t.up(px); for (const what of ['text', 'step', 'text', 'step', 'text', last]) await comes(t, what);
+      await t.do(async ([ms]) => { W.marks = null; W.end(); await new Promise(r => setTimeout(r, ms)); W.news.text(); await W.frames(3) }, ms); await t.atEnd(`back at the end from ${px} px up, a text after ${ms} ms`); await t.do(async () => { await new Promise(r => setTimeout(r, 200)); await W.frames(2) }); await t.atEnd(`and a moment later, ${ms} ms`);
+    }
+  },
+  'end-folds': async t => { // what stood in sight folds right when the box of the message got higher, before the page heard of that
+    const box = t.p.getByRole('textbox', {name: 'Message', exact: true});
+    for (const last of ['step', 'text']) {
+      await box.fill(''); await t.rest(); await t.up(150); for (const what of ['text', 'step', last]) await comes(t, what); await t.rest();
+      await box.evaluate(async e => { e.value = 'a line\n'.repeat(5); e.dispatchEvent(new Event('input', {bubbles: true})); tidy('stay'); await W.frames(4) }); await t.atEnd('the box grows while it folds'); await comes(t, 'text'); await t.atEnd('and a text comes');
+    }
   },
   'room-goes': async t => { // the room under it is no more than what is needed, and goes when it is out of sight
     await t.do(async () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(8)}]); W.row({state: 'asking'}); await W.frames(3) });
