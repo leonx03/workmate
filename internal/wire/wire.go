@@ -1063,6 +1063,18 @@ type Report struct {
 	Bad   int         `json:"bad"`   // of those that went wrong
 	Total Turn        `json:"total"` // of all turns
 	Tools []ToolUse   `json:"tools"` // of all turns, the longest first
+
+	Shortened Shortened `json:"shortened"`
+}
+
+// Shortened is how often the agent made a summary of its conversation, and what came of giving back
+// what was asked. AtOnce, Late and Not add up to Times.
+type Shortened struct {
+	Times  int `json:"times"`
+	AtOnce int `json:"atOnce"`
+	Late   int `json:"late"` // after it failed first, or with a later message
+	Not    int `json:"not"`  // also if there was nothing to give, or the app or the agent cannot do it
+	Chars  int `json:"chars"`
 }
 
 // Diagnosis is one turn of a Report.
@@ -1125,6 +1137,8 @@ type Fleet struct {
 	Slow     int64          `json:"slow"`   // nine of ten turns were faster
 	First    int64          `json:"first"`  // median, until the first sign of the model
 	Total    Turn           `json:"total"`
+
+	Shortened Shortened `json:"shortened"`
 }
 
 // Room is what a person chose for the conversations of one model.

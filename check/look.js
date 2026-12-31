@@ -68,9 +68,9 @@ full.report = {count: 41, bad: 2, turns: [
   turn(50, 45, 'bad', 4000, {why: 'limit', turn: {model: 4000, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(20, 70, 'ok', 6200, {turn: {start: 1400, model: 4800, first: 3000, in: 31000, cached: 28000, out: 240, calls: 1, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(2, 3000, 'bad', 0, {why: 'start', context: undefined}),
-], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [used('Bash', 44, 901000, 212000, 5), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 82, 900, 90)]};
+], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [used('Bash', 44, 901000, 212000, 5), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 82, 900, 90)], shortened: {times: 14, atOnce: 11, late: 2, not: 1, chars: 74200}};
 full.fleet = [
-  {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}},
+  {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}, shortened: {times: 23, atOnce: 11, late: 2, not: 10, chars: 74200}},
   {computer: 'c1', account: 'a4', model: 'a-model-of-my-own-with-a-really-long-name-Q4_K_M.gguf', sessions: 2, turns: 9, whys: {}, median: 95000, slow: 340000, first: 21000, total: {in: 310000, out: 9000, calls: 22}},
 ];
 const note = (n, kind, folder, name, about, text, more) => ({n, kind, folder, name, about, text, by: 'phone', at: NOW - n * 60 * MIN, ...more});
@@ -3834,6 +3834,8 @@ const states = {
   }},
   'compacted-failed': {at: 's/s2', both: true, data: full_(150000), talk: [...talk, ['compacted', {text: 'API Error: 529 ' + long}]], act: async p => { await p.getByText('Not compacted').waitFor(); if (await p.locator('.packed').evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('a part of the reason is cut off') }},
   'diagnostics': {at: 'd/s1'},
+  'diagnostics-given-back': {at: 'd/s1', both: true, act: p => says(p, '.diag', 'Shortened', '14 times', 'Question back', '11 at once, 2 late, 1 not · 74K characters')},
+  'diagnostics-given-back-one': {at: 'd/s2', data: d => { d.report.turns = [d.report.turns[3]]; d.report.count = 1; d.report.bad = 0; d.report.shortened = {times: 1, atOnce: 0, late: 0, not: 1, chars: 0} }, act: async p => { await says(p, '.diag', '1 time', '1 not'); if (/characters/.test(await p.locator('.diag').innerText())) throw new Error('it counts nothing') }},
   'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
   'diagnostics-wrong': {at: 'd/s1', act: async p => { await p.locator('.diag summary').nth(2).click(); await p.locator('.diag summary').nth(2).evaluate(e => e.scrollIntoView()) }},
   'diagnostics-one-turn': {at: 'd/s2', data: d => { d.report.turns = [d.report.turns[3]]; d.report.count = 1; d.report.bad = 0 }},
@@ -3897,6 +3899,7 @@ const states = {
     await first.scrollIntoViewIfNeeded(); if (await p.locator('.packed').count() !== 2) throw new Error('not both rows');
   }},
   'diagnostics-all': {at: 'diagnostics'},
+  'diagnostics-all-given-back': {at: 'diagnostics', both: true, act: async p => { await says(p, '.diag', '23 times', '11 at once, 2 late, 10 not · 74K characters'); if (await p.getByText('Shortened').count() !== 1) throw new Error('a model without a summary has a row for it') }},
   'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
   'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
   'session-asks-note': {at: 's/s1', talk: asks({tool: 'Notes', text: 'Change skill review', why: 'What later sessions are told only changes after a person approves it', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\nThe agent says: this was missing'})},

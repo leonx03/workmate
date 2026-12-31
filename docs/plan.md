@@ -1902,6 +1902,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 | Time to the first sign of the model, its longest silence, and how often each tool was used, failed and how long it took | The same |
 | Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
 | Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
+| How often the conversation was shortened, and how often [what was asked](#how-full-a-conversation-is) went back at once, late (after it failed first, or with a later message) or not, and in how many characters | Workmate, from the steps |
 | How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
 
 - **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
@@ -1909,6 +1910,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 - **Private threads are not in here**, also not as a number.
 - **Clicks on the desktop are not in here.** They name the program, so they stay on the computer itself, and so does why a task there waited: see [The desktop](#the-desktop).
 - **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
+- **Not** given back is not always a fault: a summary from before this, one in a session where nothing was asked, or one with an app or a Codex that cannot do it counts there too.
 - Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
 
 ### Focus
