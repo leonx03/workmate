@@ -155,7 +155,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 .key .ask ol{margin:10px 0 0;padding-left:3ch}.key .ask ol li+li{margin-top:4px}.key .ask details{border-color:var(--on)}.key :is(.in,.step) ul{margin:0;padding-left:var(--in);font-size:13px;overflow-wrap:anywhere}.key .in li+li{margin-top:4px}.key .in>p{font-size:13px}.key .talk{white-space:pre-wrap;overflow-wrap:anywhere}.key pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto;font:inherit;font-size:13px}.key .chip bdi{overflow-wrap:anywhere;padding-block:6px}.key .chip{color:var(--ink)}.key [role=group]>.sm{margin-top:10px}.key dl.over{grid-template-columns:minmax(0,1fr)}.key .over dd{margin-bottom:6px}.key .said>.dim{margin:0}.key .tick input{flex:none;width:20px;height:20px;min-height:0;margin:1px 0 0;accent-color:var(--on)}.key .wrong{font-weight:650}.key .step .wrong{color:var(--hott)}
 .stps{list-style:none;margin:0;padding:0}.stps li{padding:4px 0 4px 2.4ch;text-indent:-2.4ch;color:var(--dim)}.stps li::before{display:inline-block;width:2.4ch;text-indent:0;content:"·"}.stps .ok{color:var(--ink)}.stps .ok::before{content:"✓"}.stps :is(.on,.you){color:var(--ink);font-weight:650}.stps .on::before{content:"▸"}.stps .you::before{content:"!"}.vh{position:absolute;clip-path:inset(50%)}
 /* The page of a tool: what it may read, where and for whom. */
-.tools .tick .more{display:block;margin-top:2px;font-weight:400}.tools .tick b{font-weight:600}.tools .it>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.tools .it .bad.sm{margin-top:2px}.rules1{margin:4px 0 0;padding-left:20px;overflow-wrap:anywhere}.rules1 li{margin-bottom:4px}.tools .step>b{overflow-wrap:anywhere}.tools .step>p{margin-top:6px}.tools .keep>p{margin:0 0 6px}
+.tools .tick .more{display:block;margin-top:2px;font-weight:400}.tools .tick b{font-weight:600}.tools .it>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.tools .it .bad.sm{margin-top:2px}.rules1{margin:4px 0 0;padding-left:20px;overflow-wrap:anywhere}.rules1 li{margin-bottom:4px}.tools .step>b{overflow-wrap:anywhere}.tools .step>p{margin-top:6px}.tools .keep>p{margin:0 0 6px}.tools .hot{border-color:var(--hot)}.tools q{overflow-wrap:anywhere}.tools .lines{border-bottom:1.5px solid var(--line)}.tools .line{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 0;border-top:1.5px solid var(--line);text-align:start}.tools .line>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}.tools .line:hover{background:var(--side)}.tools .line .more{display:block;margin-top:2px}.go1{flex:none;color:var(--dim);text-decoration:underline;text-underline-offset:3px;font-size:13px}.crumb{display:flex;flex-wrap:wrap;gap:4px 2ch;font-size:13px;color:var(--dim)}.crumb b{color:var(--ink)}.tools .act{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:8px 0}.tools .act>div{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}.tools .act .more{display:block;margin-top:2px}.tools .act>select{flex:0 1 256px;width:auto;min-height:44px;font-size:15px;margin:0}.tools .kind{border-top:1px solid var(--line)}.tools .kind details{border:0;margin:0 0 4px}.tools .kind summary{min-height:44px;font-size:13px;color:var(--dim)}.tools .kind details .act{margin-left:var(--in);border-top:1px solid var(--line)}.tools .models .tick.deep1{padding-left:var(--in)}.tools .models .tick.deep2{padding-left:calc(2*var(--in))}.tools .models .tick.deep3{padding-left:calc(3*var(--in))}.tools .step+.step{margin-top:12px}dialog.tools>.pg{padding:0;overflow:visible}dialog.tools>.ops{margin:14px 0 0}dialog.tools label>input:not([type=checkbox]){margin-top:6px}.tools .opt[aria-pressed=true]:disabled{color:var(--on)}.tools .opt[aria-pressed=true]:disabled i{border-color:currentColor}
 /* What is in a folder stands a step in under it. */
 .fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 /* A folder with a coordinator is heavier, and does not open like the others. */
@@ -7326,18 +7326,30 @@ const toolSend = (f, spot) => async () => {
   if (after) after(); else showTools();
 };
 const toolKey = (text, f, spot, main) => el('button', {class: main ? 'b main' : 'b', 'data-k': spot, disabled: !!toolForm.busy, onclick: toolSend(f, spot)}, toolForm.busy === spot ? 'One moment…' : text);
-const toolWrong = (...spots) => toolForm.wrong && spots.includes(toolForm.at) ? el('p', {class: 'bad', role: 'alert'}, toolForm.wrong) : '';
+const toolWrong = (...spots) => toolForm.wrong && spots.some(s => s.endsWith('/') ? toolForm.at.startsWith(s) : s === toolForm.at) ? el('p', {class: 'bad', role: 'alert'}, toolForm.wrong) : '';
 const toolFolder = name => { const at = Object.entries(tools?.names || {}).find(([, n]) => n === name); return base(at ? at[0] : name) };
-const toolOn = t => t.actions.filter(a => a.use !== 'off'), toolHere = t => t.computers.includes(tools.me || me.id);
-const toolCalled = a => a.title || a.name.replace(/[_-]+/g, ' ');
+const toolOn = t => t.actions.filter(a => a.use !== 'off'), toolCalled = a => a.title || a.name.replace(/[_-]+/g, ' ');
 const toolModels = t => calledIn(toolAccounts(), t.who.flatMap(w => w.models));
+// How a tool is on a computer: the server says it for each, and this computer of itself.
+const toolMe = () => APP ? tools?.me || me.id : '', toolPcs = () => [...state.computers].sort((a, b) => (b.id === toolMe()) - (a.id === toolMe()));
+const toolIs = (t, id) => t.on?.[id] || {is: t.computers.includes(id) ? 'unknown' : 'off'}, toolHangs = (t, id) => ['waits', 'more'].includes(toolIs(t, id).is);
+const toolYesOn = id => id === toolMe() ? 'Waits for your yes on this computer' : 'Waits for a yes on ' + computer(id).name;
+const toolWider = (t, on) => { const l = [...[...on.folders || [], ...on.made || []].map(n => 'the folder ' + toolFolder(n)), ...(on.who || []).map(w => `${honestly(w.name)} with ${andAll(calledIn(toolAccounts(), w.models))}`), ...(on.actions || []).map(n => `“${honestly(toolCalled(t.actions.find(a => a.name === n) || {name: n}))}”`)]; return andSo(l.length > 6 ? [...l.slice(0, 5), l.length - 5 + ' more'] : l) };
+// toolNear is the choice that counts for a folder: that of the nearest one around it, or its own.
+function toolNear(name, r) {
+  for (let f = name; f; f = f.slice(0, Math.max(f.lastIndexOf('/'), 0))) if (r.not.includes(f)) return {at: f, yes: false}; else if (r.folders.includes(f)) return {at: f, yes: true};
+  return {at: '', yes: false};
+}
+const toolNowhere = t => !t.folders.length || !t.who.length;
+const toolWhere = t => t.folders.map(toolFolder).join(', ') + (t.not.length ? `, but not in ${andAll(t.not.map(toolFolder))}` : '');
 // toolSays is how a tool is now, in a few words. Second is whether a person has to do something.
 function toolSays(t) {
-  const n = toolModels(t), where = `In ${t.folders.map(toolFolder).join(', ')}, with ${n.length > 3 ? n.length + ' models' : andAll(n)}`;
+  const n = toolModels(t), mine = toolMe(), here = toolIs(t, mine), hang = t.computers.filter(id => toolHangs(t, id)), fresh = t.actions.some(a => a.fresh) ? ' The service has new or changed actions, and those are off.' : '';
   return t.state === 'signed-out' ? ['Signed out. No session can use it until you sign in again.', true] : t.state === 'same' ? ['Off. You signed in again: was it the same account?', true]
     : t.state === 'look' ? ['Off. Look at what it can do, and choose where it is on.', true] : t.state === 'away' ? ['The service gives no answer now. Sessions go on without it.', true]
-    : !t.computers.length ? ['Off. The computer where it was added is not linked any more.', true] : APP && toolHere(t) && !t.here ? ['Off here. It waits for your yes on this computer.', true]
-    : [where + (toolOn(t).some(a => a.fresh) || !t.actions.some(a => a.fresh) ? '.' : '. The service has new or changed actions, and those are off.'), false];
+    : !t.computers.length ? ['Off. It has no computer where it may work.', true] : toolNowhere(t) ? ['On nowhere yet. Choose at least one folder and one model.', true]
+    : here.is === 'waits' ? ['Off here. It waits for your yes on this computer.', true] : here.is === 'more' ? ['It was made wider on another computer. That waits for your yes on this computer.', true]
+    : [`In ${toolWhere(t)}, with ${n.length > 3 ? n.length + ' models' : andAll(n)}.` + (APP && here.is === 'off' ? ` Not on this computer, but on ${andAll(t.computers.map(id => computer(id).name))}.` : hang.length ? ` ${toolYesOn(hang[0])}${hang.length > 1 ? ` and ${hang.length - 1} other` : ''}.` : '') + fresh, false];
 }
 // toolSigns shows the sign-in that is open in the browser, or how it ended.
 function toolSigns(of) {
@@ -7350,14 +7362,23 @@ const toolAdds = 'You add and change tools in the Workmate window on a computer.
 // toolKept says who can reach the sign-ins, where somebody is about to give one.
 const toolKept = () => alone() ? 'Workmate keeps the sign-in locked on this computer, and gives it to no agent. In the sandbox that is a wall. An agent that works directly on this computer has your rights here, so for that one it is only shielded.'
   : 'Workmate keeps the sign-in locked on your server, and gives it to no agent. Whoever runs that server, or has its disk, can reach the sign-ins of your tools.';
+// What other computers add or change: the window asks once whether that may work here too.
+const TOOLSWITCH = 'What I add or change on another computer may work here too', TOOLSBOX = 'Only in the sandbox. Work directly on this computer you switch on for each tool, here.';
+const toolAll = on => async () => { await call('POST', '/app/tools/all', {on}) };
+function toolSwitch() {
+  if (!APP || alone() || state.computers.length < 2 || !tools.tools.length) return ['', ''];
+  if (!tools.asked) return [el('div', {class: 'step', role: 'group', 'aria-label': 'Other computers', 'data-k': 'all'}, el('b', {}, TOOLSWITCH + '?'), el('p', {}, TOOLSBOX + ' Without this, each tool and each change from another computer waits here for your yes.'), el('div', {class: 'ops'}, toolKey('Switch on', toolAll(true), 'all/yes', true), toolKey('Not now', toolAll(false), 'all/no')), toolWrong('all/')), ''];
+  return ['', el('section', {class: 'step keep'}, el('h2', {}, 'This computer, ', computer(toolMe()).name), el('div', {class: 'models'}, toolTick(tools.all, on => toolSend(toolAll(on), 'all/set')(), 'all/set', el('span', {}, TOOLSWITCH, el('span', {class: 'dim sm more'}, TOOLSBOX)))), toolWrong('all/'))];
+}
 function toolsList() {
   const list = tools.tools, row = t => { const [says, bad] = toolSays(t); return el('div', {class: 'it', 'data-k': 'row/' + t.id}, el('div', {}, el('b', {}, theirs(t.name)), el('div', {class: 'dim sm'}, theirs(t.host)), el('div', {class: bad ? 'bad sm' : 'sm'}, says)), el('button', {class: 'b', 'data-k': 'open/' + t.id, 'aria-label': 'Open ' + honestly(t.name), onclick: () => go('tool/' + t.id)}, 'Open')) };
-  const gone = toolGone && el('div', {class: 'step', role: 'status'}, el('b', {}, theirs(toolGone.name), ' is removed'), el('p', {}, {'signed-out': 'Workmate signed out at the service too.', 'here-only': 'The sign-in is gone here, but the service did not say that it is over there. You can end the access of Workmate at the service itself.'}[toolGone.how] || 'It had no sign-in.'));
-  return [el('p', {}, 'A tool gives your sessions access to something outside Workmate, such as your notes. You choose who may use it, where, and what it may read.'),
-    tools.broken ? el('div', {class: 'lost', role: 'alert'}, sentence(tools.broken)) : '', gone || '', toolSigns(),
+  const gone = toolGone && el('div', {class: 'step', role: 'status'}, el('b', {}, theirs(toolGone.name), ' is removed'), el('p', {}, {'signed-out': 'Workmate signed out at the service too.', 'here-only': 'The sign-in is gone here, but the service did not say that it is over there. You can end the access of Workmate at the service itself.'}[toolGone.how] || 'It had no sign-in.')), [asks, set] = tools.broken ? ['', ''] : toolSwitch();
+  return [el('p', {}, 'A tool gives your sessions access to something outside Workmate, such as your notes. You choose who may use it, where, and what it may do.'),
+    tools.broken ? el('div', {class: 'lost', role: 'alert'}, sentence(tools.broken)) : '', gone || '', toolSigns(), asks,
     APP ? tools.broken ? '' : el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'add', onclick: () => go('tools/add')}, 'Add a tool')) : el('p', {class: 'back1'}, toolAdds),
-    ...list.map(row), list.length || tools.broken ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'No tools yet'), el('p', {class: 'dim sm'}, 'A new tool is off everywhere, until you choose where it is on.')))];
+    ...list.map(row), list.length || tools.broken ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'No tools yet'), el('p', {class: 'dim sm'}, 'A new tool is off everywhere, until you choose where it is on.'))), set];
 }
+const toolCrumb = n => el('p', {class: 'crumb', 'aria-label': `Step ${n} of 3`}, ...['Connect', 'Look at the actions', 'Where it is on'].map((x, i) => el(i + 1 === n ? 'b' : 'span', {}, `${i + 1 < n ? '✓' : i + 1} ${x}`)));
 function toolsAdd() {
   if (!APP) return [el('p', {}, toolAdds), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('tools')}, 'To the list'))];
   const f = toolForm, field = (k, label, more) => { f[k] ||= el('input', {'data-k': k, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', ...more}); return el('label', {}, el('span', {class: 'lb'}, label), f[k]) };
@@ -7369,89 +7390,164 @@ function toolsAdd() {
   };
   const waits = tools?.sign?.is === 'waits', fields = [field('address', 'Address of the MCP server', {type: 'url', inputmode: 'url', placeholder: 'https://mcp.example.com/mcp'}), field('name', 'Name in Workmate', {maxlength: 60, placeholder: 'Such as Notes'})];
   for (const k of ['address', 'name']) { f[k].readOnly = waits || !!f.busy; f[k].onkeydown = e => { if (e.key === 'Enter' && !waits) toolSend(send, 'go')() } }
-  return [el('p', {}, 'For a service with an MCP server of its own. You sign in at the service, in your browser.'), ...fields, el('p', {class: 'dim sm'}, 'Take the address from the website of the service itself, and never from a mail or an answer of an agent.'),
+  return [toolCrumb(1), el('p', {}, 'For a service with an MCP server of its own. You sign in at the service, in your browser.'), ...fields, el('p', {class: 'dim sm'}, 'Take the address from the website of the service itself, and never from a mail or an answer of an agent.'),
     toolWrong('go'), toolSigns(), waits ? '' : el('div', {class: 'ops'}, toolKey('Go on', send, 'go', true)), el('p', {class: 'dim sm'}, toolKept())];
 }
-// toolFill begins with what counts now. What only reads by the word of the service is ticked before
-// the first look, and counts once a person presses.
-function toolFill(t) {
-  const of = JSON.stringify([t.seq, t.round, t.state === 'look', t.actions.map(a => a.sum)]); if (toolForm.of === of) return;
-  const meanwhile = !!toolForm.of && toolForm.touched, first = t.state === 'look', list = toolPlaces();
-  if (toolForm.name) toolForm.name.value = t.name;
-  Object.assign(toolForm, {of, meanwhile, touched: false, folder: list.some(f => f.name === t.folders[0]) ? t.folders[0] : list.length === 1 ? list[0].name : '', reads: new Set((first ? t.actions.filter(a => a.reads) : toolOn(t)).map(a => a.sum)),
-    who: new Map((app?.accounts || []).map(a => [a.id, new Set(t.who.find(w => w.kind === a.kind && w.name === a.name)?.models)]))});
-}
-const toolPlaces = () => Object.entries(tools?.names || {}).map(([path, name]) => ({path, name})).sort((a, b) => a.name.localeCompare(b.name));
-const toolTick = (on, set, k, name, more) => el('label', {class: 'tick'}, el('input', {type: 'checkbox', checked: on, disabled: !!toolForm.busy, 'data-k': k, onchange: e => { set(e.target.checked); Object.assign(toolForm, {touched: true, wrong: ''}); showTools() }}), name, more || '');
-const inSet = (s, x) => on => { if (on) s.add(x); else s.delete(x) };
-function toolAction(t, a) {
-  const f = toolForm, notes = [t.state !== 'look' && a.fresh && 'New or changed.', !a.reads && 'The service does not say that this only reads.'].filter(Boolean).join(' ');
-  return toolTick(f.reads.has(a.sum), inSet(f.reads, a.sum), 'act/' + a.sum, el('span', {}, el('b', {}, theirs(toolCalled(a), 90)), a.text ? el('span', {class: 'dim sm more'}, theirs(a.text, 300)) : '', notes ? el('span', {class: 'bad sm more'}, notes) : ''));
-}
-// toolWho has the models of each account under each other, as a folder that is kept for some models.
-function toolWho() {
-  const f = toolForm, many = kind => app.accounts.filter(a => a.kind === kind).length > 1;
-  return app.accounts.map(a => {
-    const set = f.who.get(a.id) || f.who.set(a.id, new Set).get(a.id), rows = new Map, title = providers.find(([k]) => k === a.kind)?.[1] || a.kind;
-    for (const m of a.models || []) { const real = fullOf(a, m); if (!rows.has(real || m.id)) rows.set(real || m.id, {real, name: m.name, older: !!m.older}) }
-    for (const m of set) if (!rows.has(m)) rows.set(m, {real: m, name: m, older: true});
-    const row = m => m.real ? toolTick(set.has(m.real), inSet(set, m.real), `who/${a.id}/${m.real}`, el('span', {}, m.name)) : '', all = [...rows.values()], old = all.filter(m => m.older), n = old.filter(m => set.has(m.real)).length;
-    const more = el('details', {ontoggle: () => { (f.open ||= {})[a.id] = more.open }}, el('summary', {'data-k': 'more/' + a.id}, el('b', {}, 'More models'), el('span', {class: 'dim sm'}, n ? n + ' chosen' : '')), ...old.map(row)); more.open = f.open?.[a.id] ?? n > 0;
-    return el('div', {class: 'models', role: 'group', 'aria-label': a.name}, el('h3', {}, many(a.kind) || a.kind === 'own' ? `${title} · ${a.name}` : title), ...all.filter(m => !m.older).map(row), old.length ? more : '', all.length ? '' : el('p', {class: 'dim sm'}, 'It has no models now.'));
-  });
-}
-// toolRules is the form with what the tool may do, in which folder and for whom.
+// toolBusy leaves the control of the change itself as it is, or the keyboard would lose its place.
+const toolBusy = k => !!toolForm.busy && toolForm.busy !== k;
+const toolTick = (on, set, k, name, more) => el('label', {class: 'tick'}, el('input', {type: 'checkbox', checked: on, disabled: !APP || toolBusy(k), 'data-k': k, onchange: e => set(e.target.checked)}), name, more || '');
+// toolRules is all that counts for a tool now, as a change sends it. What is new or changed at the
+// service is not in it before a person chose for that. Directly on this computer is in it only if this
+// computer said yes to that itself.
 function toolRules(t) {
-  toolFill(t);
-  const f = toolForm, list = toolPlaces(), first = t.state === 'look'; f.name ||= el('input', {'data-k': 'name', maxlength: 60, autocomplete: 'off', value: t.name, oninput: () => { f.touched = true }});
-  const pick = el('select', {'data-k': 'folder', disabled: !!f.busy, onchange: () => { Object.assign(f, {folder: pick.value, touched: true, wrong: ''}); showTools() }}, el('option', {value: '', disabled: true}, 'Choose a folder'), ...list.map(x => el('option', {value: x.name}, x.name))); pick.value = f.folder;
-  const save = async () => {
-    const who = app.accounts.map(a => ({kind: a.kind, name: a.name, models: [...f.who.get(a.id) || []]})).filter(w => w.models.length), no = (k, text) => { setTimeout(() => $('main').querySelector(`[data-k^="${k}"]`)?.focus()); throw new Error(text) };
-    if (!f.name.value.trim()) no('name', 'Give the tool a name'); if (!f.reads.size) no('act/', 'Tick at least one action that only reads'); if (!f.folder) no('folder', 'Choose a folder'); if (!who.length) no('who/', 'Tick at least one model');
-    await call('POST', '/app/tools/' + t.id, {seen: t.seq, name: f.name.value.trim(), folders: [f.folder], who, reads: [...f.reads]});
-    f.touched = false; return () => { $('told').textContent = 'Saved'; f.saved = true; showTools(); f.saved = false };
-  };
-  const reads = t.actions.filter(a => a.reads), rest = t.actions.filter(a => !a.reads), block = (...x) => el('section', {class: 'step keep'}, ...x);
-  return [f.meanwhile ? el('div', {class: 'lost', role: 'status'}, 'This tool changed in the meantime, so it shows again what counts now.') : '',
-    block(el('h2', {}, 'What it may read'), el('p', {class: 'dim sm'}, 'Tick what only reads. The service says this itself, so look whether you agree. What has no tick stays off.'), el('div', {class: 'models'}, ...reads.map(a => toolAction(t, a)), ...rest.map(a => toolAction(t, a))), t.actions.length ? '' : el('p', {}, 'The service gives no actions.')),
-    block(el('h2', {}, 'Where'), el('label', {}, el('span', {class: 'lb'}, 'Folder, with those in it'), pick), list.length ? '' : el('p', {class: 'sm'}, 'Link a folder first, in Settings.')),
-    block(el('h2', {}, 'Who'), el('p', {class: 'dim sm'}, 'A model that comes out later gets no tick.'), ...toolWho()),
-    block(el('h2', {}, 'Name in Workmate'), el('label', {}, el('span', {class: 'lb'}, 'Sessions see this name too'), f.name)),
-    el('ul', {class: 'sm rules1'}, ...['It only works in the sandbox, on this computer.', 'Each session asks you once before it reads with it.', 'A conversation of Codex that already runs does not get the tool. Start a new one for that.', 'A session that got its work from another session does not get it.'].map(x => el('li', {}, x))),
-    toolWrong('save'), el('div', {class: 'ops'}, toolKey(first ? 'Switch on' : t.here ? 'Save' : 'Yes, use it here', save, 'save', true)), f.saved ? el('p', {class: 'sm'}, 'Saved.') : ''];
+  const mine = toolMe(), first = t.state === 'look', begin = a => first ? a.group === 'reads' ? 'once' : 'each' : a.use;
+  return {seen: t.seq, knows: 2, name: t.name, computers: first && !t.computers.length ? [mine] : [...t.computers], direct: (t.direct || []).filter(id => id !== mine || toolIs(t, mine).direct), folders: [...t.folders], not: [...t.not || []],
+    who: t.who.map(w => ({...w, models: [...w.models]})), actions: Object.fromEntries(t.actions.filter(a => first || !a.fresh).map(a => [a.sum, begin(a)]))};
 }
-function toolShows(t) { // for who only looks
-  const on = toolOn(t);
-  return [el('div', {class: 'it'}, el('div', {}, el('b', {}, 'What it may read'), on.length ? el('ul', {class: 'sm rules1'}, ...on.map(a => el('li', {}, theirs(toolCalled(a), 90)))) : el('p', {class: 'dim sm'}, 'Nothing yet.'))),
-    el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Where'), el('p', {class: 'sm'}, t.folders.length ? t.folders.map(toolFolder).join(', ') + ', only in the sandbox' : 'Nowhere yet.'))),
-    el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Who'), t.who.length ? el('ul', {class: 'sm rules1'}, ...t.who.map(w => el('li', {}, theirs(w.name), ': ' + andAll(calledIn(toolAccounts(), w.models))))) : el('p', {class: 'dim sm'}, 'Nobody yet.')))];
+// toolEdit is one change. Of a new tool it stays on the page until the last step; else it counts at once.
+const toolEdit = (t, spot, edit) => t.state === 'look' ? () => { edit(toolForm.draft); toolForm.wrong = ''; showTools() } : toolSend(async () => { const r = toolRules(t); edit(r); await call('POST', '/app/tools/' + t.id, r); return () => { $('told').textContent = 'Saved'; showTools() } }, spot);
+const inList = (l, x, on) => { const i = l.indexOf(x); if (on && i < 0) l.push(x); else if (!on && i >= 0) l.splice(i, 1) };
+function partComputers(t, r) {
+  const all = toolPcs(), mine = toolMe(), set = (ids, on) => r => { for (const id of ids) { inList(r.computers, id, on); if (!on) inList(r.direct, id, false) } };
+  const says = c => { const on = toolIs(t, c.id); return t.state === 'look' ? '' : !r.computers.includes(c.id) ? 'Off' : on.is === 'waits' ? toolYesOn(c.id) : on.is === 'more' ? `On as it was${on.only ? ' in the sandbox too' : ''}. ${toolYesOn(c.id)}, for ${toolWider(t, on)}` : on.is === 'unknown' ? 'Workmate there did not say yet whether it said yes' : on.direct ? 'On, also directly' : 'On' };
+  return [el('p', {}, 'Choose where sessions may use it. It is about the computer where a session runs. Phones are not in the list: they only show and answer.'),
+    APP && all.length > 1 ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'computers/all', disabled: toolBusy('computers/all') || all.every(c => r.computers.includes(c.id)), onclick: toolEdit(t, 'computers/all', set(all.map(c => c.id), true))}, 'All computers')) : '',
+    el('div', {class: 'models'}, ...all.map(c => toolTick(r.computers.includes(c.id), on => toolEdit(t, 'computers/' + c.id, set([c.id], on))(), 'computers/' + c.id, el('span', {}, c.name + (c.id === mine && all.length > 1 ? ' (this computer)' : ''), says(c) ? el('span', {class: (toolHangs(t, c.id) ? 'bad' : 'dim') + ' sm more'}, says(c)) : '')))),
+    el('p', {class: 'dim sm'}, (APP && all.length > 1 ? `“All computers” ticks the ${all.length} that are linked now. ` : '') + 'A computer that you link later is off.')];
+}
+function partFolders(t, r) {
+  const on = new Map((tools.places || []).map(p => [p.name, p.computers])); for (const n of [...Object.values(tools.names || {}), ...r.folders, ...r.not]) if (!on.has(n)) on.set(n, []);
+  const all = [...on.keys()].sort((a, b) => a.localeCompare(b)), up = n => all.filter(x => n.startsWith(x + '/')).sort((a, b) => b.length - a.length)[0];
+  const set = (f, yes) => r => { inList(r.folders, f, false); inList(r.not, f, false); if (toolNear(f, r).yes !== yes) (yes ? r.folders : r.not).push(f) };
+  return [el('p', {}, 'With all that is in it, unless a folder in it has a choice of its own. A folder with the same name on two computers is one choice.'),
+    el('div', {class: 'models'}, ...all.map(n => {
+      const now = toolNear(n, r), around = up(n), deep = all.filter(x => n.startsWith(x + '/')).length, pcs = on.get(n), more = [now.at === n || !around ? '' : 'As ' + toolFolder(now.at || around), pcs.length ? state.computers.length > 1 ? 'on ' + andAll(pcs.map(id => computer(id).name)) : '' : 'not linked now'].filter(Boolean).join(', ');
+      const x = toolTick(now.yes, yes => toolEdit(t, 'folders/' + n, set(n, yes))(), 'folders/' + n, el('span', {}, around ? n.slice(around.length + 1) : n), more ? el('span', {}, more) : ''); if (deep) x.classList.add('deep' + Math.min(deep, 3)); return x;
+    })), all.length ? '' : el('p', {}, 'Link a folder first, in Settings.')];
+}
+// partWho has every account that a computer has, by its kind and name, because each computer has its own.
+function partWho(t, r) {
+  const all = new Map, add = (a, on) => {
+    const k = a.kind + '/' + a.name, x = all.get(k) || all.set(k, {kind: a.kind, name: a.name, models: new Map, on: new Set}).get(k); if (on) x.on.add(on);
+    for (const m of a.models || []) { const real = fullOf(a, m); if (real && !x.models.has(real)) x.models.set(real, {name: m.name, older: !!m.older}) }
+  };
+  for (const a of app?.accounts || []) add(a, toolMe()); for (const c of state.computers) for (const a of accounts(c)) add(a, c.id);
+  for (const w of r.who) add({...w, models: w.models.map(m => ({id: m, real: m, name: m, older: true}))});
+  const has = (x, m) => !!r.who.find(w => w.kind === x.kind && w.name === x.name)?.models.includes(m), set = (x, m, on) => r => {
+    let w = r.who.find(w => w.kind === x.kind && w.name === x.name); if (!w) r.who.push(w = {kind: x.kind, name: x.name, models: []});
+    inList(w.models, m, on); if (!w.models.length) r.who.splice(r.who.indexOf(w), 1);
+  };
+  const list = [...all].sort(([, a], [, b]) => b.on.has(toolMe()) - a.on.has(toolMe())), two = kind => list.filter(([, a]) => a.kind === kind).length > 1;
+  return [el('p', {class: 'dim sm'}, 'A model that comes out later gets no tick.'), ...list.map(([k, x]) => {
+    const title = providers.find(([k]) => k === x.kind)?.[1] || x.kind, row = ([real, m]) => toolTick(has(x, real), on => toolEdit(t, `who/${k}/${real}`, set(x, real, on))(), `who/${k}/${real}`, el('span', {}, m.name)), rows = [...x.models], old = rows.filter(([, m]) => m.older), n = old.filter(([real]) => has(x, real)).length;
+    const more = el('details', {ontoggle: () => { (toolForm.open ||= {})[k] = more.open }}, el('summary', {'data-k': 'more/' + k}, el('b', {}, 'More models'), el('span', {class: 'dim sm'}, n ? n + ' chosen' : '')), ...old.map(row)); more.open = toolForm.open?.[k] ?? n > 0;
+    const there = state.computers.length > 1 && x.on.size && !x.on.has(toolMe()) ? el('span', {class: 'dim sm'}, ' on ' + andAll([...x.on].map(id => computer(id).name))) : '';
+    return el('div', {class: 'models', role: 'group', 'aria-label': x.name}, el('h3', {}, title, ...two(x.kind) || x.kind === 'own' ? [' · ', theirs(x.name)] : [], there), ...rows.filter(([, m]) => !m.older).map(row), old.length ? more : '', rows.length ? '' : el('p', {class: 'dim sm'}, 'It has no models now.'));
+  })];
+}
+const TOOLDIRECT = ['Text from outside can have an instruction hidden in it.', 'That it asks first holds back what this tool can do. It does not hold back what an ordinary command or a browser on this computer can do.'];
+function partPlace(t, r) {
+  const mine = toolMe(), on = mine ? r.direct.includes(mine) : r.direct.length > 0, off = k => !APP || toolBusy('place/' + k), here = r.computers.includes(mine), hangs = t.state !== 'look' && toolHangs(t, mine) && !toolIs(t, mine).only, far = r.direct.filter(id => id !== mine).map(id => computer(id).name);
+  const opt = (k, on, name, says, f, off) => el('button', {class: 'opt', 'data-k': 'place/' + k, 'aria-pressed': String(on), disabled: off, onclick: f}, el('i', {}, on ? '✓' : ''), el('b', {}, name), el('small', {}, says));
+  const go = async () => { if (!on && await agreed(`Also directly on this computer, with ${honestly(t.name)}?`, ['Sessions that work directly on this computer can use it then. There is no wall around those.', ...TOOLDIRECT])) toolEdit(t, 'place/direct', r => inList(r.direct, mine, true))() };
+  return [el('div', {class: 'may'}, opt('box', !on, 'Only in the sandbox', 'All that goes out passes through Workmate.', on ? toolEdit(t, 'place/box', r => inList(r.direct, mine, false)) : null, off('box')),
+    opt('direct', on, APP ? 'Also directly on this computer' : 'Also directly on a computer', !APP ? 'This can only be switched on in the window of that computer.' : !here ? 'The tool is off on this computer.' : hangs ? 'First say whether to use here what was changed elsewhere.' : 'Your usual sessions work there. There is no wall.', go, off('direct') || !on && (!here || hangs))),
+    on ? el('p', {class: 'sm'}, APP ? TOOLDIRECT[1] : TOOLDIRECT[1].replace('this computer', 'that computer')) : '', far.length ? el('p', {class: 'dim sm'}, `It also works directly on ${andAll(far)}. That was switched on in the window there.`) : ''];
+}
+const TOOLKINDS = [['reads', 'Reading'], ['changes', 'Making and changing'], ['sends', 'Sending', 'Others can see this, or the service does not say what it does.'], ['deletes', 'Deleting']];
+const TOOLUSES = [['off', 'Off', 'off'], ['each', 'Ask each time', 'asks each time'], ['once', 'Ask once per session', 'asks once per session'], ['itself', 'By itself', 'by itself']];
+// toolKinds has the actions of each kind that a person looked at, with the choice for all of them if it is one.
+const toolKinds = (t, r) => TOOLKINDS.map(([k, name, about]) => { const list = t.actions.filter(a => (a.group || 'sends') === k && a.sum in r.actions), uses = [...new Set(list.map(a => r.actions[a.sum]))]; return {k, name, about, list, use: uses.length === 1 ? uses[0] : ''} }).filter(g => g.list.length);
+function partActions(t, r) {
+  const first = t.state === 'look', set = (list, use) => r => { for (const a of list) r.actions[a.sum] = use };
+  const pick = (k, name, use, list) => { const s = el('select', {'data-k': 'actions/' + k, 'aria-label': name, disabled: !APP || toolBusy('actions/' + k), onchange: () => toolEdit(t, 'actions/' + k, set(list, s.value))()}, use ? '' : el('option', {value: '', disabled: true}, 'Differs per action'), ...TOOLUSES.map(([v, n]) => el('option', {value: v}, n))); s.value = use; return s };
+  const said = a => a.text ? el('p', {}, 'The service says of it: ', el('q', {}, theirs(a.text, 1000))) : el('p', {}, 'The service says nothing of what it does.');
+  const fresh = first ? [] : t.actions.filter(a => a.fresh).map(a => el('div', {class: 'step hot', role: 'group', 'aria-label': toolCalled(a)}, el('b', {}, a.was ? 'Changed: ' : 'New: ', theirs(toolCalled(a), 90)), el('p', {}, 'It is off until you choose.'), said(a),
+    a.was ? a.was.text !== a.text || a.was.title !== a.title ? el('p', {}, 'Before, it said: ', el('q', {}, theirs([a.was.title !== a.title && toolCalled(a.was), a.was.text].filter(Boolean).join('. ') || 'nothing', 1000))) : el('p', {}, 'Its text is the same. What it asks for, or how the service marks it, is not.') : '',
+    APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'actions/yes/' + a.sum, disabled: !!toolForm.busy, onclick: toolEdit(t, 'actions/yes/' + a.sum, set([a], 'each'))}, 'Ask each time'), el('button', {class: 'b', 'data-k': 'actions/no/' + a.sum, disabled: !!toolForm.busy, onclick: toolEdit(t, 'actions/no/' + a.sum, set([a], 'off'))}, 'Leave it off')) : ''));
+  const n = Object.values(r.actions).filter(u => u !== 'off').length;
+  return [...fresh, ...toolKinds(t, r).map(g => {
+    const all = el('details', {ontoggle: () => { (toolForm.open ||= {})[g.k] = all.open }}, el('summary', {'data-k': 'kind/' + g.k}, el('span', {}, g.list.length === 1 ? '1 action' : g.list.length + ' actions, also one by one')), ...g.list.map(a => el('div', {class: 'act'}, el('div', {}, theirs(toolCalled(a), 90), a.text ? el('span', {class: 'dim sm more'}, theirs(a.text, 300)) : ''), pick(a.sum, honestly(toolCalled(a)), r.actions[a.sum], [a])))); all.open = !!toolForm.open?.[g.k];
+    return el('div', {class: 'kind'}, el('div', {class: 'act'}, el('div', {}, el('b', {}, g.name), g.about ? el('span', {class: 'dim sm more'}, g.about) : ''), pick(g.k, g.name, g.use, g.list)), all);
+  }), t.actions.length ? '' : el('p', {}, 'The service gives no actions.'),
+  n > 20 ? el('p', {class: n > 40 ? 'bad sm' : 'sm'}, `${n} actions are on. A session gets at most 40, and one on a local model at most 20. ${n > 40 ? 'So no session gets this tool now. Switch some off.' : 'So a session on a local model does not get this tool now.'}`) : ''];
+}
+// The five short lines of a tool: what counts now, and a box in which to change it.
+const TOOLPARTS = {
+  computers: ['Computers', partComputers, t => { const l = toolPcs().filter(c => t.computers.includes(c.id)); return l.length ? l[0].name + (l.length > 1 ? ` and ${many(l.length - 1, 'other')}` : '') : 'none' }, t => { const l = t.computers.filter(id => toolHangs(t, id)); return l.length > 1 ? `Waits for a yes on ${l.length} computers` : l.length ? toolYesOn(l[0]) : '' }],
+  folders: ['Folders', partFolders, t => t.folders.length ? toolWhere(t) : 'none yet', t => t.folders.length ? '' : 'Choose at least one'],
+  who: ['Who', partWho, t => { const n = toolModels(t); return !n.length ? 'nobody yet' : n.length > 3 ? n.length + ' models' : andAll(n) }, t => t.who.length ? '' : 'Choose at least one model'],
+  place: ['Place', partPlace, t => { const l = (t.direct || []).filter(id => id !== toolMe() || toolIs(t, id).direct).map(id => computer(id).name); return l.length ? `in the sandbox, and directly on ${andAll(l)}` : 'only in the sandbox' }, () => ''],
+  actions: ['What it may do', partActions, (t, r) => toolKinds(t, r).map(g => `${g.name.toLowerCase()}: ${TOOLUSES.find(u => u[0] === g.use)?.[2] || 'differs'}`).join(' · ') || 'nothing yet', t => { const n = t.actions.filter(a => a.fresh).length; return n ? `${many(n, 'action')} to look at` : '' }],
+  name: ['Name in Workmate', t => {
+    const f = toolForm; f.name ||= el('input', {'data-k': 'name', maxlength: 60, autocomplete: 'off', value: t.name}); f.name.readOnly = !!f.busy;
+    const save = toolEdit(t, 'name/save', r => { r.name = f.name.value.trim(); if (!r.name) throw new Error('Give the tool a name') }); f.name.onkeydown = e => { if (e.key === 'Enter') save() };
+    return [el('label', {}, el('span', {class: 'lb'}, 'Sessions see this name too'), f.name), el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'name/save', disabled: !!f.busy, onclick: save}, f.busy === 'name/save' ? 'One moment…' : 'Save'))];
+  }],
+};
+let toolBox = null; // the part that is open
+function toolOpen(id, k) {
+  const at = view, name = tools.tools.find(t => t.id === id).name, title = `${honestly(name)}: ${k === 'name' ? k : TOOLPARTS[k][0].toLowerCase()}`, head = el('h2', {tabindex: '-1', style: 'outline:none'}, title), body = el('div', {class: 'pg keep'});
+  const box = el('dialog', {class: 'put tools', 'aria-label': title, onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); if (toolBox?.box === box) toolBox = null; delete toolForm.name; toolForm.wrong = ''; showTools(); if (view === at) $('main').querySelector(`[data-k="part/${k}"]`)?.focus() }}, head, body, el('div', {class: 'ops'}, el('button', {class: 'b shut', onclick: () => box.close()}, 'Close')));
+  const fill = () => {
+    const t = tools?.tools.find(t => t.id === id); if (!t || view !== at || deskHeld()) return box.close();
+    const focus = holdFocus(box); body.replaceChildren(...[TOOLPARTS[k][1](t, toolRules(t)), toolWrong(k + '/')].flat(9).filter(Boolean)); focus(box);
+  };
+  toolForm.wrong = ''; toolBox = {box, fill}; fill(); document.body.append(box); box.showModal(); head.focus();
+}
+// toolHere asks for the yes of this computer, for what was set on another one.
+function toolHere(t) {
+  const mine = toolMe(), on = toolIs(t, mine); if (!APP || !toolHangs(t, mine)) return '';
+  const use = async () => { await call('POST', `/app/tools/${t.id}/here`, toolRules(t)) }, not = async () => { const r = toolRules(t); inList(r.computers, mine, false); inList(r.direct, mine, false); await call('POST', '/app/tools/' + t.id, r) };
+  return el('div', {class: 'step hot', role: 'group', 'aria-label': 'This computer', 'data-k': 'here'}, el('b', {}, theirs(t.name), on.is === 'waits' ? ' waits for your yes on this computer' : ' was made wider on another computer'),
+    el('p', {}, on.is === 'waits' ? 'It was switched on for this computer on another one. Without your yes no session here can use it.' : `New: ${toolWider(t, on)}. Without your yes ${on.only ? 'that counts only in the sandbox here' : 'it stays here as it was'}.`),
+    el('p', {class: 'dim sm'}, 'Your yes is for the folders, models and actions as they stand on this page now. “Not here” takes the tick of this computer away.'), el('div', {class: 'ops'}, toolKey('Use here', use, 'here/yes', true), toolKey('Not here', not, 'here/no')), toolWrong('here/'));
+}
+const toolNotes = ['A conversation of Codex that already runs does not get the tool. Start a new one for that.', 'A session that got its work from another session does not get it.'];
+// toolSteps are the last two steps of a new tool. Nothing counts before the end of it.
+function toolSteps(t) {
+  const f = toolForm, of = JSON.stringify([t.seq, t.round, t.actions.map(a => a.sum)]), again = !!f.of && f.of !== of; if (f.of !== of) Object.assign(f, {of, draft: toolRules(t), step: 2, again});
+  const r = f.draft, block = k => el('section', {class: 'step keep'}, el('h2', {}, TOOLPARTS[k][0]), ...[TOOLPARTS[k][1](t, r)].flat(9).filter(Boolean)), to = step => () => { Object.assign(f, {step, wrong: ''}); showTools(); $('main').scrollTop = 0; $('main').querySelector('.crumb')?.scrollIntoView({block: 'center'}) };
+  const save = async () => {
+    const no = (k, text) => { setTimeout(() => $('main').querySelector(`[data-k^="${k}"]:not(:disabled)`)?.focus()); throw new Error(text) };
+    if (!r.computers.length) no('computers/', 'Tick at least one computer'); if (!r.folders.length) no('folders/', 'Tick at least one folder'); if (!r.who.length) no('who/', 'Tick at least one model');
+    await call('POST', '/app/tools/' + t.id, r); return () => { $('told').textContent = 'Saved'; showTools() };
+  };
+  const changed = f.again ? el('div', {class: 'lost', role: 'status'}, 'This tool changed in the meantime, so it begins again with what there is now.') : '';
+  if (f.step === 2) return [toolCrumb(2), changed, el('h2', {}, 'What may it do?'), el('p', {}, 'This is what the service can do. Reading asks once per session, and all else each time. You can change that now, or later.'), el('p', {class: 'dim sm'}, 'The service says itself which kind an action is, so look whether you agree.'), el('section', {class: 'step keep'}, ...partActions(t, r).filter(Boolean)), el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'next', onclick: to(3)}, 'Go on'))];
+  return [toolCrumb(3), changed, el('p', {}, 'A new tool is off everywhere. Switch it on where you need it.'), state.computers.length > 1 ? block('computers') : '', block('folders'), block('who'), block('place'), el('ul', {class: 'sm rules1'}, ...toolNotes.map(x => el('li', {}, x))),
+    toolWrong('save'), el('div', {class: 'ops'}, toolKey('Switch on', save, 'save', true), el('button', {class: 'b', 'data-k': 'back', disabled: !!f.busy, onclick: to(2)}, 'Back'))];
+}
+function toolLast(t) {
+  const list = (t.last || []).slice(0, 5); if (!list.length) return '';
+  return el('section', {class: 'step keep'}, el('h2', {}, 'Last changes'), el('ul', {class: 'sm'}, ...list.map(x => el('li', {}, `${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${x.computer || 'unknown'}: `, theirs(x.what, 200)))));
 }
 function toolOne(t) {
-  const mine = APP && toolHere(t), at = '/app/tools/' + t.id, waits = tools.sign?.is === 'waits', names = t.computers.map(id => computer(id).name);
+  const at = '/app/tools/' + t.id, waits = tools.sign?.is === 'waits', first = APP && t.state === 'look', r = toolRules(t);
   const sign = async () => { await call('POST', at + '/sign') }, same = same => async () => { await call('POST', at + '/same', {seen: t.seq, same}) };
   const remove = async () => {
     const got = await call('DELETE', at); toolGone = {name: t.name, how: got?.gone}; return () => go('tools', true);
   };
   const now = !APP || waits ? '' : t.state === 'signed-out' ? el('div', {class: 'step'}, el('b', {}, 'Signed out'), el('p', {}, 'No session can use it until you sign in again.'), el('div', {class: 'ops'}, toolKey('Sign in again', sign, 'sign', true)), toolWrong('sign'))
-    : t.state === 'same' ? el('div', {class: 'step', role: 'group', 'aria-label': 'The account'}, el('b', {}, 'Is this the same account as before?'), el('p', {}, 'Look in the page of the service where you signed in. Until you answer, the tool stays off. With another account you choose again what it may read.'), el('div', {class: 'ops'}, toolKey('The same account', same(true), 'same'), toolKey('Another account', same(false), 'other')), toolWrong('same', 'other'))
+    : t.state === 'same' ? el('div', {class: 'step', role: 'group', 'aria-label': 'The account'}, el('b', {}, 'Is this the same account as before?'), el('p', {}, 'Look in the page of the service where you signed in. Until you answer, the tool stays off. With another account you choose again what it may do, and each computer says yes again.'), el('div', {class: 'ops'}, toolKey('The same account', same(true), 'same'), toolKey('Another account', same(false), 'other')), toolWrong('same', 'other'))
     : t.state === 'away' ? el('div', {class: 'step'}, el('b', {}, 'No answer'), el('p', {}, 'The service gives no answer now. Workmate tries again by itself, and sessions go on without it.'), el('div', {class: 'ops'}, toolKey('Try again', async () => { await call('POST', at + '/try') }, 'try', true)), toolWrong('try')) : '';
-  const elsewhere = !APP ? toolAdds : names.length ? `This tool works on ${andAll(names)}, and is set in the Workmate window there.` : 'The computer where it was added is not linked any more, so it works nowhere. Remove it, and add it again here.';
-  const [says, bad] = toolSays(t);
-  return [el('p', {class: 'dim sm'}, theirs(t.host)), now ? '' : el('p', {class: bad ? 'bad' : '', role: 'status'}, says), toolSigns(t.id), now,
-    mine ? ['look', 'works', 'away'].includes(t.state) ? toolRules(t) : '' : [el('p', {class: 'back1'}, elsewhere), ...toolShows(t)],
-    APP ? el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Remove this tool'), el('div', {class: 'dim sm'}, 'For all computers.')), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'remove', disabled: !!toolForm.busy, onclick: async () => { if (await agreed(`Remove ${honestly(t.name)}?`, ['The sign-in goes away and all sessions lose the tool.', 'What is at the service itself stays as it is.'])) toolSend(remove, 'remove')() }}, toolForm.busy === 'remove' ? 'One moment…' : 'Remove…')), toolWrong('remove')) : ''];
+  const [says, bad] = toolSays(t), here = ['works', 'away'].includes(t.state) ? toolHere(t) : '', line = k => { const [name, , now, wrong] = TOOLPARTS[k], bad = wrong(t); return el('button', {class: 'line', 'data-k': 'part/' + k, 'aria-haspopup': 'dialog', onclick: () => toolOpen(t.id, k)}, el('span', {}, el('b', {}, name), el('span', {class: 'dim sm more'}, now(t, r)), bad ? el('span', {class: 'bad sm more'}, bad) : ''), el('span', {class: 'go1', 'aria-hidden': 'true'}, APP ? 'Change' : 'Look')) };
+  return [el('p', {class: 'dim sm'}, theirs(t.host)), now || here || first ? '' : el('p', {class: bad ? 'bad' : '', role: 'status'}, says), toolSigns(t.id), now, here, APP ? '' : el('p', {class: 'back1'}, toolAdds),
+    first ? toolSteps(t) : [el('div', {class: 'lines'}, ...['computers', 'folders', 'who', 'place', 'actions'].map(line)), el('ul', {class: 'sm rules1'}, ...toolNotes.map(x => el('li', {}, x))), toolLast(t)],
+    APP ? [first ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Name in Workmate'), el('div', {class: 'dim sm'}, theirs(t.name))), el('button', {class: 'b', 'data-k': 'part/name', 'aria-haspopup': 'dialog', disabled: !!toolForm.busy, onclick: () => toolOpen(t.id, 'name')}, 'Rename…')),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Remove this tool'), el('div', {class: 'dim sm'}, 'For all computers.')), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'remove', disabled: !!toolForm.busy, onclick: async () => { if (await agreed(`Remove ${honestly(t.name)}?`, ['The sign-in goes away and all sessions lose the tool.', 'What is at the service itself stays as it is.'])) toolSend(remove, 'remove')() }}, toolForm.busy === 'remove' ? 'One moment…' : 'Remove…')), toolWrong('remove'))] : ''];
 }
 function showTools(changed) {
   if (!toolsPage()) return;
-  if (changed) { toolForm = {at: view}; if (view.startsWith('tool/')) toolGone = null }
+  if (changed) { toolBox?.box.close(); toolForm = {at: view}; if (view.startsWith('tool/')) toolGone = null }
   if (changed || toolsSeq !== state.tools) { toolsSeq = state.tools; readTools() }
-  const {address, name, ...form} = toolForm, says = JSON.stringify([view, tools, toolsWhy, form, [...form.reads || []], [...form.who || []].map(([k, v]) => [k, ...v]), deskHeld(), app?.accounts?.map(a => [a.name, a.models]), state.computers.map(c => [c.id, c.name])]);
+  const {address, name, ...form} = toolForm, says = JSON.stringify([view, tools, toolsWhy, form, deskHeld(), app?.accounts?.map(a => [a.name, a.models]), state.computers.map(c => [c.id, c.name, accounts(c).map(a => [a.name, a.models])])]);
   const main = $('main'), old = main.querySelector('.pg.tools'); if (!changed && old && says === toolsDrawn) return;
   toolsDrawn = says;
   const one = view.startsWith('tool/') && tools?.tools.find(t => t.id === view.slice(5)), focus = holdFocus(main), text = t => [el('p', {role: 'status'}, t)], list = el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('tools')}, 'To the list'));
   const kids = APP && deskHeld() ? text(DESKHELD) : toolsWhy && (toolsWhy.old || !tools || view !== 'tools/add') ? [...text(toolsWhy.old ? 'This server is too old for tools. Update Workmate there.' : toolsWhy.text), toolsWhy.old ? '' : el('div', {class: 'ops'}, toolKey('Try again', async () => {}, 'again'))]
     : !tools ? text('Looking…') : view === 'tools' ? toolsList() : view === 'tools/add' ? toolsAdd() : one ? toolOne(one) : [...text('This tool is not there any more.'), list];
-  putPage(view === 'tools' ? 'Tools' : view === 'tools/add' ? 'Add a tool' : one ? honestly(one.name) : 'Tool', el('div', {class: 'pg tools'}, ...kids.flat(9).filter(Boolean)), view === 'tools' ? 'settings' : 'tools'); focus(main);
+  putPage(view === 'tools' ? 'Tools' : view === 'tools/add' ? 'Add a tool' : one ? honestly(one.name) : 'Tool', el('div', {class: 'pg tools'}, ...kids.flat(9).filter(Boolean)), view === 'tools' ? 'settings' : 'tools'); focus(main); toolBox?.fill();
 }
 
 // ---- Archived sessions ----
