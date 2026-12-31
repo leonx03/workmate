@@ -100,6 +100,8 @@ func (s *session) isRead(ev wire.Event) {
 	delete(s.halts, ev.ID)
 	b.turns = append(slices.Clone(b.turns), msg.Seq)
 	b.joined = append(slices.Clone(b.joined), joined{msg, true})
+	b.pure = b.pure && fromPerson(msg)
+	s.mixes(msg, b.pure, false)
 }
 
 // unread gives the messages of a person that wait while the session is at work. The first one

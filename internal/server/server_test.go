@@ -33,8 +33,10 @@ type net struct {
 }
 
 // The test network believes the header X-Peer. The real one asks Tailscale.
-func newNet(t testing.TB) *net {
-	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(h string) bool { return h == "workmate" },
+func newNet(t testing.TB) *net { return newNetIn(t, t.TempDir()) }
+
+func newNetIn(t testing.TB, dir string) *net {
+	srv, err := New(Options{Dir: dir, HostOK: func(h string) bool { return h == "workmate" },
 		Identify: func(r *http.Request) (wire.Peer, error) {
 			id := r.Header.Get("X-Peer")
 			return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -154,7 +156,9 @@ func TestOnlyLinkedDevices(t *testing.T) {
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/sessions/x/memory"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}, {"GET", "/api/repos"},
-		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"}}
+		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"},
+		{"GET", "/api/tools"}, {"POST", "/api/tools"}, {"POST", "/api/tools/finish"}, {"POST", "/api/tools/x"}, {"DELETE", "/api/tools/x"}, {"POST", "/api/tools/x/begin"}, {"POST", "/api/tools/x/same"}, {"POST", "/api/tools/x/try"},
+		{"GET", "/api/app/tools"}, {"POST", "/api/app/tools/calls"}, {"GET", "/api/app/tools/calls/x"}, {"DELETE", "/api/app/tools/calls/x"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {
 			if got := n.do("stranger", key, p.method, p.path, nil); got != 403 {

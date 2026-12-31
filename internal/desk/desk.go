@@ -143,8 +143,8 @@ func (r *Refused) Error() string { return r.Why }
 // other error can also come halfway: a pause and the end of the time of a step
 // read the same before the first letter of a text and after it.
 func Untouched(err error) bool {
-	r, h := (*Refused)(nil), (*Halt)(nil)
-	return errors.As(err, &r) || errors.As(err, &h) && h.State == Busy
+	r, h, b := (*Refused)(nil), (*Halt)(nil), before{}
+	return errors.As(err, &r) || errors.As(err, &b) || errors.As(err, &h) && h.State == Busy
 }
 
 // Driver is a DeskDive that runs.
@@ -186,6 +186,10 @@ type answer struct {
 
 // Start runs DeskDive from dir, after a check that it is the right program.
 func Start(ctx context.Context, dir string) (*Driver, error) {
+	if !handsOn.TryLock() {
+		return nil, errHandsUsed
+	}
+	defer handsOn.Unlock() // from here on it is resident, and then no Hands start
 	if resident() {
 		return nil, errors.New("a DeskDive that Workmate did not start runs on this computer. Quit that one first")
 	}
@@ -438,15 +442,21 @@ func (d *Driver) Closer(ctx context.Context, x, y int) (Picture, error) {
 	if !b.Holds(x, y) {
 		return Picture{}, errors.New("this place is not in the last picture")
 	}
-	part := Rect{Width: min(partWide, b.Width), Height: min(partHigh, b.Height)}
-	part.X = min(max(x-part.Width/2, b.X), b.X+b.Width-part.Width)
-	part.Y = min(max(y-part.Height/2, b.Y), b.Y+b.Height-part.Height)
+	part := around(b, x, y)
 	p, err := d.observe(ctx, screen, &part)
 	if err == nil && p.Bounds != b { // DeskDive tells the whole screen here
 		err = errors.New("the screens changed. Look again")
 	}
 	p.Bounds = part
 	return p, err
+}
+
+// around is the part of a screen to look closer at.
+func around(b Rect, x, y int) Rect {
+	part := Rect{Width: min(partWide, b.Width), Height: min(partHigh, b.Height)}
+	part.X = min(max(x-part.Width/2, b.X), b.X+b.Width-part.Width)
+	part.Y = min(max(y-part.Height/2, b.Y), b.Y+b.Height-part.Height)
+	return part
 }
 
 // Changed reports whether a part of the desktop looks different in the second

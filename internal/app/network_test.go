@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -43,6 +44,7 @@ type network struct {
 	addrs atomic.Value // []string: more addresses of a computer that boot starts
 
 	times server.UpdateTimes
+	way   *toolbox.Way // to the made-up service, for tests of tools
 }
 
 func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
@@ -185,7 +187,7 @@ func (n *network) open() {
 	if n.srv != nil {
 		n.srv.Close()
 	}
-	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, ToolWay: n.way, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
 	}})

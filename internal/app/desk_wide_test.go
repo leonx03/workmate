@@ -119,6 +119,9 @@ func TestWideBeforeAQuestion(t *testing.T) {
 	r.press(r.id, wire.DeskAll)
 	eventually(t, "it has no time any more", func() bool { d := r.state(r.id); return d.Wide && d.Until == 0 && d.State == wire.DeskLive })
 	r.later(31 * time.Minute)
+	if got := r.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "you did not see the screen yet") { // Hands takes the place of DeskDive, and shows its own picture first
+		t.Errorf("the first call: %+v", got)
+	}
 	if got := r.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1") {
 		t.Errorf("after the time of before: %+v", got)
 	}
@@ -329,7 +332,8 @@ func TestWideEndsWithTheUse(t *testing.T) {
 // TestWideEndsHoweverItIsStopped: each way to stop it, for each thing that the session can be at,
 // with and without the server, from the window of the computer and from a phone, with a yes for the
 // computer and with one for a program. The page does not know which of these it is, and what it
-// shows can be old. No step comes after it.
+// shows can be old. No step comes after it. With a yes for the computer it is Hands that works, and
+// with one for a program a DeskDive; in one state the first takes the place of the second.
 func TestWideEndsHoweverItIsStopped(t *testing.T) {
 	quietFor(t, 2*inTime)
 	deskBusy = time.Millisecond
@@ -347,7 +351,8 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 	c := r.deskCase
 	const picture, turn, escape = "Stop or Take back", "Stop of the turn", "Escape twice"
 	const work, closing, rest, behind = "at work", "while the use closes", "at rest", "with an end that the page did not hear"
-	const busy, counting, line, starts = "in a pause", "during the countdown", "while it waits after a break", "while another DeskDive starts"
+	const busy, counting, line, starts = "in a pause", "during the countdown", "while it waits after a break", "while another driver starts"
+	const typing, taking = "halfway a text", "while Hands takes the place of a DeskDive"
 	const window, phone, keys = "the window", "a phone", "the keyboard"
 	notes := c.m.window(0).Program
 	may := func() bool { return c.a.desks.hasAll(r.id) || r.let(r.id, "c", notes) || c.a.desks.of(r.id) != nil }
@@ -359,17 +364,21 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 		c.a.memory.mu.Unlock()
 		r.id, r.asked = c.session(c.phone, c.a, c.dir, "c"), 0
 		defer c.a.opt.Agent.Stop(r.id)
-		if wide {
+		if wide && at != taking {
 			c.press(r.id, wire.DeskAll)
 			r.may(name, true)
 		}
 		if at != rest || !wide {
-			if wide {
+			if wide && at != taking {
 				r.goesOn(name, "notes")
 			} else {
 				r.asks(name, "notes", answerRest())
 			}
 			eventually(t, name+": the page has it", func() bool { return c.state(r.id).State == wire.DeskLive })
+		}
+		if at == taking {
+			c.press(r.id, wire.DeskAll)
+			r.may(name, true)
 		}
 		if at == rest && !wide {
 			r.ends()
@@ -393,13 +402,45 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 			})
 		}
 		was, twice := len(c.m.done()), func() { c.m.set(func() { c.m.state = desk.Stopped }) }
+		c.m.mu.Lock()
+		who := c.m.somebody
+		c.m.mu.Unlock()
+		if wide {
+			twice = func() { who.escapes() } // no other one hears it
+		}
+		// waits is a driver that is about to start, until free.
+		waits := func(begin func()) {
+			begins, goes := make(chan bool), make(chan bool)
+			c.m.set(func() { c.m.starts = func() { close(begins); <-goes } })
+			begin()
+			select {
+			case <-begins:
+			case <-time.After(inTime):
+				t.Fatalf("%s: no other one starts", name)
+			}
+			c.m.set(func() { c.m.starts = nil })
+			free = func() { close(goes) }
+		}
+		switch at {
+		case typing:
+			twice = who.escapes // DeskDive hears it too, and says so only once its text is over
+			c.m.set(func() { c.m.slow = true })
+			out = c.use(r.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}}})
+			eventually(t, name+": it types", func() bool { return len(c.m.done()) == was+1 })
+			was++
+			defer c.m.set(func() { c.m.slow = false })
+		case taking:
+			waits(func() { out = c.use(r.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}}) })
+		}
 		if slices.Contains([]string{busy, counting, line, starts}, at) {
-			who := c.m.somebody
 			twice = who.escapes
-			if at != counting && at != starts {
+			stays := func() { // is at it all the time
 				who.mu.Lock()
-				who.last = time.Now().Add(time.Hour) // is at it all the time
+				who.last = time.Now().Add(time.Hour)
 				who.mu.Unlock()
+			}
+			if at == busy {
+				stays()
 			}
 			c.m.set(func() {
 				if c.m.slow = at == line; !c.m.slow {
@@ -422,6 +463,7 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 				c.loses.Store(cuts)
 				c.hs.CloseClientConnections()
 				shows("a break", func(d wire.Desktop) bool { return d.Now == serverBroke })
+				stays()
 				c.m.set(func() { c.m.slow = false })
 				if linked {
 					c.loses.Store(func(string) bool { return false })
@@ -429,16 +471,7 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 				}
 			}
 			if at == starts {
-				begins, goes := make(chan bool), make(chan bool)
-				c.m.set(func() { c.m.starts = func() { close(begins); <-goes } })
-				c.a.deskWord(r.id, wire.DeskResume, 0)
-				select {
-				case <-begins:
-				case <-time.After(inTime):
-					t.Fatalf("%s: no other one starts", name)
-				}
-				c.m.set(func() { c.m.starts = nil })
-				free = func() { close(goes) }
+				waits(func() { c.a.deskWord(r.id, wire.DeskResume, 0) })
 			}
 		}
 		if !linked {
@@ -463,7 +496,7 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 		}
 		code := 204
 		switch {
-		case way == escape && at == closing:
+		case way == escape && at == closing && !wide:
 			c.m.state = desk.Stopped
 		case way == escape:
 			twice()
@@ -483,7 +516,7 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 				time.Sleep(time.Millisecond)
 			}
 		}
-		if at == starts && (linked || from != phone) {
+		if (at == starts || at == taking) && (linked || from != phone) {
 			eventually(t, name+": the task is over", func() bool { return c.a.desks.of(r.id) == nil })
 		}
 		free()
@@ -512,7 +545,10 @@ func endsHoweverItIsStopped(t *testing.T, wide, linked bool) {
 			t.Errorf("%s: %d steps after it", name, n)
 		}
 	}
-	for _, at := range []string{work, closing, rest, behind, busy, counting, line, starts} {
+	for _, at := range []string{work, closing, rest, behind, busy, counting, line, starts, typing, taking} {
+		if at == typing && !linked || at == taking && !wide { // the first is the wait after a break then
+			continue
+		}
 		if at == closing || at == rest || at == behind {
 			if !wide && !linked {
 				continue // the server knows of no use that a Stop could be for

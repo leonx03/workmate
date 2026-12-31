@@ -124,6 +124,16 @@ const cases = {
     await t.do(async () => { for (let i = 0; i < 12; i++) { on.delta({session: 's1', text: `Piece ${i} of a long answer, which goes on for a while on this page.\n\n`}); await W.frame() } });
     await t.rest(); await t.up(60); await t.do(async () => { const text = ses.text; W.steps(['text', {text}]); W.news.ends(); await W.frames(20) }); await t.still('60 px up, the answer ends');
   },
+  'outside-tool': async t => { // the step, the question and the answer of a service outside Workmate
+    for (const px of [10, 150]) {
+      await t.rest(); await t.up(px);
+      for (const [what, steps, state] of [['its step', [['tool', {id: 'o' + px, tool: 'mcp__workmate__my-notes__search_notes', text: 'order button', detail: '{"query": "order button"}'}]]],
+        ['its question', [['ask', {id: 'q' + px, tool: 'my-notes__search_notes', text: 'My notes: Search notes', why: 'My notes is a service outside Workmate. '.repeat(4), detail: 'query: order button'}]], 'asking'],
+        ['its answer', [['answer', {id: 'q' + px, ok: true, by: 'phone'}], ['result', {id: 'o' + px, ok: true, text: 'Two notes. '.repeat(40)}]], 'running']]) {
+        await t.do(async ([steps, state]) => { W.steps(...steps); if (state) W.row({state}); await W.frames(4) }, steps, state); await t.still(`${px} px up, ${what}`);
+      }
+    }
+  },
   'shorter-asks': async t => { // the question under it becomes one line
     await t.do(async () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(8)}]); W.row({state: 'asking'}); await W.frames(3) });
     for (const px of [10, 150]) { await t.rest(); await t.up(px); await t.do(async ([px]) => { if (px === 10) { W.steps(['answer', {id: 'q1', ok: true, by: 'phone'}]); W.row({state: 'running'}) } else W.news.row(); await W.frames(4) }, px); await t.still(`${px} px up, a question is answered`) }
