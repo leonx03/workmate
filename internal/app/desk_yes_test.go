@@ -35,6 +35,7 @@ type carded struct {
 	tells error     // what comes of a text that ended while a picture had to wait for it
 	drive *cardDriver
 	used  time.Time // when the mouse or keyboard was last used
+	who   *somebody // notices a person; nil if nothing can
 }
 
 var (
@@ -78,6 +79,31 @@ func (c *carded) Start(context.Context) (DeskDriver, error) {
 	c.set(func() { c.next++ })
 	return nil, errors.New("no other one")
 }
+func (c *carded) Person() (DeskPerson, error) {
+	if c.who == nil {
+		return nil, errors.New("no hook")
+	}
+	return c.who, nil
+}
+
+// somebody is a person at the computer, as far as the test says.
+type somebody struct {
+	mu     sync.Mutex
+	last   time.Time
+	twice  chan struct{}
+	once   sync.Once
+	closed int
+}
+
+func newSomebody() *somebody { return &somebody{twice: make(chan struct{})} }
+
+func (s *somebody) Last() time.Time        { s.mu.Lock(); defer s.mu.Unlock(); return s.last }
+func (s *somebody) Twice() <-chan struct{} { return s.twice }
+func (s *somebody) Close()                 { s.mu.Lock(); defer s.mu.Unlock(); s.closed++ }
+func (s *somebody) touches()               { s.mu.Lock(); defer s.mu.Unlock(); s.last = time.Now() }
+func (s *somebody) escapes()               { s.once.Do(func() { close(s.twice) }) }
+func (s *somebody) left() bool             { s.mu.Lock(); defer s.mu.Unlock(); return s.closed > 0 }
+
 func (c *carded) typed() (n int) { c.set(func() { n = len(c.got) }); return }
 
 type cardDriver struct {
@@ -150,8 +176,10 @@ func (d *cardDriver) Look(ctx context.Context, _ desk.Rect) (desk.Picture, error
 	if ctx.Err() != nil {
 		return desk.Picture{}, cmp.Or(tells, ctx.Err())
 	}
-	if s, err := d.State(ctx); err != nil || s != "running" {
-		return desk.Picture{}, errors.Join(err, &desk.Halt{State: s})
+	if s, err := d.State(ctx); err != nil {
+		return desk.Picture{}, err
+	} else if s != "running" {
+		return desk.Picture{}, &desk.Halt{State: s}
 	}
 	return desk.Picture{JPEG: []byte("\xff\xd8\xffx"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}, nil
 }

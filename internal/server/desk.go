@@ -32,6 +32,7 @@ type desktops struct {
 
 	pressed map[string]press // by session, the last word that the app did not confirm yet
 	wide    map[string]press // by session that may use all of the desktop, the Stop that takes that away
+	narrow  map[string]press // the same by session that uses one program, for while its computer is away
 	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
 
 	path string              // of the file with the Stops in pressed
@@ -200,15 +201,22 @@ func (s *Server) press(l *link, c wire.Command) {
 }
 
 // deskDrop takes back that a session may use all of the desktop, if it may. If its computer
-// is away, the Stop waits for that.
+// is away, the Stop waits for that, and also one for a use of one program: that goes on by
+// itself after a break.
 func (s *Server) deskDrop(session string) bool {
 	s.desks.mu.Lock()
-	x, ok := s.desks.wide[session]
+	x, all := s.desks.wide[session]
+	if !all {
+		x = s.desks.narrow[session]
+	}
 	s.desks.mu.Unlock()
-	if !ok {
+	if x.computer == "" {
 		return false
 	}
 	l := s.linkOf(x.computer)
+	if l != nil && !all {
+		return false
+	}
 	if l == nil {
 		l = &link{id: x.computer, hello: wire.Hello{Presses: true}} // each app that knows of this does
 	}
@@ -255,7 +263,7 @@ func (s *Server) pressIs(session, id string, late bool) {
 	if y := d.all[session]; y != nil {
 		was := y.Unheard
 		y.Unheard = d.unheard(session, y.Desktop)
-		now, news = y.Desktop, y.Unheard != was
+		now, news = y.shown(), y.Unheard != was
 	}
 	d.mu.Unlock()
 	if news {
@@ -297,8 +305,18 @@ type waited struct {
 type desktop struct {
 	wire.Desktop
 	jpeg []byte
-	by   *link // it came with, of the computer
-	seq  int64 // the last step of the session when this began to wait for a person, or 0
+	by   *link     // it came with, of the computer
+	at   time.Time // when it came
+	seq  int64     // the last step of the session when this began to wait for a person, or 0
+}
+
+// shown is that for a page that gets it now.
+func (x *desktop) shown() wire.Desktop {
+	now := x.Desktop
+	if now.Left > 0 {
+		now.Left = max(now.Left-time.Since(x.at).Milliseconds(), 0)
+	}
+	return now
 }
 
 // using are the states with a picture.
@@ -309,7 +327,7 @@ func (d *desktops) list() map[string]wire.Desktop {
 	defer d.mu.Unlock()
 	out := map[string]wire.Desktop{}
 	for id, x := range d.all {
-		out[id] = x.Desktop
+		out[id] = x.shown()
 	}
 	return out
 }
@@ -343,7 +361,9 @@ func (d *desktops) uses(computer string, sessions []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.held, computer)
-	maps.DeleteFunc(d.wide, func(_ string, x press) bool { return x.computer == computer }) // the app says it again
+	its := func(_ string, x press) bool { return x.computer == computer }
+	maps.DeleteFunc(d.wide, its) // the app says it again
+	maps.DeleteFunc(d.narrow, its)
 	for _, id := range sessions {
 		d.holds(computer, id, true)
 	}
@@ -411,6 +431,7 @@ func (d *desktops) forget(session string) {
 	delete(d.pressed, session)
 	delete(d.stops, session)
 	delete(d.wide, session)
+	delete(d.narrow, session)
 	d.keep()
 }
 
@@ -422,6 +443,7 @@ func (d *desktops) gone(computer string) {
 	maps.DeleteFunc(d.pressed, its)
 	maps.DeleteFunc(d.stops, its)
 	maps.DeleteFunc(d.wide, its)
+	maps.DeleteFunc(d.narrow, its)
 	delete(d.held, computer)
 	d.keep()
 }
@@ -450,11 +472,16 @@ func (s *Server) showDesk(computer, session string, now wire.Desktop) bool {
 	}
 	old, before := d.all[session], d.was[session]
 	delete(d.was, session)
-	if delete(d.wide, session); now.Wide {
-		if d.wide == nil {
-			d.wide = map[string]press{}
-		}
-		d.wide[session] = press{Command: wire.Command{Type: wire.UseDesk, Session: session, Text: wire.DeskStop, About: now.Run}, computer: computer}
+	delete(d.wide, session)
+	delete(d.narrow, session)
+	if d.wide == nil {
+		d.wide, d.narrow = map[string]press{}, map[string]press{}
+	}
+	stop := press{Command: wire.Command{Type: wire.UseDesk, Session: session, Text: wire.DeskStop, About: now.Run}, computer: computer}
+	if now.Wide {
+		d.wide[session] = stop
+	} else if by.hello.Presses && now.Run > 0 && slices.Contains(using, now.State) {
+		d.narrow[session] = stop
 	}
 	if now.State == "" {
 		delete(d.all, session)
@@ -467,7 +494,7 @@ func (s *Server) showDesk(computer, session string, now wire.Desktop) bool {
 		}
 		return true
 	}
-	x := &desktop{Desktop: now, by: by}
+	x := &desktop{Desktop: now, by: by, at: time.Now()}
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
@@ -608,7 +635,7 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	// Never the number of another picture, so that a page does not keep an old one.
 	x.jpeg, x.Shot = b, max(x.Shot+1, time.Now().UnixMilli())
-	now := x.Desktop
+	now := x.shown()
 	d.mu.Unlock()
 	s.pushDesk(id, now)
 	s.watched(w, c)

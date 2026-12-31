@@ -46,6 +46,10 @@ type madeUp struct {
 	class  []string               // of all windows
 	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
 	during func()                 // happens while the next picture is taken
+
+	starts   func() // happens while a driver starts
+	deaf     bool   // nothing can notice a person
+	somebody *somebody
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -92,7 +96,18 @@ func (m *madeUp) Now() time.Time {
 	return time.Now().Add(m.later)
 }
 func (m *madeUp) Used() time.Time { return time.Time{} }
-func (m *madeUp) set(f func())    { m.mu.Lock(); defer m.mu.Unlock(); f() }
+func (m *madeUp) Person() (p DeskPerson, err error) {
+	m.set(func() {
+		if m.deaf {
+			err = errors.New("no hook")
+			return
+		}
+		m.somebody = newSomebody()
+		p = m.somebody
+	})
+	return p, err
+}
+func (m *madeUp) set(f func()) { m.mu.Lock(); defer m.mu.Unlock(); f() }
 func (m *madeUp) done() []desk.Step {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,7 +123,11 @@ type madeUpDriver struct {
 }
 
 func (m *madeUp) Start(context.Context) (DeskDriver, error) {
-	m.set(func() { m.runs++; m.most = max(m.most, m.runs); m.state = "running" })
+	var starts func()
+	m.set(func() { m.runs++; m.most = max(m.most, m.runs); m.state = "running"; starts = m.starts })
+	if starts != nil {
+		starts()
+	}
 	return &madeUpDriver{m: m, gone: make(chan struct{})}, nil
 }
 func (d *madeUpDriver) halt() error {
@@ -638,13 +657,14 @@ func TestStopEndsAStepAtOnce(t *testing.T) {
 }
 
 func TestAPersonAtTheComputer(t *testing.T) {
+	quietFor(t, 2*inTime)
 	c := newDesk(t)
 	c.begin(1, 10)
 	step := func(state string) chan result {
 		c.m.set(func() { c.m.state = state })
 		return c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
 	}
-	for _, x := range []struct{ state, shows string }{{desk.Paused, wire.DeskPaused}, {desk.Stuck, wire.DeskStuck}, {desk.Reviewing, wire.DeskReview}} {
+	for _, x := range []struct{ state, shows string }{{desk.Paused, wire.DeskPaused}, {desk.Stuck, wire.DeskPaused}, {desk.Reviewing, wire.DeskReview}} {
 		out := step(x.state)
 		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
 		c.m.set(func() { c.m.state = "running" }) // with its own bar
@@ -663,6 +683,7 @@ func TestAPersonAtTheComputer(t *testing.T) {
 		if got := get(t, out); !got.ok || (word == wire.DeskSkip) != strings.Contains(got.text, "skipped") {
 			t.Errorf("%s, then %s: %+v", x.state, word, got)
 		}
+		eventually(t, "it goes on", func() bool { return c.state(c.id).State == wire.DeskLive })
 	}
 	if got := get(t, step(desk.Stopped)); got.ok || c.a.desks.of(c.id) != nil {
 		t.Errorf("Escape twice: %+v", got)
@@ -1324,10 +1345,11 @@ func TestNoStepWhileNobodyCanWatch(t *testing.T) {
 }
 
 // TestThePageShowsThePauseAgain: a person who comes back to the page finds the task
-// where it was, and it goes on only after Go on.
+// where it was. Go on does not wait for the time after which it goes on by itself.
 func TestThePageShowsThePauseAgain(t *testing.T) {
+	quietFor(t, 2*inTime)
 	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
-		for _, x := range []struct{ state, shows, after string }{{desk.Paused, wire.DeskPaused, wire.DeskPaused}, {desk.Stuck, wire.DeskStuck, wire.DeskStuck}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused}} {
+		for _, x := range []struct{ state, shows, after string }{{desk.Paused, wire.DeskPaused, wire.DeskPaused}, {desk.Stuck, wire.DeskPaused, wire.DeskPaused}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused}} {
 			t.Run(name+", "+x.state, func(t *testing.T) {
 				c := newDesk(t)
 				c.begin(1, 10)
@@ -1354,8 +1376,10 @@ func TestThePageShowsThePauseAgain(t *testing.T) {
 	}
 }
 
-// TestATextWaitsForGoOnAfterABreak goes the whole way through the server.
+// TestATextWaitsForGoOnAfterABreak goes the whole way through the server. A person can let it go
+// on before it does so by itself.
 func TestATextWaitsForGoOnAfterABreak(t *testing.T) {
+	quietFor(t, 2*inTime)
 	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
 		t.Run(name, func(t *testing.T) {
 			c := newDesk(t)

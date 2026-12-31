@@ -42,9 +42,18 @@ func (o *oneProgram) At(int, int) (desk.Window, error)        { return editor, n
 func (o *oneProgram) Raise(desk.Program) (desk.Window, error) { return editor, nil }
 func (o *oneProgram) Used() time.Time                         { return time.Time{} }
 func (o *oneProgram) Now() time.Time                          { return time.Now() }
+func (o *oneProgram) Person() (app.DeskPerson, error)         { return nobody{make(chan struct{})}, nil }
 func (o *oneProgram) Start(context.Context) (app.DeskDriver, error) {
 	return &oneDriver{o: o, gone: make(chan struct{})}, nil
 }
+
+// nobody is at the computer.
+type nobody struct{ twice chan struct{} }
+
+func (n nobody) Last() time.Time        { return time.Time{} }
+func (n nobody) Twice() <-chan struct{} { return n.twice }
+func (n nobody) Close()                 {}
+
 func (o *oneProgram) did() int { o.mu.Lock(); defer o.mu.Unlock(); return len(o.steps) }
 
 type oneDriver struct {

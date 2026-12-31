@@ -205,6 +205,10 @@ const drawing = '<!doctype html><meta name="viewport" content="width=device-widt
 
 // A session on the desktop, with a made-up screen.
 const using = (state, more, id = 's3') => d => { d.app.desk = {here: true, on: true}; d.state.desktops = {[id]: {state, program: 'Text Editor', task: 'fill in the name', now: state === 'live' ? 'open the list of customers' : '', until: NOW + 8.5 * MIN, shot: 7, ...more}} };
+const byItself = async p => {
+  await p.getByRole('button', {name: 'Stop using the desktop'}).waitFor(); const may = await p.evaluate(() => me.mayApprove && !me.window), keys = await p.locator('.desk .ops button').allTextContents();
+  if (keys.includes('Go on') !== may) throw new Error('its buttons are ' + keys); if (await p.getByText('Waits for you').count() || await p.evaluate(() => deskAsks(rowOf('s3')))) throw new Error('it asks for a person');
+};
 const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['tool', {id: 'd2', tool: 'mcp__workmate__use_desktop', text: 'start in Text Editor', detail: '{}'}],
   ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor'}], ['answer', {id: 'd1', ok: true, by: 'phone', minutes: 10}], ['result', {id: 'd2', ok: true, text: 'Approved'}], ['text', {text: 'The form is open. I fill in the name.'}], ['tool', {id: 'd3', tool: 'use_desktop', text: 'open the list of customers, type Bakery', detail: '{}'}]];
 // The turn is over, with work on both sides of the yes: that one is not folded.
@@ -6002,6 +6006,20 @@ const states = {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
     const row = p.locator('#crew .job', {hasText: 'Look at the slow start page'}); await row.locator('.st.asking').waitFor(); await row.getByText('Paused: another window came to the front').waitFor();
   }},
+  // A pause that ends by itself asks nothing. What it says goes along with the seconds, also with another clock here.
+  'desk-yields': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6}), talk: deskTalk, act: async p => {
+    await says(p, '.desk', 'Waits while you use desktop', 'goes on by itself'); await says(p, '.now:not(.below)', 'Paused', 'Waits while you use desktop'); await byItself(p);
+  }},
+  'desk-back': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6, back: NOW + 5 * 60 * MIN, left: 8000}), talk: deskTalk, act: async p => {
+    const now = more => p.evaluate(more => on.desk({session: 's3', desk: {...state.desktops.s3, ...more}}), more), title = p.locator('.desk > b');
+    await title.filter({hasText: /^Goes on in [78] seconds$/}).waitFor(); await now({back: 1, left: 3000}); await title.filter({hasText: /^Goes on in [23] seconds$/}).waitFor();
+    await now({left: 60000}); if (!/^Goes on in [123] seconds?$/.test(await title.textContent())) throw new Error('a late message makes it longer'); // the same moment, once more
+    await now({back: 0, left: 0}); await title.filter({hasText: 'Waits while you use desktop'}).waitFor();
+    await now({back: 2, left: 0}); await title.filter({hasText: /^Goes on now$/}).waitFor();
+    await now({back: 3, left: 8000, now: 'another window came to the front'}); await says(p, '.desk', 'Goes on in 8 seconds', 'Another window came to the front.'); await says(p, '.now:not(.below)', 'Paused', 'Goes on in'); await byItself(p);
+  }},
+  'desk-back-card': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6, card: true, now: CARDGONE, back: 1, left: 9000}), talk: deskTalk, act: async p => { await says(p, '.desk', 'Goes on in', 'so it goes on without that step'); await byItself(p) }},
+  'desk-full-back': {at: 's/s3', on: 'phone', data: using('paused', {itself: true, wait: 6, back: 1, left: 9000}), talk: deskTalk, act: async p => { await inFull(p); await says(p, '.desk', 'Goes on in') }},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
   // What somebody pressed did not arrive yet. The line goes away as soon as it does.

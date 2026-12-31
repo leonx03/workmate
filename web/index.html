@@ -2486,7 +2486,17 @@ const deskHeld = () => Object.entries(state.desktops || {}).some(([id, d]) => DE
 const minutesLeft = d => { const m = Math.ceil((d.until - Date.now()) / MIN); return m > 0 ? many(m, 'minute') + ' left' : 'the time is over' }, MIN = 6e4;
 const tellDesk = (id, what) => e => attempt(() => call('POST', `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
 // deskAsks says that its desktop waits for a person. That is as good as a question.
-const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
+const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state) && !deskOf(s.id).itself;
+// goesIn is in how many seconds a pause ends by itself, or null while somebody is busy there. That
+// computer says how long it still takes, because the clock here can be another one. It says that
+// again and again, and what a slow line brings late does not make it longer.
+const goings = {};
+function goesIn(id) {
+  const d = deskOf(id); if (!d?.itself || !d.back) return null;
+  if (goings[id]?.of !== d) { const at = performance.now() + (d.left || 0); goings[id] = {of: d, back: d.back, at: goings[id]?.back === d.back ? Math.min(goings[id].at, at) : at} }
+  return Math.max(0, Math.ceil((goings[id].at - performance.now()) / 1000));
+}
+const deskGoes = id => { const n = goesIn(id); return n === null ? `Waits while you use ${deskAt(id)}` : n ? `Goes on in ${many(n, 'second')}` : 'Goes on now' };
 const deskFull = () => document.body.classList.contains('desk');
 // A phone gives the whole screen, if its browser can. The app fills its window.
 // The browser takes a moment to leave it, and by then a person can have opened something again.
@@ -2555,7 +2565,7 @@ function unheard(s) {
 }
 // deskSays is in one line what happens there, or what it waits for.
 function deskSays(id) {
-  const d = deskOf(id) || {}, at = deskAt(id);
+  const d = deskOf(id) || {}, at = deskAt(id); if (d.itself) return deskGoes(id);
   return {live: d.now ? d.now[0].toUpperCase() + d.now.slice(1) : 'Looks at the screen', paused: `Paused: ${d.now || 'somebody uses the mouse or keyboard of ' + at}`, stuck: 'It does not get further', review: `DeskDive wants a click on ${at} itself`,
     taken: `Another session uses the desktop of ${at}`, over: 'The approved time is over', ended: 'The use of the desktop was stopped'}[d.state] || '';
 }
@@ -2572,19 +2582,21 @@ function deskCard() {
     const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone();
     title.textContent = deskSays(id);
     box.classList.toggle('waits', d.state !== 'live');
-    const now = JSON.stringify([d.state, d.card, d.by, d.wide, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
+    const now = JSON.stringify([d.state, d.card, d.by, d.wide, here, may, d.by && rowOf(d.by)?.title, d.itself, (d.itself || d.state === 'ended') && d.now]);
     if (now !== said) {
       said = now;
       const [text, ...keys] = {
         live: [here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : may ? '' : 'The live picture only shows on a device that may approve, such as your phone.'],
         paused: [only ? 'It does nothing until you press Resume in the panel of DeskDive on this screen. Then it looks again first. You can also stop it.' : `It does nothing until ${may ? 'you let it go on' : 'you press Go on at your phone'}. Then it looks again first.`, may && button('resume', 'Go on', true)],
+        itself: [`${d.now ? d.now[0].toUpperCase() + d.now.slice(1) + '. ' : ''}Once nobody has touched the mouse or keyboard there for 10 seconds, it looks again and goes on by itself.`, may && button('resume', 'Go on')],
+        without: [`Nobody clicked the card on ${deskAt(id)}, so it goes on without that step.` + (may ? ' To have it done after all, go there first and then press Go on. If the card comes again, click it there within 10 seconds.' : ''), may && button('resume', 'Go on')],
         card: [only ? 'Press Resume in the panel of DeskDive on this screen, or stop it. If the card comes again, click it there within 10 seconds.' : `Go to ${deskAt(id)} first, and then ${may ? 'press Go on' : 'press Go on at your phone'}. If the card comes again, click it there within 10 seconds.`, may && button('resume', 'Go on', true), may && button('skip', 'Skip this step')],
         stuck: ['The last steps changed nothing on the screen.' + (may ? '' : only ? ' Stop it, and say in a message what it can do instead.' : ' You can let it try again on your phone.'), may && button('resume', 'Let it try again', true)],
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. ' + (only ? 'Give it that click on this screen, or stop it.' : 'This cannot be done from a phone, but you can skip the step' + from + '.'), may && button('skip', 'Skip this step')],
         taken: [`“${rowOf(d.by)?.title || 'A session'}” has it. This one waits until it is free, and then ${d.wide ? 'goes on' : 'asks you'}.${may || only ? '' : ' You can take over on your phone.'}`, button('stop', 'Go on without it'), may && button('take', 'Take over')],
         over: ['The model does nothing on the screen any more. It asks again if it still needs it.'],
         ended: [(d.now ? d.now + ' ' : '') + 'The conversation goes on without it. Say so in a message if it may ask again.'],
-      }[d.card ? 'card' : d.state] || [''];
+      }[d.itself ? d.card ? 'without' : 'itself' : d.card ? 'card' : d.state] || [''];
       more.replaceChildren(text.trim() ? el('p', {class: 'dim'}, text) : '');
       ops.className = 'ops' + (keys.some(Boolean) ? '' : ' big');
       ops.replaceChildren(...keys.filter(Boolean), using && !here && may ? el('button', {class: 'b big', onclick: () => fullDesk(true)}, 'Full screen') : '');
@@ -3384,6 +3396,7 @@ function showNow() {
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
   else if (s.state === 'running' && c.online && deskOf(s.id)?.state === 'taken' && deskOf(s.id).wide) { kind = 'waits'; head = 'Waits for the desktop'; text = 'Goes on when it is free'; time = '' }
+  else if (s.state === 'running' && c.online && deskOf(s.id)?.itself) { kind = 'waits'; head = 'Paused'; text = deskGoes(s.id); time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = 'Not reachable'; text = `Goes on when ${c.name} is back`; time = '' }
   else if (s.limit) {
@@ -3431,7 +3444,7 @@ function showHeld(s) {
 // A time without a date is of today, so all is drawn again when the day changes.
 let day = new Date().toDateString();
 function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
-setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
+setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { if (deskOf(ses.id)?.itself) ses.desk?.fill(); showNow(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
 function setFocus(on) {
   keep('focus', on); ses.left.clear();
   // What you were reading stays where it was.
@@ -5683,7 +5696,7 @@ function deskSwitch() {
   const d = app.desk || {}, set = on => e => { deskSure = false; act('/app/desk', () => ({on}))(e) };
   if (!d.here) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use the desktop'), el('div', {class: 'dim sm'}, 'Sessions can only do this on Windows for now.')));
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use the desktop'),
-    el('div', {class: 'dim sm'}, d.on ? 'On. A session directly on this computer can ask to see the screen and to click and type. This counts for all accounts and folders, also new ones. Each task asks, for one program, unless you let a session use the computer: then it uses every program that Workmate allows, until you take that back or the session ends. Under Folders you can set an account to Never.' : 'Off. No model sees your screen.'),
+    el('div', {class: 'dim sm'}, d.on ? 'On. A session directly on this computer can ask to see the screen and to click and type. This counts for all accounts and folders, also new ones. Each task asks, for one program, unless you let a session use the computer: then it uses every program that Workmate allows, until you take that back or the session ends. When you use the mouse or keyboard it waits, and 10 seconds after your last touch it goes on by itself. Escape, pressed twice, stops it. Under Folders you can set an account to Never.' : 'Off. No model sees your screen.'),
     !d.on ? '' : d.busy ? el('div', {class: 'spin sm'}, 'DeskDive is being fetched') : d.problem ? el('div', {class: 'bad sm'}, d.problem) : el('div', {class: 'dim sm'}, 'DeskDive is ready.'),
     d.on && app.mode === 'sandbox' ? el('div', {class: 'dim sm'}, 'Now no session can, because agents only work in the sandbox on this computer.') : '',
     d.on ? el('div', {class: 'dim sm'}, 'A conversation with ChatGPT from before this was on cannot use it. Start a new one.') : ''),
