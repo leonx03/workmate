@@ -33,7 +33,7 @@ func ToldOutside(ev wire.Event, text string) string {
 			}
 		}
 		return strings.Join(parts, AskedText)
-	case ev.From != "" && ev.About > 0:
+	case ev.From != "" && ev.About > 0, ev.Pressed != "":
 		return unnamedSteps(text)
 	}
 	return text

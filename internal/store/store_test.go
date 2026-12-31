@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -2354,5 +2355,125 @@ func TestAStopOfATurnOfItsOwnIsKept(t *testing.T) {
 	add(wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
 	if x, _ := s.Session(id); x.Parked {
 		t.Error("what a person stopped goes on after an update")
+	}
+}
+
+// What a person missed is each step once, until it is asked again and open or answered, or they
+// write there.
+func TestMissed(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	n := int64(0)
+	boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	add := func(ev wire.Event) {
+		t.Helper()
+		n++
+		ev.Src, ev.N = "app", n
+		if _, err := s.Append(id, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(name, text string) {
+		t.Helper()
+		add(wire.Event{Kind: wire.Ask, ID: name, Tool: "Bash", Text: text})
+	}
+	leave := func(name, text string) {
+		t.Helper()
+		ask(name, text)
+		if _, is, _, err := s.AnswerAsk(id, Nobody(name)); !is || err != nil {
+			t.Fatal(name, is, err)
+		}
+	}
+	is := func(what string, vain bool, want ...string) {
+		t.Helper()
+		for _, when := range []string{"", ", read from disk again"} {
+			m, err := s.Missed(id)
+			got := []string{}
+			for _, x := range m.Left {
+				got = append(got, x.ID)
+				if e, _ := s.Events(id, x.Ask-1, x.Ask+1, 1); len(e) != 1 || e[0].ID != x.ID || e[0].Kind != wire.Ask {
+					t.Errorf("%s%s: the question of %s is not at %d", what, when, x.ID, x.Ask)
+				}
+			}
+			if !slices.Equal(got, want) || m.Vain != vain || m.Session.ID != id || err != nil {
+				t.Errorf("%s%s: %q, in vain %v, %v", what, when, got, m.Vain, err)
+			}
+			s = open(t, dir)
+		}
+	}
+	is("nothing", false)
+	leave("a", "make a")
+	leave("b", "make b")
+	is("two", true, "a", "b")
+	leave("a2", "make a")
+	is("missed once more", true, "b", "a2")
+	ask("a3", "make a")
+	is("asked again", true, "b")
+	add(wire.Event{Kind: wire.Answer, ID: "a3", By: "cancelled"})
+	is("and taken back", true, "b", "a2")
+	ask("a4", "make a")
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "a4", OK: true, By: "phone"})
+	is("asked again and approved", false, "b")
+	add(wire.Event{Kind: wire.Answer, ID: "a4", By: "cancelled"})
+	is("a yes that no agent heard", false, "b", "a2")
+	ask("b2", "make b")
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "b2", By: "phone"})
+	is("asked again and refused", false, "a2")
+	leave("b3", "make b")
+	is("missed after an answer", true, "a2", "b3")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "more", Text: "more", From: boss})
+	is("new work", false, "a2", "b3")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "r", Text: "a report", From: "kid", About: 2})
+	is("a report", false, "a2", "b3")
+	since, _ := s.Missed(id)
+	s.Append(id, wire.Event{Kind: wire.User, ID: "me", Text: "go", By: "phone", Via: boss})
+	is("a reply", false)
+	if now, _ := s.Missed(id); now.Since <= since.Since {
+		t.Errorf("since %d, and before that %d", now.Since, since.Since)
+	}
+	leave("c", "make c")
+	is("after the reply", true, "c")
+	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Archive, OK: true}, wire.Event{Kind: wire.Archive})
+	is("put away and back", true)
+	if _, err := s.Missed("nothing"); err != ErrUnknown {
+		t.Error(err)
+	}
+}
+
+// What a press says is made in the write itself, of how things are then. A no stores nothing.
+func TestAPressIsMadeWhenItIsStored(t *testing.T) {
+	s := open(t, t.TempDir())
+	boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "push"}, Nobody("q"))
+	press := func(name string, no error) ([]wire.Event, int) {
+		saw := -1
+		out, err := s.Press(id, wire.Event{Kind: wire.User, ID: name, Via: boss, By: "phone"}, func(m Missed, ev *wire.Event) error {
+			saw = len(m.Left)
+			ev.Text, ev.Pressed = "again: "+m.Left[0].Step, wire.PressedAsk
+			return no
+		})
+		if err != no {
+			t.Errorf("%s: %v", name, err)
+		}
+		return out, saw
+	}
+	last := func() int64 { x, _ := s.Session(id); return x.Last }
+	was := last()
+	if out, saw := press("a", io.EOF); out != nil || saw != 1 || last() != was {
+		t.Errorf("a no: %+v, %d", out, saw)
+	}
+	if out, saw := press("a", nil); len(out) != 1 || out[0].Text != "again: Bash: push" || out[0].Pressed != wire.PressedAsk || saw != 1 {
+		t.Errorf("%+v, %d", out, saw)
+	} else if MayJoin(out[0]) {
+		t.Error("it joins a turn that goes on")
+	}
+	if out, saw := press("a", nil); out != nil || saw != -1 || last() != was+1 {
+		t.Errorf("the same one again: %+v, %d", out, saw)
+	}
+	if list := s.Replies(id); len(list) != 1 || list[0].Pressed != wire.PressedAsk {
+		t.Errorf("%+v", list)
 	}
 }

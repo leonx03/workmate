@@ -158,7 +158,7 @@ func TestWhatWaitsInAPrivateSession(t *testing.T) {
 	hidden := n.thread(pc, outside, "", "o", "qwen")
 	n.happen(hidden, ask)
 	_, raw := n.under(outside)
-	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}],"replies":true}`; strings.TrimSpace(raw) != want {
+	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}],"held":[],"replies":true}`; strings.TrimSpace(raw) != want {
 		t.Errorf("%s\nnot\n%s", raw, want)
 	}
 
@@ -951,4 +951,743 @@ func TestAReplyStaysPrivate(t *testing.T) {
 	say(kid, map[string]any{"text": "SECRETREPLY", "via": boss, "account": "o", "model": "qwen"})
 	turn(kid, "SECRETANSWER")
 	reaches("a thread that goes home")
+}
+
+// ---- What a person missed, and what is locked ----
+
+func heldIn(t *testing.T, code int, raw string) []heldThread {
+	t.Helper()
+	var got struct{ Held []heldThread }
+	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || !strings.Contains(raw, `"held":[`) {
+		t.Fatal(code, raw)
+	}
+	return got.Held
+}
+
+func (q *quiet) held() []heldThread {
+	q.t.Helper()
+	code, raw := q.do("phone", "GET", "/api/sessions/"+q.boss+"/waiting", nil)
+	return heldIn(q.t, code, raw)
+}
+
+// holdsUp compares it: the title, what holds, what was missed, and how many more.
+func (q *quiet) holdsUp(what string, want ...string) {
+	q.t.Helper()
+	got := []string{}
+	for _, x := range q.held() {
+		line := q.name(x.Session)
+		for _, is := range []struct {
+			on   bool
+			word string
+		}{{x.Locked, "locked"}, {x.Alone, "alone"}, {x.Busy, "busy"}, {x.Private, "private"}} {
+			if is.on {
+				line += " " + is.word
+			}
+		}
+		for _, ev := range x.Missed {
+			line += "|" + ev.Text
+		}
+		if x.More > 0 {
+			line += fmt.Sprintf("|and %d", x.More)
+		}
+		if got = append(got, line); x.Mark == "" || x.Since == 0 {
+			q.t.Errorf("%s: %+v", what, x)
+		}
+	}
+	if !slices.Equal(got, want) {
+		q.t.Errorf("%s:\n%q\nnot\n%q", what, got, want)
+	}
+}
+
+// misses lets a session ask something that nobody answers.
+func (q *quiet) misses(id, text string) string {
+	q.t.Helper()
+	ask := q.asks(id, text)
+	q.later(tenMinutes)
+	if !q.s.store.WasLeft(id, ask) {
+		q.t.Fatalf("%s waits on", text)
+	}
+	return ask
+}
+
+// talks gives a session so many messages in a row that none came from a person, and lets it rest.
+func (q *quiet) talks(id, from string) {
+	q.t.Helper()
+	for q.session(id).Alone < maxAlone {
+		if _, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: from, By: "Workmate", Account: "c", Model: "m"}); err != nil {
+			q.t.Fatal(err)
+		}
+	}
+	q.takes(id)
+	for busy(q.session(id)) {
+		q.speaks(id, "it is so")
+	}
+}
+
+func (q *quiet) work(id string) {
+	q.t.Helper()
+	evs, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: q.session(id).Parent, By: wire.Coordinator, Account: "c", Model: "m"})
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	q.s.pushEvents(id, evs)
+	q.takes(id)
+}
+
+func TestWhatWasMissed(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.holdsUp("nothing")
+	ask := q.misses(one, "push")
+	q.holdsUp("at work", "one busy|push")
+	if x := q.held()[0]; !slices.Equal(x.Way, []string{one}) || x.Missed[0].ID != ask || x.Missed[0].Detail != "" || x.Missed[0].Src != "" || x.Missed[0].At == 0 || x.Since < x.Missed[0].At {
+		t.Errorf("%+v", x)
+	}
+	q.speaks(one, strings.Repeat("é", 700)+" the end")
+	q.holdsUp("at rest", "one locked|push")
+	if x := q.held()[0]; !strings.HasSuffix(x.Said, "é the end") || len([]rune(x.Said)) != maxLastSaid || x.Since != q.session(one).At {
+		t.Errorf("%d since %d: %s", len([]rune(x.Said)), x.Since, x.Said)
+	}
+	q.again()
+	q.holdsUp("after a new start", "one locked|push")
+
+	// New work lifts the lock, and what was missed stays.
+	q.work(one)
+	q.holdsUp("new work", "one busy|push")
+	q.speaks(one, "done")
+	q.holdsUp("its end", "one|push")
+
+	// The same step again: open, answered, or missed once more.
+	q.work(one)
+	ask = q.asks(one, "push")
+	q.holdsUp("asked again")
+	q.later(tenMinutes)
+	q.holdsUp("missed once more", "one busy|push")
+	for _, ok := range []bool{true, false} {
+		q.work(one)
+		if q.answer(one, q.asks(one, "push"), ok) != http.StatusNoContent {
+			t.Fatal("no answer")
+		}
+		q.holdsUp("asked again and answered")
+		q.work(one)
+		q.misses(one, "push")
+		q.holdsUp("and missed later", "one busy|push")
+	}
+	q.misses(one, "mail")
+	q.answer(one, q.asks(one, "look"), true)
+	q.ends(one)
+	q.holdsUp("an answer to another question lifts the lock", "one|push|mail")
+	for _, text := range []string{"a", "b", "c"} {
+		q.work(one)
+		q.misses(one, text)
+	}
+	q.ends(one)
+	q.holdsUp("more than a card shows", "one locked|push|mail|a|and 2")
+
+	q.replies(q.boss, one, "leave it")
+	q.holdsUp("a reply")
+	q.takes(one)
+	q.misses(one, "push")
+	q.speaks(one, "x")
+	q.write(one, "leave it")
+	q.holdsUp("a message there")
+}
+
+// What else holds a session, or ends it, is no lock. The questions stay until a person writes there or
+// puts it away.
+func TestWhatIsNotLocked(t *testing.T) {
+	q := newQuiet(t)
+	begin := func(role string) string {
+		id := q.thread(q.boss, role, "one")
+		q.takes(id)
+		q.misses(id, "push")
+		return id
+	}
+	away := func(id string) { q.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true}) }
+	id := begin("")
+	q.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	q.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	q.holdsUp("stopped", "one|push")
+	away(id)
+	q.holdsUp("put away")
+	q.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": false})
+	q.holdsUp("and back")
+
+	id = begin("")
+	q.speaks(id, "x")
+	q.off()
+	q.holdsUp("its computer is off", "one|push")
+	q.on()
+	q.holdsUp("and on", "one locked|push")
+	away(id)
+
+	id = begin("")
+	q.happen(id, wire.Event{Kind: wire.Done, Text: "a limit"})
+	if _, err := q.s.store.Append(id, wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "c", Kind: wire.Claude, At: 1, Goes: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if q.session(id).Limit == nil {
+		t.Fatalf("no limit: %+v", q.session(id))
+	}
+	q.holdsUp("at a limit", "one|push")
+	away(id)
+
+	id = begin(wire.Lead)
+	q.speaks(id, "x")
+	q.holdsUp("a lead", "one locked|push")
+	for _, x := range []struct{ state, want string }{{"busy", "one locked|push"}, {"done", "one|push"}} {
+		if _, err := q.s.store.Append(id, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "a", State: "done"}, {Text: "b", State: x.state}}}); err != nil {
+			t.Fatal(err)
+		}
+		q.holdsUp("a lead of which the last task is "+x.state, x.want)
+	}
+}
+
+// After too many messages without a person who leads is locked, at each depth and the coordinator
+// itself, and only a person lifts that.
+func TestLockedWithoutAPerson(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	deep := q.thread(lead, wire.Lead, "deep")
+	plain := q.thread(q.boss, "", "plain")
+	q.talks(plain, q.boss)
+	q.holdsUp("a session that leads nothing")
+	q.talks(deep, lead)
+	q.holdsUp("two levels down", "deep locked alone")
+	if x := q.held()[0]; !slices.Equal(x.Way, []string{lead, deep}) || x.Said != "it is so" || x.Since != q.session(deep).At {
+		t.Errorf("%+v", x)
+	}
+	q.again()
+	q.holdsUp("after a new start", "deep locked alone")
+	q.work(deep)
+	q.holdsUp("at work")
+	q.speaks(deep, "x")
+	q.holdsUp("new work does not lift it", "deep locked alone")
+	tasks := func(state string) {
+		if _, err := q.s.store.Append(deep, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "a", State: state}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks("done")
+	q.holdsUp("all its tasks are done")
+	tasks("todo")
+	q.replies(q.boss, deep, "go on")
+	q.ends(deep)
+
+	q.takes(lead)
+	q.misses(lead, "push")
+	q.talks(lead, q.boss)
+	q.takes(deep)
+	q.misses(deep, "mail")
+	q.speaks(deep, "x")
+	q.holdsUp("both reasons, and one that missed something", "lead locked alone|push", "deep locked|mail")
+	q.write(lead, "go on")
+	q.write(deep, "go on")
+	q.holdsUp("a message there")
+
+	q.talks(q.boss, lead)
+	q.holdsUp("the coordinator itself", "coordinator in /w locked alone")
+	if x := q.held()[0]; x.Session != q.boss || x.Way == nil || len(x.Way) != 0 {
+		t.Errorf("%+v", x)
+	}
+	q.write(q.boss, "go on")
+	q.holdsUp("a message there")
+}
+
+// Of a private thread comes out that it waits, and nothing else. What an outside thread asked or
+// said when it was at home does not come out either.
+func TestWhatIsHeldInAPrivateSession(t *testing.T) {
+	n, pc := supervisorNet(t)
+	outside, home := n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
+	turn := func(id string, evs ...wire.Event) {
+		t.Helper()
+		for _, p := range n.srv.store.Pending(id) {
+			n.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(p), OK: true})
+		}
+		n.happen(id, evs...)
+	}
+	miss := func(id, name, text string) {
+		t.Helper()
+		ev := question(name, text)
+		ev.Why = "It wants SECRET"
+		turn(id, ev)
+		if _, err := n.srv.store.Append(id, store.Nobody(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(boss string) (string, []heldThread) {
+		t.Helper()
+		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
+		return strings.TrimSpace(raw), heldIn(t, code, raw)
+	}
+	hidden := n.thread(pc, outside, "", "o", "qwen")
+	miss(hidden, "q", "open SECRET")
+	only := `{"asks":[],"held":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true}],"replies":true}`
+	if raw, _ := get(outside); raw != only {
+		t.Errorf("at work: %s", raw)
+	}
+	turn(hidden, wire.Event{Kind: wire.Text, Text: "SECRET"}, wire.Event{Kind: wire.Done})
+	if raw, _ := get(outside); raw != only {
+		t.Errorf("at rest: %s", raw)
+	}
+
+	open := n.thread(pc, home, "", "o", "qwen")
+	miss(open, "q", "open SECRET")
+	turn(open, wire.Event{Kind: wire.Text, Text: "SECRET"}, wire.Event{Kind: wire.Done})
+	if _, list := get(home); len(list) != 1 || list[0].Private || len(list[0].Missed) != 1 || list[0].Missed[0].Detail != "all of open SECRET" || list[0].Said != "SECRET" || !list[0].Locked {
+		t.Errorf("for a coordinator at home: %+v", list)
+	}
+
+	// New work took it outside, and that is no word of a person.
+	if _, err := n.srv.store.Append(hidden, wire.Event{Kind: wire.User, ID: "out", Text: "go on", From: outside, By: wire.Coordinator, Account: "c", Model: "big"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, list := get(outside)
+	if lacks(t, "outside now", raw, "SECRET"); len(list) != 1 || list[0].Private || len(list[0].Missed) != 0 || list[0].More != 1 || list[0].Said != "" || list[0].Mark == "" {
+		t.Errorf("%+v", list)
+	}
+	miss(hidden, "q2", "ls")
+	turn(hidden, wire.Event{Kind: wire.Text, Text: "It is open"}, wire.Event{Kind: wire.Done})
+	raw, list = get(outside)
+	if lacks(t, "with a question from outside", strings.ReplaceAll(raw, "It wants SECRET", ""), "SECRET"); len(list) != 1 || len(list[0].Missed) != 1 || list[0].Missed[0].Text != "ls" || list[0].More != 1 || list[0].Said != "It is open" {
+		t.Errorf("%+v", list)
+	}
+}
+
+// ---- Go on and Ask again ----
+
+// card is what the page has of one session.
+func (q *quiet) card(id string) heldThread {
+	q.t.Helper()
+	list := q.held()
+	i := slices.IndexFunc(list, func(x heldThread) bool { return x.Session == id })
+	if i < 0 {
+		q.t.Fatalf("%s is not there: %+v", q.name(id), list)
+	}
+	return list[i]
+}
+
+// goOn presses the button of a card.
+func (q *quiet) goOn(peer, id, mark string) (int, string) {
+	q.t.Helper()
+	body := map[string]any{"goOn": mark, "shows": wire.ShowsAnswers}
+	if id != q.boss {
+		body["via"] = q.boss
+	}
+	return q.do(peer, "POST", "/api/sessions/"+id+"/messages", body)
+}
+
+func (q *quiet) pressed(id string) (list []wire.Event) {
+	q.s.store.Walk(id, func(ev wire.Event) {
+		if ev.Pressed != "" {
+			list = append(list, ev)
+		}
+	})
+	return list
+}
+
+// Ask again lets the thread ask once more, and does nothing else: no step runs, and the yes to the
+// new question counts for that one alone.
+func TestGoOnAfterWhatWasMissed(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	old, second := q.misses(one, "push"), q.misses(one, "mail\nit")
+	q.speaks(one, "I left it out")
+	answers(q.l)
+	mark := q.card(one).Mark
+	if code, why := q.goOn("phone", one, mark); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	got := q.pressed(one)
+	if len(got) != 1 || got[0].Pressed != wire.PressedAsk || got[0].Via != q.boss || got[0].By != "phone" || got[0].From != "" || !got[0].Reply() || !got[0].Shows {
+		t.Fatalf("%+v", got)
+	}
+	inOrder(t, "the message", got[0].Text, "from a button in Workmate that the user pressed; they wrote nothing with it", "nobody answered:\n- Bash: push\n- Bash: mail it\n", "That was no approval, and this is none either.", "ask for it again now", "Leave out what is not needed any more.")
+	lacks(t, "the message", got[0].Text, "What could not reach you")
+
+	// Nothing is approved, and the old questions stay as they ended.
+	nothing := func(what string) {
+		t.Helper()
+		q.s.store.Walk(one, func(ev wire.Event) {
+			if ev.Kind == wire.Answer && ev.OK {
+				t.Errorf("%s: a yes: %+v", what, ev)
+			}
+		})
+		if list := answers(q.l); len(list) > 0 {
+			t.Errorf("%s: the app got %+v", what, list)
+		}
+		for _, ask := range []string{old, second} {
+			if code := q.answer(one, ask, true); code != http.StatusConflict {
+				t.Errorf("%s: a late yes gives %d", what, code)
+			}
+		}
+	}
+	nothing("after the press")
+	q.holdsUp("after the press")
+	if code, why := q.goOn("phone", one, mark); code != http.StatusConflict || !strings.Contains(why, "changed here meanwhile") || len(q.pressed(one)) != 1 {
+		t.Errorf("a second press: %d %s", code, why)
+	}
+
+	// The same step is a question again, and open. One yes counts once.
+	q.takes(one)
+	ask := q.asks(one, "push")
+	q.left("asked again", one, ask, false)
+	nothing("asked again")
+	if code, raw := q.do("phone", "GET", "/api/sessions/"+q.boss+"/waiting", nil); code != 200 || !strings.Contains(raw, `"id":"`+ask+`"`) {
+		t.Errorf("it is not in the same list: %d %s", code, raw)
+	}
+	if code := q.answer(one, ask, true); code != http.StatusNoContent {
+		t.Fatal(code)
+	}
+	if list := answers(q.l); len(list) != 1 || list[0].ID != ask || !list[0].OK || list[0].Keep != "" {
+		t.Errorf("%+v", list)
+	}
+	if code := q.answer(one, ask, true); code != http.StatusConflict {
+		t.Errorf("a second yes: %d", code)
+	}
+	ask = q.asks(one, "push")
+	q.left("the next equal step", one, ask, false)
+	q.later(tenMinutes)
+	q.left("it is still led by its coordinator", one, ask, true)
+	if x := q.session(one); x.Asker != q.boss || x.Wrote {
+		t.Errorf("it went away from its coordinator: %+v", x)
+	}
+	q.speaks(one, "pushed")
+	list := q.reports(q.boss, one)
+	if len(list) != 2 {
+		t.Fatalf("%d reports: %q", len(list), list)
+	}
+	inOrder(t, "the report", list[1], "The user pressed Ask again there, from this conversation. They wrote nothing with it, and it approved nothing.", "pushed")
+	lacks(t, "the report", list[1], "ask for it again now", wroteThere)
+}
+
+// A press counts for what the person saw. If that changed, nothing is sent.
+func TestGoOnAfterSomethingChanged(t *testing.T) {
+	for what, change := range map[string]func(q *quiet, id string){
+		"a person replied":      func(q *quiet, id string) { q.replies(q.boss, id, "leave it") },
+		"a person wrote there":  func(q *quiet, id string) { q.write(id, "leave it") },
+		"another one is missed": func(q *quiet, id string) { q.work(id); q.misses(id, "mail") },
+		"it asks again":         func(q *quiet, id string) { q.work(id); q.asks(id, "push") },
+		"it was answered": func(q *quiet, id string) {
+			q.work(id)
+			q.answer(id, q.asks(id, "push"), false)
+		},
+	} {
+		q := newQuiet(t)
+		one := q.thread(q.boss, "", "one")
+		q.takes(one)
+		q.misses(one, "push")
+		q.speaks(one, "x")
+		mark := q.card(one).Mark
+		change(q, one)
+		last := q.session(one).Last
+		if code, why := q.goOn("phone", one, mark); code != http.StatusConflict || why != "Something changed here meanwhile, so nothing was sent." || q.session(one).Last != last {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+	}
+
+	// What does not change the question changes nothing for the press: new work, its end, a new start.
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.misses(one, "push")
+	mark := q.card(one).Mark
+	q.speaks(one, "x")
+	q.work(one)
+	q.again()
+	if code, why := q.goOn("phone", one, mark); code != http.StatusNoContent {
+		t.Errorf("at work: %d %s", code, why)
+	}
+
+	// The same press that comes twice is one message.
+	q.ends(one)
+	q.work(one)
+	q.misses(one, "push")
+	body := map[string]any{"id": "press1press1", "goOn": q.card(one).Mark, "via": q.boss}
+	for range 2 {
+		q.must("phone", "POST", "/api/sessions/"+one+"/messages", body)
+	}
+	if n := len(q.pressed(one)); n != 2 {
+		t.Errorf("%d messages", n)
+	}
+	// At work it waits for the end of the turn, also with an app that lets a message of a person join.
+	q.l.hello.Joins = true
+	for _, ev := range q.s.store.Pending(one) {
+		if ev.Pressed != "" && store.MayJoin(ev) {
+			t.Error("it joins the turn that goes on")
+		}
+	}
+}
+
+func TestWhatGoesWithGoOn(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	one := q.thread(lead, "", "one")
+	other := q.begin("", wire.Coordinator, "/w", "c")
+	q.takes(one)
+	q.misses(one, "push")
+	q.speaks(one, "x")
+	mark := q.card(one).Mark
+	for what, x := range map[string]struct {
+		to   string
+		body map[string]any
+		want int
+	}{
+		"words":                   {one, map[string]any{"via": q.boss, "text": "yes, push"}, 400},
+		"files":                   {one, map[string]any{"via": q.boss, "files": []string{"a"}}, 400},
+		"again":                   {one, map[string]any{"via": q.boss, "again": 2}, 400},
+		"an answer":               {one, map[string]any{"via": q.boss, "answers": "c1"}, 400},
+		"not from a coordinator":  {one, map[string]any{}, 400},
+		"a lead by itself":        {lead, map[string]any{}, 400},
+		"from its lead":           {one, map[string]any{"via": lead}, 409},
+		"from another one":        {one, map[string]any{"via": other}, 409},
+		"nothing waits there":     {lead, map[string]any{"via": q.boss}, 409},
+		"the coordinator as well": {q.boss, map[string]any{}, 409},
+	} {
+		x.body["goOn"] = mark
+		last := q.session(x.to).Last
+		if code, why := q.do("phone", "POST", "/api/sessions/"+x.to+"/messages", x.body); code != x.want || q.session(x.to).Last != last {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+	}
+	q.off()
+	if code, why := q.goOn("phone", one, mark); code != http.StatusConflict || !strings.Contains(why, "not reachable") {
+		t.Errorf("its computer is off: %d %s", code, why)
+	}
+	q.on()
+	if code, why := q.goOn("phone", one, mark); code != http.StatusNoContent {
+		t.Errorf("two levels down: %d %s", code, why)
+	}
+}
+
+// Only a press of a person counts: on a linked device that may approve, and in the window of a
+// computer that runs agents, unless a session has the desktop there.
+func TestWhoMayPressGoOn(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	press := func(what, peer string, want int, says string) {
+		t.Helper()
+		q.ends(one)
+		q.work(one)
+		q.misses(one, "push")
+		q.speaks(one, "x")
+		mark, n := q.card(one).Mark, len(q.pressed(one))
+		code, why := q.goOn(peer, one, mark)
+		if code != want || !strings.Contains(why, says) {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+		if got := len(q.pressed(one)) - n; got != 1 && want == http.StatusNoContent || got != 0 && want != http.StatusNoContent {
+			t.Errorf("%s: %d messages", what, got)
+		}
+	}
+	press("a phone", "phone", http.StatusNoContent, "")
+	press("the window", "pc", http.StatusNoContent, "")
+	q.s.setDesk(q.pc, one, wire.Desktop{Program: "x", State: wire.DeskLive})
+	if !q.s.desks.usedOn(q.pc) {
+		t.Fatal("the test does not use the desktop")
+	}
+	press("the window while a session uses the desktop", "pc", http.StatusForbidden, "could press this itself")
+	press("a phone meanwhile", "phone", http.StatusNoContent, "")
+	q.s.setDesk(q.pc, one, wire.Desktop{})
+	press("the window after that", "pc", http.StatusNoContent, "")
+	press("a device that is not linked", "stranger", http.StatusForbidden, "")
+
+	// A press that no agent got can be sent again, from the same places.
+	q.ends(one)
+	q.work(one)
+	q.misses(one, "push")
+	q.speaks(one, "x")
+	if code, why := q.goOn("phone", one, q.card(one).Mark); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	list := q.pressed(one)
+	last := list[len(list)-1]
+	q.happen(one, wire.Event{Kind: wire.Got, ID: wire.Has + store.CommandID(last), OK: true}, wire.Event{Kind: wire.Got, ID: store.CommandID(last)}, wire.Event{Kind: wire.Done})
+	again := map[string]any{"again": last.Seq, "via": q.boss}
+	q.s.setDesk(q.pc, one, wire.Desktop{Program: "x", State: wire.DeskLive})
+	for peer, want := range map[string]int{"pc": http.StatusForbidden, "stranger": http.StatusForbidden} {
+		if code, why := q.do(peer, "POST", "/api/sessions/"+one+"/messages", again); code != want || len(q.pressed(one)) != len(list) {
+			t.Errorf("sent again by %s: %d %s", peer, code, why)
+		}
+	}
+	q.must("phone", "POST", "/api/sessions/"+one+"/messages", again)
+	if got := q.pressed(one); len(got) != len(list)+1 || got[len(list)].Again != last.Seq {
+		t.Errorf("sent again: %+v", got)
+	}
+
+	// A browser beside agents: it has the address of the computer, and no key.
+	n, pc := supervisorNet(t)
+	n.join("browser", "")
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	kid := n.thread(pc, boss, "", "c", "big")
+	n.happen(kid, question("q", "push"))
+	n.srv.store.Append(kid, store.Nobody("q"))
+	code, raw := n.text("browser", "GET", "/api/sessions/"+boss+"/waiting", nil)
+	mark := heldIn(t, code, raw)[0].Mark
+	at := n.session(kid).Last
+	for _, id := range []string{"", "press1press1"} {
+		if code, why := n.text("browser", "POST", "/api/sessions/"+kid+"/messages", map[string]any{"id": id, "goOn": mark, "via": boss}); code != http.StatusForbidden || !strings.Contains(why, "Workmate window") || n.session(kid).Last != at {
+			t.Errorf("a browser there: %d %s", code, why)
+		}
+	}
+	if code, why := n.text("browser", "POST", "/api/sessions/"+kid+"/messages", map[string]any{"text": "x", "via": boss}); code != http.StatusNoContent {
+		t.Errorf("a reply from there stays as it was: %d %s", code, why)
+	}
+}
+
+func TestNoAgentLetsAnotherGoOn(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.misses(one, "push")
+	q.speaks(one, "x")
+	mark, was := q.card(one).Mark, q.session(one)
+	for _, do := range []string{"", "message", "goOn", "waiting", "look", "read", "reply"} {
+		q.do("pc", "POST", "/api/app/lead", map[string]any{"session": q.boss, "do": do, "to": one, "goOn": mark, "via": q.boss, "pressed": wire.PressedAsk})
+		q.do("pc", "POST", "/api/app/lead", map[string]any{"session": one, "do": do, "to": q.boss, "goOn": mark, "via": q.boss})
+	}
+	q.happen(one, wire.Event{Kind: wire.User, ID: "m", Text: "go on", By: "phone", Via: q.boss, Pressed: wire.PressedAsk})
+	q.happen(q.boss, wire.Event{Kind: wire.Told, Told: &wire.ReplyMark{Session: one, Seq: 2, Pressed: wire.PressedAsk}})
+	if now := q.session(one); now.Last != was.Last || len(q.pressed(one)) != 0 || len(q.toldOf(q.boss)) != 0 {
+		t.Errorf("%+v", now)
+	}
+	q.holdsUp("it waits on", "one locked|push")
+
+	// With work it is a message of the coordinator like any other, and the lock on what was missed stays.
+	if code, why := q.do("pc", "POST", "/api/app/lead", map[string]any{"session": q.boss, "do": "send", "to": one, "text": "try it", "goOn": mark, "via": q.boss, "pressed": wire.PressedAsk}); code != http.StatusOK {
+		t.Fatal(code, why)
+	}
+	if len(q.pressed(one)) != 0 {
+		t.Error("a model pressed it")
+	}
+	q.holdsUp("after work", "one busy|push")
+}
+
+// The conversation of the coordinator says that it was a press, with none of the words of Workmate.
+// What a model finds there of the coordinator itself is no word of the user.
+func TestTheMarkOfAPress(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	marks := func() (out []string) {
+		_, raw := q.do("phone", "GET", "/api/sessions/"+q.boss+"/events?own=1", nil)
+		var got struct{ Events []wire.Event }
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range got.Events {
+			if m := ev.Told; m != nil {
+				out = append(out, strings.Join([]string{m.Pressed, m.How, ev.Text}, "|"))
+			}
+		}
+		return out
+	}
+	q.talks(lead, q.boss)
+	q.goOn("phone", lead, q.card(lead).Mark)
+	q.takes(lead)
+	q.speaks(lead, "I go on")
+	q.work(lead)
+	q.misses(lead, "push")
+	q.goOn("phone", lead, q.card(lead).Mark)
+	want := []string{"on||", "on|done|I go on", "ask||"}
+	if got := marks(); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	q.again()
+	if got := marks(); !slices.Equal(got, want) {
+		t.Errorf("after a new start: %q", got)
+	}
+
+	q.talks(q.boss, lead)
+	if code, why := q.goOn("phone", q.boss, q.card(q.boss).Mark); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	q.takes(q.boss)
+	got := q.pressed(q.boss)
+	if len(got) != 1 || got[0].Pressed != wire.PressedOn || got[0].Via != "" || got[0].Text != "The user lets you go on. What could not reach you comes after this message." {
+		t.Fatalf("%+v", got)
+	}
+	if _, err := q.s.saidBy(q.session(q.boss), "The user lets you go on."); err == nil {
+		t.Error("a press counts as words of the user")
+	}
+}
+
+// A question from a local model is in no text for an outside one, and a private thread is not
+// pressed from the conversation of an outside coordinator.
+func TestGoOnStaysPrivate(t *testing.T) {
+	n, pc := supervisorNet(t)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	kid := n.thread(pc, boss, "", "o", "qwen")
+	miss := func(name, text string) {
+		t.Helper()
+		n.happen(kid, question(name, text))
+		if _, err := n.srv.store.Append(kid, store.Nobody(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	press := func(mark string) (int, string) {
+		return n.text("phone", "POST", "/api/sessions/"+kid+"/messages", map[string]any{"goOn": mark, "via": boss})
+	}
+	n.takes(kid)
+	miss("q", "open SECRET")
+	m, err := n.srv.store.Missed(kid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := n.session(kid).Last
+	for _, mark := range []string{holdsOf(m).mark, "x"} { // the first is what the page never got
+		if code, why := press(mark); code != http.StatusConflict || !strings.Contains(why, "local model") || strings.Contains(why, "SECRET") || n.session(kid).Last != last {
+			t.Errorf("a private thread: %d %s", code, why)
+		}
+	}
+
+	// New work takes it outside.
+	n.happen(kid, wire.Event{Kind: wire.Done})
+	if _, err := n.srv.store.Append(kid, wire.Event{Kind: wire.User, ID: "out", Text: "go on", From: boss, By: wire.Coordinator, Account: "c", Model: "big"}); err != nil {
+		t.Fatal(err)
+	}
+	n.takes(kid)
+	miss("q2", "ls")
+	card := func() string {
+		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
+		return heldIn(t, code, raw)[0].Mark
+	}
+	if code, why := press(card()); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	text := ""
+	n.srv.store.Walk(kid, func(ev wire.Event) {
+		if ev.Pressed != "" {
+			text = ev.Text
+		}
+	})
+	inOrder(t, "the message", text, "- Bash: ls\n", "- 1 more, from when this session was on a local model")
+	lacks(t, "the message", text, "SECRET")
+
+	// One that a local model did not get does not go to an outside one by Send again.
+	kid = n.thread(pc, boss, "", "o", "qwen")
+	n.takes(kid)
+	miss("q3", "open SECRET")
+	m, _ = n.srv.store.Missed(kid)
+	own := wire.Event{Kind: wire.User, ID: "pressed", By: "phone", Pressed: wire.PressedAsk, Account: "o", Model: "qwen", Own: true, Text: goOnText(m, true)}
+	if !strings.Contains(own.Text, "open SECRET") {
+		t.Fatalf("a local model does not hear what it asked: %s", own.Text)
+	}
+	n.happen(kid, wire.Event{Kind: wire.Done})
+	evs, err := n.srv.store.Append(kid, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.happen(kid, wire.Event{Kind: wire.Got, ID: "has:user:pressed", OK: true}, wire.Event{Kind: wire.Got, ID: "user:pressed"}, wire.Event{Kind: wire.Done})
+	body := map[string]any{"again": evs[0].Seq, "account": "c", "model": "big", "share": true}
+	if code, why := n.text("phone", "POST", "/api/sessions/"+kid+"/messages", body); code != http.StatusConflict || !strings.Contains(why, "local model") {
+		t.Errorf("sent again to an outside model: %d %s", code, why)
+	}
+	if code, why := n.text("phone", "POST", "/api/sessions/"+kid+"/messages", map[string]any{"again": evs[0].Seq}); code != http.StatusNoContent {
+		t.Errorf("sent again where it was: %d %s", code, why)
+	}
+	if ev := n.last(kid); ev.Pressed != wire.PressedAsk || ev.Again != evs[0].Seq {
+		t.Errorf("%+v", ev)
+	}
 }

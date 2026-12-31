@@ -4066,3 +4066,61 @@ func TestAReplyIsOnlyForWhoLeads(t *testing.T) {
 		}
 	}
 }
+
+// Whatever a person says to one that heard nothing any more, what it missed comes right behind it, each
+// once: the ends of work, and those of merges.
+func TestWhatALockedSupervisorMissed(t *testing.T) {
+	for what, say := range map[string]func(q *quiet, id string){
+		"Go on": func(q *quiet, id string) {
+			if code, why := q.goOn("phone", id, q.card(id).Mark); code != http.StatusNoContent {
+				q.t.Fatal(code, why)
+			}
+		},
+		"a message there": func(q *quiet, id string) { q.write(id, "go on") },
+		"a reply":         func(q *quiet, id string) { q.replies(q.boss, id, "go on") },
+	} {
+		for _, role := range []string{wire.Lead, wire.Coordinator} {
+			if role == wire.Coordinator && what == "a reply" {
+				continue
+			}
+			q := newQuiet(t)
+			id := q.boss
+			if role == wire.Lead {
+				id = q.begin(q.boss, wire.Lead, "/w", "c")
+			}
+			q.ends(q.begin(id, "", "/w", "c", 3))
+			land := q.waits(id, 3)
+			q.ends(id)
+			one, two := q.begin(id, "", "/w", "c"), q.begin(id, "", "/w", "c")
+			q.talks(id, two)
+			q.speaks(one, "one is done")
+			q.speaks(two, "two is done")
+			q.over(id, land, wire.LandMerged, "")
+			q.ends(id)
+			if lands, _ := q.told(id); len(lands)+len(q.reports(id, one))+len(q.reports(id, two)) != 0 {
+				t.Fatalf("%s, %s: it heard something while it was locked", what, role)
+			}
+			at := q.session(id).Last
+			say(q, id)
+			evs, err := q.s.store.Events(id, at, 0, 100)
+			if err != nil || len(evs) == 0 || evs[0].Kind != wire.User || evs[0].From != "" {
+				t.Fatalf("%s, %s: %+v %v", what, role, evs, err)
+			}
+			once := func(when string) {
+				t.Helper()
+				a, b := q.reports(id, one), q.reports(id, two)
+				if len(a) != 1 || len(b) != 1 || !strings.Contains(a[0], "one is done") || !strings.Contains(b[0], "two is done") {
+					t.Errorf("%s, %s, %s: %q %q", what, role, when, a, b)
+				}
+				q.hears(id, what+", "+role+", "+when, 1, "me/shop#3 was merged")
+			}
+			once("before its turn ends")
+			q.ends(id)
+			q.again()
+			once("later")
+			if role == wire.Lead && q.session(id).Asker != q.boss && what != "a message there" {
+				t.Errorf("%s: it went away from its coordinator", what)
+			}
+		}
+	}
+}

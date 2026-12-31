@@ -469,10 +469,14 @@ func (s *Server) replied(me, x wire.Session) string {
 	if len(list) == 0 || private(me, x) || x.Asker == "" || list[len(list)-1].Seq <= s.store.Heard(x.Asker, x.ID) {
 		return ""
 	}
+	did := "wrote"
+	if list[len(list)-1].Pressed != "" {
+		did = "pressed a button"
+	}
 	if via := list[len(list)-1].Via; x.Asker == me.ID {
-		return "\n  the user wrote there from " + conversationOf(me, via) + ", and the report will say what"
+		return "\n  the user " + did + " there from " + conversationOf(me, via) + ", and the report will say what"
 	} else if via == me.ID {
-		return "\n  the user wrote there from this conversation, and the session that leads it gets the report"
+		return "\n  the user " + did + " there from this conversation, and the session that leads it gets the report"
 	}
 	return ""
 }
@@ -1325,12 +1329,7 @@ func (s *Server) passOn(id, why string) {
 		return
 	}
 	if x.Role != "" {
-		// What it could not hear before, it perhaps can now.
-		for _, y := range s.workOf(id) {
-			if !busy(y) && !y.Archived && !(y.Limit == nil && y.Role != "" && s.out(y)) {
-				s.tellOf(y, "")
-			}
-		}
+		s.tellMissed(id)
 		if x, err = s.store.Session(id); err != nil || busy(x) || x.Limit == nil && s.out(x) {
 			return
 		}
@@ -1347,6 +1346,27 @@ func (s *Server) passOn(id, why string) {
 		if man, err := s.store.Session(x.Asker); err == nil && s.out(man) { // the coordinator hears of it with the rest
 			s.heardAbove(x)
 		}
+	}
+}
+
+// tellMissed tells a supervisor what it could not hear before, and perhaps can now. It needs reports.
+func (s *Server) tellMissed(id string) {
+	for _, y := range s.workOf(id) {
+		if !busy(y) && !y.Archived && !(y.Limit == nil && y.Role != "" && s.out(y)) {
+			s.tellOf(y, "")
+		}
+	}
+}
+
+// hearsAgain is for one that heard nothing any more until a person said something there. It is at work
+// with that now, and what it missed comes right behind it.
+func (s *Server) hearsAgain(x wire.Session) {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	defer s.pushHeard()
+	s.tellMissed(x.ID)
+	if l := s.linkOf(x.Computer); l != nil {
+		s.tellLandings(l)
 	}
 }
 
@@ -2103,6 +2123,13 @@ func turnsText(me wire.Session, list []turnSaid) (text string, wrote int) {
 		}
 		if t.reply && t.again {
 			parts = append(parts, wentOnWith)
+		} else if button := map[string]string{wire.PressedAsk: "Ask again", wire.PressedOn: "Go on"}[t.first.Pressed]; t.reply && button != "" {
+			parts = append(parts, "The user pressed "+button+" there, from "+conversationOf(me, t.via)+". They wrote nothing with it, and it approved nothing.")
+			if t.never || t.undone {
+				parts = append(parts, "(It ended before it did anything with that.)")
+				continue
+			}
+			parts = append(parts, "It said to that:")
 		} else if t.reply {
 			wrote++
 			if t.never {
