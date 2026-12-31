@@ -32,8 +32,8 @@ func sends(t *testing.T, list ...presses) {
 	}
 }
 
-// mouseTo brings the mouse to a pixel of the first screen. How far a move goes that says only
-// how much is up to Windows: a small one can come to nothing.
+// mouseTo brings the mouse to a pixel of the first screen. How many pixels a move makes that
+// says only how much is up to Windows.
 func mouseTo(x, y int) presses {
 	wide, _, _ := sizeOf.Call(0)
 	high, _, _ := sizeOf.Call(1)
@@ -83,10 +83,10 @@ func TestWindowsPerson(t *testing.T) {
 			}
 		}
 	}
-	came := func(p *Person, after time.Time) bool {
+	came := func(p *Person, since time.Time) bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return p.any.After(after)
+		return !p.any.Before(since) // the clock goes in steps, so it can be the same time
 	}
 	const f24 = 0x87
 	listens := func(h *hooks) *Person {
@@ -148,17 +148,15 @@ func TestWindowsPerson(t *testing.T) {
 	madeMouse, madeKey = 0, 0
 	p = listens(&hooks{})
 	t.Cleanup(func() { p.Close(); madeMouse, madeKey = wasMouse, wasKey })
-	was, at = p.Last(), time.Now()
-	sends(t, mouseTo(402, 400))
-	in("the small move", func() bool { return came(p, at) })
-	if time.Sleep(3 * looksEvery); !p.Last().Equal(was) {
-		t.Error("a mouse that hardly moves counts as a person")
+	for name, x := range map[string]presses{"two pixels": mouseTo(402, 400), "the least there is": mouse(1, 0, 1)} {
+		time.Sleep(moment)
+		was, at = p.Last(), time.Now()
+		sends(t, x)
+		in("Windows calls for "+name, func() bool { return came(p, at) })
+		if time.Sleep(5 * looksEvery); !p.Last().Equal(was) {
+			t.Errorf("a mouse that moves %s counts as a person", name)
+		}
 	}
-	time.Sleep(moment)
-	was, at = p.Last(), time.Now()
-	sends(t, mouse(1, 0, 1)) // Windows decides what comes of this, so it is only told
-	time.Sleep(5 * looksEvery)
-	t.Logf("less than a pixel: Windows calls %v, knows of input %v later, a person %v", came(p, at), Used().Sub(at), !p.Last().Equal(was))
 	for name, x := range map[string][]presses{"a move": {mouseTo(300, 400)}, "a key": {keyPress(f24, false), keyPress(f24, true)}} {
 		time.Sleep(moment)
 		at = time.Now()
