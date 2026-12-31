@@ -124,6 +124,10 @@ func look(w windows.HWND) Window {
 	var r windows.Rect
 	if ok, _, _ := getWindowRect.Call(uintptr(w), uintptr(unsafe.Pointer(&r))); ok != 0 {
 		out.Bounds = Rect{int(r.Left), int(r.Top), int(r.Right - r.Left), int(r.Bottom - r.Top)}
+		out.Shows = out.Bounds
+	}
+	if windows.DwmGetWindowAttribute(w, windows.DWMWA_EXTENDED_FRAME_BOUNDS, unsafe.Pointer(&r), uint32(unsafe.Sizeof(r))) == nil && r.Right > r.Left && r.Bottom > r.Top {
+		out.Shows = Rect{int(r.Left), int(r.Top), int(r.Right - r.Left), int(r.Bottom - r.Top)}
 	}
 	in := out.Process // of the program itself
 	exe := exeOf(in)

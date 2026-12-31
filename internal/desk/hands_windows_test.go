@@ -316,6 +316,48 @@ func handsWork(t *testing.T, knows bool) {
 	p.soon("a window that is kept out of pictures is not in it, and what is behind it is", func() bool { return shade(t, sees(), mid[0], mid[1]) > 200 })
 	dark.stop()
 
+	// Each pixel, for a step that waits for a yes. The caret of the window blinks meanwhile.
+	puts := func(text string) { // with the caret behind the number
+		p.write(text)
+		p.asks(0x00b1, 8, 8) // EM_SETSEL
+	}
+	still := func(text string) *Still {
+		t.Helper()
+		puts(text)
+		w := look(p.w)
+		all, pic, err := Settle(t.Context(), h, w.Shows.Both(sees().Bounds), 700*time.Millisecond, 3*time.Second, func() (Picture, error) { return h.Look(t.Context(), b) })
+		if err != nil || len(pic.JPEG) == 0 {
+			t.Fatalf("it never rests: %v", err)
+		}
+		return all
+	}
+	is := func(s *Still) (same bool) {
+		t.Helper()
+		for end := time.Now().Add(1400 * time.Millisecond); !same && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			var err error
+			if same, err = s.Is(t.Context(), h); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return same
+	}
+	for was, now := range map[string]string{"Pay 1031 now": "Pay 1081 now", "Pay 1081 now": "Pay 1001 now", "Pay 1001 now": "Pay 1101 now"} {
+		began := time.Now()
+		s := still(was)
+		took := time.Since(began)
+		if !is(s) || !is(s) || s.caret.Empty() {
+			t.Errorf("%q is not as it was, with a caret at %v", was, s.caret)
+		}
+		if puts(now); is(s) {
+			t.Errorf("%q counts as %q", now, was)
+		}
+		if puts(was); !is(s) {
+			t.Errorf("%q is not as it was once it is back", was)
+		}
+		t.Logf("a window of %+v rests after %v, with a caret at %v, and one digit of it is seen", s.part, took, s.caret)
+	}
+	p.write("")
+
 	// Text and keys.
 	const text = "Dear reader,\nthis costs \u20ac 5, or \u00e9\u00e9n \u2014 \U0001F600.\tEnd of a line that is longer than one piece\nAnd THE last?"
 	does(Step{Do: Type, Text: text})

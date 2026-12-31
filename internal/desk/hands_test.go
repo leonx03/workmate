@@ -68,6 +68,15 @@ func (m *madeUpWindows) Shot(_ Rect, w, h int) (b []byte, err error) {
 	})
 	return b, nil
 }
+func (m *madeUpWindows) Raw(part Rect, each func([]byte) error) error {
+	strip := make([]byte, part.Width*part.Height*4)
+	m.set(func() {
+		if m.strips = append(m.strips, part); m.paints != nil {
+			m.paints(part, strip)
+		}
+	})
+	return each(strip)
+}
 func (m *madeUpWindows) Key(name string) ([]uint16, bool) {
 	known := map[string][]uint16{"ctrl": {0x11}, "shift": {0x10}, "alt": {0x12}, "enter": {enterKey}, "s": {'S'}, "S": {0x10, 'S'}, "f4": {0x73}, "delete": {0x2e}}
 	c, ok := known[name]

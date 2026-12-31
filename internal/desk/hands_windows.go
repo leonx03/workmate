@@ -95,19 +95,32 @@ func (thisWindows) Screen(x, y int, known bool) (Rect, error) {
 // Shot copies a part of the screen in the size of the picture, so what is large never gets into
 // memory. Windows leaves out what is kept out of pictures, and shows what is behind it.
 func (thisWindows) Shot(part Rect, width, height int) ([]byte, error) {
+	var out bytes.Buffer
+	err := copied(part, width, height, func(pixels []byte) error {
+		return jpeg.Encode(&out, &image.RGBA{Pix: pixels, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}, &jpeg.Options{Quality: sharpness})
+	})
+	return out.Bytes(), err
+}
+
+func (thisWindows) Raw(part Rect, each func([]byte) error) error {
+	return copied(part, part.Width, part.Height, each)
+}
+
+// copied hands over the pixels of a part of the screen, in memory that is gone after that.
+func copied(part Rect, width, height int, to func(pixels []byte) error) error {
 	back, err := real()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer back()
 	screen, _, err := getDC.Call(0)
 	if screen == 0 {
-		return nil, err
+		return err
 	}
 	defer releaseDC.Call(0, screen)
 	mem, _, err := createDC.Call(screen)
 	if mem == 0 {
-		return nil, err
+		return err
 	}
 	defer deleteDC.Call(mem)
 	head := struct {
@@ -119,7 +132,7 @@ func (thisWindows) Shot(part Rect, width, height int) ([]byte, error) {
 	var at unsafe.Pointer
 	dib, _, err := createDIB.Call(screen, uintptr(unsafe.Pointer(&head)), 0, uintptr(unsafe.Pointer(&at)), 0, 0)
 	if dib == 0 || at == nil {
-		return nil, err
+		return err
 	}
 	defer deleteObject.Call(dib)
 	was, _, _ := selectObject.Call(mem, dib)
@@ -134,16 +147,14 @@ func (thisWindows) Shot(part Rect, width, height int) ([]byte, error) {
 		ok, _, err = stretchBlt.Call(mem, 0, 0, uintptr(width), uintptr(height), screen, whole(part.X), whole(part.Y), uintptr(part.Width), uintptr(part.Height), copies)
 	}
 	if ok == 0 {
-		return nil, err
+		return err
 	}
 	flushGDI.Call()
 	pixels := unsafe.Slice((*byte)(at), width*height*4)
 	for i := 0; i < len(pixels); i += 4 { // blue comes first in Windows
 		pixels[i], pixels[i+2], pixels[i+3] = pixels[i+2], pixels[i], 255
 	}
-	var out bytes.Buffer
-	err = jpeg.Encode(&out, &image.RGBA{Pix: pixels, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}, &jpeg.Options{Quality: sharpness})
-	return out.Bytes(), err
+	return to(pixels)
 }
 
 // whole passes a number that can be below zero.

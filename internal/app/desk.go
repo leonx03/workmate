@@ -48,8 +48,9 @@ var (
 	deskWait = time.Second           // that a window may take to change after a click
 	deskPeek = deskWait / 4          // between looks whether it did
 
-	deskQuiet = 10 * time.Second // that nobody may touch the mouse or keyboard before a paused task goes on by itself
-	deskBusy  = time.Second      // after a touch that a person counts as busy, so that no countdown shows
+	deskQuiet = 10 * time.Second       // that nobody may touch the mouse or keyboard before a paused task goes on by itself
+	deskBlink = 700 * time.Millisecond // that a caret can be there or not; Windows takes 530
+	deskBusy  = time.Second            // after a touch that a person counts as busy, so that no countdown shows
 
 	deskKnows = 10 * time.Second // that the server may take to confirm that it knows of a task
 	deskAgain = 2 * time.Second  // before the end of a use is told again that did not arrive
@@ -347,7 +348,7 @@ type task struct {
 	waits  string       // why it waits for a person now, if it does
 	since  time.Time    // when that began
 	went   time.Time    // the last touch of a person that was known when it went on by itself
-	given  *desk.Window // the window for which a person approved the step that is done now
+	given  *asSeen      // the window for which a person approved the step that is done now, as they saw it
 	stucks int          // times in a row that steps changed nothing
 	whole  desk.Picture // the last one of a whole screen
 	same   desk.Picture // what it was when steps changed nothing
@@ -2671,6 +2672,11 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 		}
 		at = &[2]int{do.X, do.Y}
 	} else {
+		if t.given != nil { // as late as can be, so that nothing changes after it
+			if err := a.sameAs(ctx, t, x); err != nil {
+				return err
+			}
+		}
 		front, err := a.opt.Desk.Front()
 		if err != nil {
 			return err

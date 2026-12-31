@@ -3,7 +3,12 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"net/http"
 	"slices"
 	"strings"
@@ -266,6 +271,133 @@ func TestCardOnAChangedWindow(t *testing.T) {
 	}
 }
 
+// digits are small ones, as a program draws them.
+var digits = map[rune][]string{
+	'0': {".###.", "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."},
+	'1': {"..#..", ".##..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."},
+	'3': {".###.", "#...#", "....#", "..##.", "....#", "....#", "#...#", ".###."},
+	'8': {".###.", "#...#", "#...#", ".###.", "#...#", "#...#", "#...#", ".###."},
+}
+
+// glass is a white screen with a number in the first window.
+func glass(wide int, number string) *image.RGBA {
+	m := image.NewRGBA(image.Rect(0, 0, wide, wide*9/16))
+	draw.Draw(m, m.Rect, image.White, image.Point{}, draw.Src)
+	for i, r := range number {
+		for y, row := range digits[r] {
+			for x, c := range row {
+				if c == '#' {
+					m.Set(20+i*7+x, 40+y, color.Black)
+				}
+			}
+		}
+	}
+	return m
+}
+
+func bar(m *image.RGBA, r image.Rectangle) { draw.Draw(m, r, image.Black, image.Point{}, draw.Src) }
+
+// shrunk is the picture of such a screen, as Hands makes it.
+func shrunk(m *image.RGBA) desk.Picture {
+	w, h := 1280, 720
+	out, by := image.NewRGBA(image.Rect(0, 0, w, h)), float64(m.Rect.Dx())/float64(w)
+	at := func(v float64) (int, float64) { return int(v), v - float64(int(v)) }
+	for y := range h {
+		for x := range w { // each pixel is of the four around its middle
+			x0, dx := at(max((float64(x)+0.5)*by-0.5, 0))
+			y0, dy := at(max((float64(y)+0.5)*by-0.5, 0))
+			x1, y1 := min(x0+1, m.Rect.Dx()-1), min(y0+1, m.Rect.Dy()-1)
+			v := func(x, y int) float64 { return float64(m.Pix[m.PixOffset(x, y)]) }
+			g := uint8((v(x0, y0)*(1-dx)+v(x1, y0)*dx)*(1-dy) + (v(x0, y1)*(1-dx)+v(x1, y1)*dx)*dy)
+			out.SetRGBA(x, y, color.RGBA{g, g, g, 255})
+		}
+	}
+	var b bytes.Buffer
+	jpeg.Encode(&b, out, &jpeg.Options{Quality: 85})
+	return desk.Picture{JPEG: b.Bytes(), Width: w, Height: h, Bounds: desk.Rect{Width: m.Rect.Dx(), Height: m.Rect.Dy()}}
+}
+
+// TestCardSeesEachPixel: one small digit that changes while the card is open is enough, on a large
+// screen too. A caret that blinks is no change. What never rests gets no card, because no yes could
+// count for it.
+func TestCardSeesEachPixel(t *testing.T) {
+	const blink = 50 * time.Millisecond
+	for _, wide := range []int{1920, 2560} {
+		plain := func(number string) func() *image.RGBA {
+			m := glass(wide, number)
+			return func() *image.RGBA { return m }
+		}
+		blinks := func(number string, height int) func() *image.RGBA {
+			off, on := glass(wide, number), glass(wide, number)
+			bar(on, image.Rect(50, 38, 51, 38+height))
+			began := time.Now()
+			return func() *image.RGBA {
+				if time.Since(began)/blink%2 == 0 {
+					return on
+				}
+				return off
+			}
+		}
+		drawn := func(number string, r image.Rectangle) func() *image.RGBA {
+			m := glass(wide, number)
+			bar(m, r)
+			return func() *image.RGBA { return m }
+		}
+		for name, x := range map[string]struct {
+			was, is func() *image.RGBA
+			done    bool
+		}{
+			"3 to 8":                         {plain("1031"), plain("1081"), false},
+			"8 to 3":                         {plain("1081"), plain("1031"), false},
+			"8 to 0":                         {plain("1081"), plain("1001"), false},
+			"0 to 1":                         {plain("1001"), plain("1101"), false},
+			"3 to 8 beside a caret":          {blinks("1031", 12), blinks("1081", 12), false},
+			"a caret that blinks":            {blinks("1031", 12), blinks("1031", 12), true},
+			"a caret that stops, and shows":  {blinks("1031", 12), drawn("1031", image.Rect(50, 38, 51, 50)), true},
+			"a caret that stops, and is off": {blinks("1031", 12), plain("1031"), true},
+			"a caret at another place":       {blinks("1031", 12), drawn("1031", image.Rect(57, 38, 58, 50)), false},
+			"a line that nobody saw blink":   {plain("1031"), drawn("1031", image.Rect(50, 38, 51, 50)), false},
+			"nothing":                        {plain("1031"), plain("1031"), true},
+		} {
+			t.Run(fmt.Sprintf("%d wide, %s", wide, name), func(t *testing.T) {
+				c := newDeskCards(t, 10)
+				c.m.set(func() { c.m.glass = x.was })
+				get(t, c.use(c.id, map[string]any{"do": "look"}))
+				out := c.does(pressEnter)
+				now := c.waits(out)
+				c.m.set(func() { c.m.glass = x.is })
+				c.yes(now.Wait)
+				if x.done {
+					c.did(out, "Did 1 of 1", 1)
+				} else if got := get(t, out); !strings.Contains(got.text, "Step 1 was not done: the window, or what it shows") || !strings.Contains(got.text, "such as a clock or a video") || len(c.m.done()) != 0 {
+					t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
+				}
+			})
+		}
+	}
+	t.Run("what never rests", func(t *testing.T) {
+		c := newDeskCards(t, 10)
+		n := 0
+		c.m.set(func() {
+			c.m.glass = func() *image.RGBA {
+				n++
+				m := glass(1920, "1031")
+				bar(m, image.Rect(20+n%50, 60, 24+n%50, 64))
+				return m
+			}
+		})
+		get(t, c.use(c.id, map[string]any{"do": "look"}))
+		out := c.does(pressEnter)
+		eventually(t, "an answer", func() bool { return len(out) > 0 || c.state(c.id).State == wire.DeskReview })
+		if now := c.state(c.id); now.State == wire.DeskReview {
+			t.Fatal("it asks for a yes that cannot count")
+		}
+		if got := get(t, out); !strings.Contains(got.text, "Step 1 was not done: what this window shows keeps changing by itself") || len(c.m.done()) != 0 {
+			t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
+		}
+	})
+}
+
 // TestCardStays: nobody has to hurry. Only the end of the time of the task takes it away.
 func TestCardStays(t *testing.T) {
 	c := newDeskCards(t, 30)
@@ -442,26 +574,6 @@ func TestCardWithoutTheServer(t *testing.T) {
 			t.Errorf("%s: %d steps, and the model hears %+v", name, len(c.m.done()), got)
 		}
 	}
-}
-
-// TestAYesForAllWhileACardWaits: a person lets the session use the computer. The step that waits is
-// not done by that, and can be done again without a yes.
-func TestAYesForAllWhileACardWaits(t *testing.T) {
-	quietFor(t, 400*time.Millisecond)
-	r := newWide(t)
-	c := &deskCards{deskCase: r.deskCase}
-	c.shade(100)
-	r.asks("for one program", "notes", answerRun())
-	out := c.does(pressEnter)
-	c.waits(out)
-	c.press(c.id, wire.DeskAll)
-	if got := get(t, out); !got.ok || !strings.Contains(got.text, "so no step waits for a yes any more") || len(c.m.done()) != 0 {
-		t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
-	}
-	c.did(c.does(pressEnter), "Did 1 of 1", 1)
-	if n := len(c.m.done()); n != 1 || c.m.done()[0].Do != desk.Key {
-		t.Errorf("%d steps", n)
-	}
 
 	// A Skip needs no server, so in the window it counts at once. The model has to hear it, also
 	// when the break is what it hears of first.
@@ -485,5 +597,25 @@ func TestAYesForAllWhileACardWaits(t *testing.T) {
 		if got := get(t, out); !strings.Contains(got.text, "The user skipped the last step. Do not try it again") || len(c.m.done()) != 1 {
 			t.Errorf("%s: %d steps, and the model hears %+v", name, len(c.m.done()), got)
 		}
+	}
+}
+
+// TestAYesForAllWhileACardWaits: a person lets the session use the computer. The step that waits is
+// not done by that, and can be done again without a yes.
+func TestAYesForAllWhileACardWaits(t *testing.T) {
+	quietFor(t, 400*time.Millisecond)
+	r := newWide(t)
+	c := &deskCards{deskCase: r.deskCase}
+	c.shade(100)
+	r.asks("for one program", "notes", answerRun())
+	out := c.does(pressEnter)
+	c.waits(out)
+	c.press(c.id, wire.DeskAll)
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "so no step waits for a yes any more") || len(c.m.done()) != 0 {
+		t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
+	}
+	c.did(c.does(pressEnter), "Did 1 of 1", 1)
+	if n := len(c.m.done()); n != 1 || c.m.done()[0].Do != desk.Key {
+		t.Errorf("%d steps", n)
 	}
 }

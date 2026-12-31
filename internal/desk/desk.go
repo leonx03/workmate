@@ -53,6 +53,12 @@ func (r Rect) Holds(x, y int) bool {
 	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
 }
 
+// Both is the part that is in two of them.
+func (r Rect) Both(o Rect) Rect {
+	x, y := max(r.X, o.X), max(r.Y, o.Y)
+	return Rect{x, y, max(min(r.X+r.Width, o.X+o.Width)-x, 0), max(min(r.Y+r.Height, o.Y+o.Height)-y, 0)}
+}
+
 // Picture is what is on one screen.
 type Picture struct {
 	JPEG          []byte

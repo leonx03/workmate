@@ -22,6 +22,7 @@ type Window struct {
 	ID      uintptr
 	Program Program
 	Bounds  Rect
+	Shows   Rect     // the part of it that one can see: Windows counts an edge along that is not there
 	Classes []string // of the window, and of what is in it at the place that was asked for
 	Process uint32   // that the window belongs to, or 0 if Windows does not tell
 }

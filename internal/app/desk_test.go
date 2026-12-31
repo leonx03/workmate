@@ -4,9 +4,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"io/fs"
 	"net/http"
 	"os"
@@ -48,6 +52,7 @@ type madeUp struct {
 	class  []string               // of all windows
 	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
 	during func()                 // happens while the next picture is taken
+	glass  func() *image.RGBA     // the whole screen, for who looks at each pixel; then the picture comes from it
 
 	starts   func() // happens while a driver starts
 	deaf     bool   // nothing can notice a person
@@ -237,11 +242,36 @@ func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
 		d.m.during()
 		d.m.during = nil
 	}
+	if d.m.glass != nil {
+		return shrunk(d.m.glass()), nil
+	}
 	p := desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}
 	if d.m.screen != nil {
 		p.JPEG = d.m.screen(d.m)
 	}
 	return p, nil
+}
+
+// Pixels gives what is on the glass, in two strips. Without one each picture is a colour of its own.
+func (d *madeUpDriver) Pixels(_ context.Context, part desk.Rect, each func([]byte) error) error {
+	if err := d.halt(); err != nil {
+		return err
+	}
+	all := image.NewRGBA(image.Rect(0, 0, part.Width, part.Height))
+	d.m.set(func() {
+		if d.m.glass != nil {
+			draw.Draw(all, all.Rect, d.m.glass(), image.Pt(part.X, part.Y), draw.Src)
+			return
+		}
+		b := []byte(screenText)
+		if d.m.screen != nil {
+			b = d.m.screen(d.m)
+		}
+		sum := sha256.Sum256(b)
+		draw.Draw(all, all.Rect, image.NewUniform(color.RGBA{sum[0], sum[1], sum[2], 255}), image.Point{}, draw.Src)
+	})
+	half := part.Height / 2 * all.Stride
+	return errors.Join(each(all.Pix[:half]), each(all.Pix[half:]))
 }
 
 // Closer gives the part of 40 x 20 around a place, twice as large.
@@ -289,7 +319,7 @@ func (d *madeUpDriver) Close() {
 
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
-	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
+	deskWait, deskPeek, deskBlink = 300*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond
 	addrsEvery, deskAgain = 40*time.Millisecond, 40*time.Millisecond
 }
 

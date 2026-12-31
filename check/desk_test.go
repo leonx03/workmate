@@ -68,6 +68,11 @@ func (h *oneHands) Do(ctx context.Context, s desk.Step) error {
 	return h.DeskDriver.Do(ctx, s)
 }
 
+// Pixels gives a window in which nothing moves.
+func (h *oneHands) Pixels(_ context.Context, part desk.Rect, each func([]byte) error) error {
+	return each(make([]byte, part.Width*part.Height*4))
+}
+
 // nobody is at the computer.
 type nobody struct{ twice chan struct{} }
 

@@ -69,6 +69,7 @@ type system interface {
 	At(x, y int) (Window, error)
 	Screen(x, y int, known bool) (Rect, error)         // the one with a place, or the first one
 	Shot(part Rect, width, height int) ([]byte, error) // what is there, without the windows that are kept out of pictures
+	Raw(part Rect, each func([]byte) error) error      // the same with each pixel as it is, four bytes for each; only there until each is back
 	Key(name string) (codes []uint16, ok bool)         // what goes down for a key, the last one of itself
 	Down() bool                                        // somebody holds a button of the mouse down, or a key that changes others
 	Send(list []input) (took int, err error)           // all in one go
@@ -260,6 +261,24 @@ func (h *Hands) Closer(ctx context.Context, x, y int) (Picture, error) {
 	}
 	part := around(b, x, y)
 	return h.shot(part, part)
+}
+
+const stripSize = 1 << 20 // pixels; a window can be as large as a screen, so it never is in memory at once
+
+// Pixels is for a Still, see Reader.
+func (h *Hands) Pixels(ctx context.Context, part Rect, each func(strip []byte) error) error {
+	h.busy.Lock()
+	defer h.busy.Unlock()
+	lines := max(stripSize/max(part.Width, 1), 1)
+	for y := 0; y < part.Height; y += lines {
+		if err := h.going(ctx); err != nil {
+			return err
+		}
+		if err := h.on.Raw(Rect{part.X, part.Y + y, part.Width, min(lines, part.Height-y)}, each); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Hands) shot(part, shows Rect) (Picture, error) {

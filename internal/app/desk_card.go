@@ -15,9 +15,10 @@ import (
 var errAsks = errors.New("this step waits for a yes")
 
 var (
-	errStale   = errors.New("the window, or what it shows, is not as it was when the user saw this step and said yes, so that yes does not count any more. Look well at what is there now, and do the step again if it is still right")
-	errSkipped = errors.New(strings.TrimSuffix(skipped, "."))
-	errNoNeed  = errors.New("the user now lets this session use the computer, so no step waits for a yes any more. Look well at what is there now. If the task still needs that step, do it again")
+	errStale    = errors.New("the window, or what it shows, is not as it was when the user saw this step and said yes, so that yes does not count any more. Look well at what is there now, and do the step again if it is still right. If something in the window changes by itself, such as a clock or a video, no yes can count for it: stop that first if you can, or ask the user to do this step")
+	errRestless = fmt.Errorf("%w, such as a clock or a video, so no yes can count for it, and the user was not asked. Wait until it is still or stop it if you can, and do the step again, or ask the user to do this step", desk.ErrMoves)
+	errSkipped  = errors.New(strings.TrimSuffix(skipped, "."))
+	errNoNeed   = errors.New("the user now lets this session use the computer, so no step waits for a yes any more. Look well at what is there now. If the task still needs that step, do it again")
 )
 
 // card is a step that waits for a yes. There is no driver meanwhile, so nothing can press a key or
@@ -75,7 +76,7 @@ func (a *App) misses(t *task, is bool) {
 // time of its own. It gives the driver with which the call goes on; there is none if it does not.
 func (a *App) asksYes(ctx context.Context, t *task, x DeskDriver, step int, s deskStep) (DeskDriver, context.Context, error) {
 	window, had, model := t.front, t.window, t.shown
-	saw, err := a.calmed(ctx, x, window)
+	all, saw, err := a.atRest(ctx, x, window)
 	if err != nil {
 		return x, ctx, err
 	}
@@ -105,17 +106,12 @@ func (a *App) asksYes(ctx context.Context, t *task, x DeskDriver, step int, s de
 	case wire.DeskAll:
 		return x, ctx, errNoNeed
 	}
-	if err = a.serverKnows(ctx, t); err == nil { // before the look, because it can take a moment
-		err = a.sameAs(ctx, t, x, window, saw)
-	}
-	if err == nil {
-		t.mu.Lock()
-		t.shown, t.window = model, had // places are still in the picture of the model
-		t.mu.Unlock()
-		t.given = &window
-		err = a.deskStep(ctx, t, x, step, s)
-		t.given = nil
-	}
+	t.mu.Lock()
+	t.shown, t.window = model, had // places are still in the picture of the model
+	t.mu.Unlock()
+	t.given = &asSeen{window, all}
+	err = a.deskStep(ctx, t, x, step, s)
+	t.given = nil
 	if errors.Is(err, errStale) {
 		a.misses(t, true)
 		a.showWait(t, wire.Desktop{State: wire.DeskLive}) // what comes next can fail before it shows anything
@@ -123,17 +119,32 @@ func (a *App) asksYes(ctx context.Context, t *task, x DeskDriver, step int, s de
 	return x, ctx, err
 }
 
-// calmed is a picture of a window once nothing moves in it any more, or what it is after a while.
-func (a *App) calmed(ctx context.Context, x DeskDriver, w desk.Window) (desk.Picture, error) {
-	p, err := x.Look(ctx, w.Bounds)
-	for end := time.Now().Add(deskWait); err == nil && time.Now().Before(end); {
-		pause(ctx, deskPeek)
-		was := p
-		if p, err = x.Look(ctx, w.Bounds); err == nil && !desk.Changed(was, p, w.Bounds) {
-			break
-		}
+// asSeen is a window with what it showed when a person was asked about it.
+type asSeen struct {
+	desk.Window
+	all *desk.Still
+}
+
+// atRest gives what a window shows once nothing moves in it any more, and the picture of that. It
+// is about what a person can see of it on their card, so about the screen in the picture.
+func (a *App) atRest(ctx context.Context, x DeskDriver, w desk.Window) (all *desk.Still, p desk.Picture, err error) {
+	on, ok := x.(desk.Reader)
+	if !ok {
+		return nil, p, errors.New("this step needs a yes, and nobody can give it here")
 	}
-	return p, err
+	shot := func() (desk.Picture, error) { return x.Look(ctx, w.Bounds) }
+	if p, err = shot(); err != nil {
+		return nil, p, err
+	}
+	part := w.Shows
+	if part.Width < 1 {
+		part = w.Bounds
+	}
+	all, p, err = desk.Settle(ctx, on, part.Both(p.Bounds), deskBlink, 3*deskWait, shot)
+	if errors.Is(err, desk.ErrMoves) {
+		err = errRestless
+	}
+	return all, p, err
 }
 
 // waitsForYes lets go of the mouse and keyboard, shows the step and waits for an answer. That can
@@ -226,21 +237,19 @@ func (a *App) leftAlone(t *task, s deskStep, got *stepWord) error {
 }
 
 // sameAs brings the program of a step to the front again, and says whether that is still the
-// window, at its place and with the picture, that a person said yes to.
-func (a *App) sameAs(ctx context.Context, t *task, x DeskDriver, was desk.Window, saw desk.Picture) error {
+// window, at its place and with each pixel as it was, that a person said yes to. A caret may blink
+// in it. In doubt it is not.
+func (a *App) sameAs(ctx context.Context, t *task, x DeskDriver) error {
+	was, on := t.given, x.(desk.Reader)
 	if w, err := a.opt.Desk.Front(); err != nil || w.ID != was.ID {
 		if _, err := a.opt.Desk.Raise(t.program); err != nil {
 			return errStale
 		}
 	}
-	for end := time.Now().Add(deskWait); ; pause(ctx, deskPeek) {
+	for end := time.Now().Add(max(deskWait, 2*deskBlink)); ; pause(ctx, deskPeek) {
 		if w, err := a.opt.Desk.Front(); err == nil && w.ID == was.ID && w.Bounds == was.Bounds && t.fits(w) {
-			p, err := x.Look(ctx, w.Bounds)
-			if err != nil {
+			if same, err := was.all.Is(ctx, on); err != nil || same {
 				return err
-			}
-			if !desk.Changed(saw, p, was.Bounds) {
-				return nil
 			}
 		}
 		if ctx.Err() != nil {
