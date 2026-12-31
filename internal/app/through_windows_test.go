@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -567,4 +568,84 @@ func TestAMoveWithTheHolder(t *testing.T) {
 		"a question":   TestAQuestionKeepsAFolder,
 		"without work": TestAMessageInAMove,
 	})
+}
+
+// The path that is started leads to the file that was looked at, whatever the folder of the
+// settings is called. Windows reads some names in another way than they are on the disk:
+// then nothing starts.
+func TestThePathOfTheHolderLeadsToIt(t *testing.T) {
+	want := sha256.Sum256([]byte("the holder"))
+	for name, starts := range map[string]bool{
+		"set": true, "in the middle": true, "réglages 設定": true, "set~1": true, "a.b": true,
+		"set.": false, "set ": false, "set. .": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			top, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			folder(t, top, "set") // where the short form of the odd ones leads
+			if err := os.WriteFile(filepath.Join(top, "set", "holder.exe"), []byte("something else"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			long := `\\?\` + top + `\` + name // or Windows would make the other one
+			if err := os.MkdirAll(long, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(long) })
+			if err := os.WriteFile(long+`\holder.exe`, []byte("the holder"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path, letGo, err := pinned(long+`\holder.exe`, want)
+			if (err == nil) != starts {
+				t.Errorf("it gives %q and %v", path, err)
+			}
+			if err != nil {
+				// What does not start is not held either.
+				if err := os.Remove(long + `\holder.exe`); err != nil {
+					t.Errorf("it is still held: %v", err)
+				}
+				return
+			}
+			defer letGo()
+			if b, err := os.ReadFile(path); err != nil || string(b) != "the holder" {
+				t.Errorf("%s is %q: %v", path, b, err)
+			}
+		})
+	}
+}
+
+// Other ways to the same folder give the path of the file itself.
+func TestOtherWaysToTheHolder(t *testing.T) {
+	want := sha256.Sum256([]byte("the holder"))
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := folder(t, top, "a long name of a folder")
+	file := filepath.Join(real, "holder.exe")
+	if err := os.WriteFile(file, []byte("the holder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(top, "junction")
+	links()["junction"](t, real, junction)
+	ways := map[string]string{"junction": junction}
+	in, _ := windows.UTF16PtrFromString(real)
+	b := make([]uint16, windows.MAX_LONG_PATH)
+	if n, err := windows.GetShortPathName(in, &b[0], uint32(len(b))); err == nil && !strings.EqualFold(windows.UTF16ToString(b[:n]), real) {
+		ways["short name"] = windows.UTF16ToString(b[:n])
+	} else {
+		t.Log("this disk makes no short names")
+	}
+	for how, dir := range ways {
+		path, letGo, err := pinned(filepath.Join(dir, "holder.exe"), want)
+		if err != nil {
+			t.Errorf("%s: %v", how, err)
+			continue
+		}
+		letGo()
+		if path != file {
+			t.Errorf("%s: %s, want %s", how, path, file)
+		}
+	}
 }

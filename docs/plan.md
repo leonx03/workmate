@@ -2495,7 +2495,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 
 **The app carries it, packed.** `go generate ./cmd/workmate` builds it and packs it, and after that the app is built; the checks and the README do the same. The same source always gives the same file, so `go run ./internal/packed/make` with the file of an app can say whether that carries what the source gives now. The checks do so before anybody can take the app from there. A build without it works and says so at the switch.
 
-**On disk** it is in `holder` in the settings, under a name with its hash. It is written whole or not at all. Before each start the app looks at the hash while nobody can write or replace the file, and that lasts until it runs. A file that differs is replaced and never started. At its start the app removes those that nobody uses.
+**On disk** it is in `holder` in the settings, under a name with its hash. It is written whole or not at all. Before each start the app looks at the hash while nobody can write or replace the file, and that lasts until it runs. A file that differs is replaced and never started. It starts by the path where Windows says that this file is; if the folder of the settings has a name that Windows would read in another way, it does not start, and agents start the usual way. At its start the app removes those that nobody uses.
 
 **An older Workmate** does not know the switch. It drops that setting when it saves its settings, so after going back and forward it can be off again. It also leaves the folder `holder` where it is, until a newer one tidies up.
 
