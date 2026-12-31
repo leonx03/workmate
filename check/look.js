@@ -295,6 +295,9 @@ const asksThis = async (p, title, ...keys) => {
   if (now.join(' | ') !== [title, ...keys].join(' | ')) throw new Error(`the box is “${now.join(' | ')}”`); if (await p.locator('dialog[open]').count() !== 1) throw new Error('there is more than one box');
 };
 const pressBox = async (p, name) => { await p.waitForTimeout(550); await p.locator('dialog[open]').getByRole('button', {name, exact: true}).click() }, boxGone = p => p.locator('dialog[open]').waitFor({state: 'detached'});
+// dropsLink takes the computer of the lead away, with its rows as they were. twiceOn presses twice at one place, as fast as somebody who presses double.
+const dropsLink = p => p.evaluate(() => on.state({...state, computers: state.computers.map(c => c.id === 'c1' ? {...c, online: false, seen: Date.now()} : c)}));
+const twiceOn = async (p, where) => { const r = await where.boundingBox(); await p.mouse.dblclick(r.x + r.width / 2, r.y + r.height / 2) };
 const says_ = (p, text) => p.locator('dialog[open] [role=alert]', {hasText: text}).waitFor();
 const sentThis = async (p, ...want) => { await calm(p); const is = await p.evaluate(() => (window.halts || []).join(' | ')); if (is !== want.join(' | ')) throw new Error(`the server got “${is}”`) };
 const awayNow = async (p, ...ids) => { await calm(p); const is = await p.evaluate(() => state.sessions.filter(s => s.archived && s.id !== 's6').map(s => s.id).sort().join()); if (is !== ids.sort().join()) throw new Error('archived are ' + is); if (await p.evaluate(() => location.hash.includes('m0'))) throw new Error('the page stays at what was archived') };
@@ -3991,7 +3994,18 @@ const states = {
   'stop-below-private-left': {...led({}, {s5: {parent: 'm0', computer: 'c2'}}), act: async p => { await pressStop(p); await pressBox(p, 'All 3'); await asksThis(p, 'Not all of them were stopped', 'Close'); await hidesIt(p) }},
   'stop-below-keyboard': {...led(), act: async p => { // and Cancel brings the focus back
     await p.evaluate(() => { window.takes = {} }); await p.getByRole('button', {name: 'Stop', exact: true}).focus(); await p.keyboard.press('Enter'); await focused(p, 'Stop the 2 sessions'); await p.evaluate(() => drawHead()); await p.keyboard.press('Escape'); await boxGone(p); await focused(p, 'Stop'); await sentThis(p);
-    await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); await focused(p, 'All 3'); await p.keyboard.press('Tab'); await focused(p, 'Only this one'); await p.keyboard.press('Enter'); await boxGone(p); await sentThis(p, 'm0 stop');
+    await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); await focused(p, 'All 3'); await p.keyboard.press('Tab'); await focused(p, 'Only this one'); await p.waitForTimeout(550); await p.keyboard.press('Enter'); await boxGone(p); await sentThis(p, 'm0 stop');
+  }},
+  // Who presses double has not read the question yet, so in the first half second only Cancel and Escape do something.
+  'stop-below-twice': {...led(), act: async p => {
+    await setsTakes(p); const stop = p.getByRole('button', {name: 'Stop', exact: true}), asked = async () => { await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await sentThis(p) };
+    await twiceOn(p, stop); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    const atOnce = keys => p.evaluate(keys => { askBelow('m0'); const box = document.querySelector('dialog[open]'); for (const k of keys) (k ? box.querySelector(k) : box).click(); return box.open }, keys);
+    if (!await atOnce(['[data-k=all]', '[data-k=one]', ''])) throw new Error('a press at once closes the box'); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    if (await atOnce(['.shut'])) throw new Error('Cancel does not work at once'); await boxGone(p); await p.evaluate(() => askBelow('m0')); await p.keyboard.press('Escape'); await boxGone(p);
+    await stop.focus(); for (let i = 0; i < 4; i++) await p.keyboard.down('Enter'); await p.keyboard.up('Enter'); await p.keyboard.press('Enter'); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    await stop.focus(); await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await asked();
+    await p.waitForTimeout(550); await p.mouse.click(5, 5); await boxGone(p); await stop.click(); await asked(); // and later a press beside the box closes it as always
   }},
   'archive-below': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Look at the slow start page', 'Write a file hello.txt', 'Archived sessions'); await sentThis(p) }},
   'archive-below-all': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p); await pressBox(p, 'All 3'); await boxGone(p); await sentThis(p, 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
@@ -4019,6 +4033,21 @@ const states = {
   'archive-below-lost': {...led(), act: async p => { // a computer went away just then, so what it does was not told before the press
     await pressAway(p, {away: ['s3']}); await pressBox(p, 'Stop and archive all 3'); await says_(p, 'Nothing was archived. This could not be reached: Look at the slow start page.'); await sentThis(p, 'm0 stop {"below":true}');
   }},
+  // The computer goes off while the page waits for rest, so nobody knows whether the work there ended.
+  'archive-below-drops': {...led(), act: async p => {
+    await pressAway(p, {stays: ['m0', 's2', 's3']}); await pressBox(p, 'Stop and archive all 3'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout');
+    await asksThis(p, 'Archive the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Write a file hello.txt', 'Look at the slow start page', 'desktop is not reachable', 'may go on'); await sentThis(p, 'm0 stop {"below":true}');
+  }},
+  'archive-below-drops-one': {...led(), act: async p => {
+    await pressAway(p, {stays: ['m0']}); await pressBox(p, 'Stop and archive only this one'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout of the webshop, from the first sketch to the last test.'); await sentThis(p, 'm0 stop');
+  }},
+  ...Object.fromEntries([['', {}], ['-wide', {on: 'phone', width: 390, height: 844}]].map(([name, size]) => ['archive-below-twice' + name, {...led(), ...size, act: async p => {
+    await setsTakes(p); await press('Archive or delete')(p); await twiceOn(p, p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true})); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p);
+    await p.keyboard.press('Escape'); await boxGone(p); await press('Archive or delete')(p); await p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true}).focus(); for (let i = 0; i < 4; i++) await p.keyboard.down('Enter'); await p.keyboard.up('Enter');
+    await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p);
+  }}])),
+  // Also a double press on the answer itself is one press.
+  'archive-below-answer-twice': {...led(), act: async p => { await pressAway(p); await p.waitForTimeout(550); await twiceOn(p, p.locator('dialog[open] [data-k=all]')); await boxGone(p); await sentThis(p, 'm0 stop {"below":true}', 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
   'archive-below-old-server': {...led(), act: async p => { await pressAway(p, {old: true}); await pressBox(p, 'Stop and archive all 3'); await asksThis(p, 'Only this thread was stopped', 'Close'); await says(p, 'dialog[open]', 'nothing was archived', 'older'); await sentThis(p, 'm0 stop {"below":true}') }},
   'archive-below-old-server-rest': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p, {old: true}); await p.evaluate(() => { restFor = 1200 }); await pressBox(p, 'All 3'); await asksThis(p, 'Only this thread was archived', 'Close'); await says(p, 'dialog[open]', 'older', 'Look at the slow start page', 'Write a file hello.txt') }},
   'archive-below-old-server-closed': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), note: false, act: async p => { // also who closed the box does not hear that all are archived

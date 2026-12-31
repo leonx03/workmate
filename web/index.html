@@ -4391,18 +4391,20 @@ let belowBox = null, restFor = 20000; // an agent gets half of that to end its t
 // askBelow asks whether Stop or Archive is about all of them or only about this thread. It counts by the rows
 // of now, and says so if anything did not go as asked: in the box, or on top once that was closed.
 function askBelow(id, away) {
-  let step = 'ask', title = '', text = '', about = [], says = null, keys = '', since = -1000;
-  const head = el('h2', {id: 'belowhead', tabindex: '-1', style: 'outline:none', 'aria-live': 'polite'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), body = el('div'), ops = el('div', {class: 'ops'}), shut = el('button', {class: 'b shut', onclick: () => box.close()});
-  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'belowhead', onclick: e => e.target === box && box.close(), onclose: () => {
+  // since is when the box or an answer in it changed: a press right after that was meant for what stood there before. Cancel and Escape always work.
+  let step = 'ask', title = '', text = '', about = [], says = null, keys = '', since = performance.now();
+  const early = () => performance.now() - since < 500;
+  const head = el('h2', {id: 'belowhead', tabindex: '-1', style: 'outline:none', 'aria-live': 'polite'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), body = el('div'), ops = el('div', {class: 'ops'}), shut = el('button', {class: 'b shut', onclick: () => { if (step === 'ask' || !early()) box.close() }});
+  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'belowhead', onclick: e => e.target === box && !early() && box.close(), onclose: () => {
     box.remove(); if (belowBox === box) belowBox = null;
     if (document.activeElement === document.body) $('head')?.querySelector('[aria-label=Stop], [aria-haspopup=dialog]')?.focus({preventScroll: true}); // the one that was pressed was drawn anew
   }}, head, wrong, body, ops, shut);
   const why = s => { const c = computer(s.computer); return c.online ? 'It could not be reached.' : `${nameUp(c)} is ${notThere(c)}.` };
   const line = says => s => el('li', {}, el('b', {}, called(s)), status(s, secret(s)), says ? el('small', {}, says(s)) : null);
   const list = (all, says, most = 3) => all.length ? el('ul', {class: 'belows'}, ...all.slice(0, most).map(line(says)), all.length > most ? el('li', {class: 'dim'}, `${all.length - most} more`) : null) : null;
-  const names = all => andAll([...all.slice(0, 3).map(called), ...all.length > 3 ? [`${all.length - 3} more`] : []]);
+  const names = all => { const l = [...all.slice(0, 3).map(called), ...all.length > 3 ? [`${all.length - 3} more`] : []], end = l.pop(); return l.length ? `${l.join(', ')} and ${end}` : end || 'a session' }; // a title can have a comma of its own
   const p = (text, dim) => el('p', {class: dim ? 'dim sm' : ''}, text), key = (k, text, main) => el('button', {class: main ? 'b main' : 'b', 'data-k': k, onclick: press(k === 'all')}, text);
-  const people = both => [rowOf(id), ...both ? belowOf(id) : []].filter(Boolean), lost = () => people(true).filter(s => isBusy(s) && !stopReaches(s));
+  const people = both => [rowOf(id), ...both ? belowOf(id) : []].filter(Boolean), unseen = both => people(both).filter(s => isBusy(s) && !holdsUp(s)); // nobody knows whether these still work
   // asks gives what stands in the box as long as nothing was pressed: the title, what is under it, and the buttons.
   const asks = {
     stop(self) {
@@ -4412,7 +4414,7 @@ function askBelow(id, away) {
         n ? [key('all', `All ${n + 1}`, true), key('one', 'Only this one')] : goes ? [key('one', 'Stop this thread', true)] : []];
     },
     archive(self) {
-      const all = belowOf(id).filter(inLists), n = all.length, off = people(true).filter(s => isBusy(s) && !holdsUp(s)), stops = people(true).some(holdsUp) ? 'Stop and archive all' : 'All', only = holdsUp(self) ? 'Stop and archive only this one' : 'Only this one';
+      const all = belowOf(id).filter(inLists), n = all.length, off = unseen(true), stops = people(true).some(holdsUp) ? 'Stop and archive all' : 'All', only = holdsUp(self) ? 'Stop and archive only this one' : 'Only this one';
       return [n ? `Archive the ${n > 1 ? n + ' sessions' : 'session'} below too?` : 'Archive this thread?',
         [list(all.filter(s => !off.includes(s)).sort((a, b) => holdsUp(b) - holdsUp(a))), off.length ? p('Workmate cannot reach what is below here, so the work there may go on. Then it shows in the lists again.') : null, list(off, why),
           p((n ? 'With only this one, the others stay as they are, under their own folder. ' : '') + 'Everything stays, and you can take each back in Settings, under Archived sessions.', true)],
@@ -4426,7 +4428,7 @@ function askBelow(id, away) {
     shut.textContent = step === 'rests' ? 'Do not archive' : step === 'ask' && ops.children.length ? 'Cancel' : 'Close';
     const said = ops.textContent; if (keys && said && said !== keys) since = performance.now(); keys = said;
   };
-  const to = (s, ...more) => { [title = '', text = '', about = [], says = null] = more; step = s; if (s !== 'ask') { wrong.hidden = true; keys = '' } if (box.isConnected) { box.fill(); head.focus() } };
+  const to = (s, ...more) => { [title = '', text = '', about = [], says = null] = more; step = s; since = performance.now(); if (s !== 'ask') { wrong.hidden = true; keys = '' } if (box.isConnected) { box.fill(); head.focus() } };
   // What somebody has to know shows on top if the box is gone.
   const tell = says => { if (!box.isConnected) return note(says); wrong.textContent = says; to('ask'); wrong.hidden = false };
   const ends = (title, text, left, says) => box.isConnected ? to('end', title, text, left, says) : note(`${title}: ${names(left.map(id => rowOf(id)).filter(Boolean))}. ${text}`);
@@ -4434,17 +4436,18 @@ function askBelow(id, away) {
   const until = async (f, ms, shut) => { for (let n = ms / 100; n > 0 && (shut || box.isConnected) && !f(); n--) await new Promise(r => setTimeout(r, 100)); return f() };
   const OLDER = 'The server is older than this page, and does this for one session at a time.';
   const press = both => async () => {
-    if (step !== 'ask' || performance.now() - since < 500) return; // what the button says changed just now
-    const known = new Set(lost().map(s => s.id)), post = (what, q) => call('POST', `/api/sessions/${id}/${what}`, q);
+    if (step !== 'ask' || early()) return;
+    const known = new Set(unseen(true).map(s => s.id)), gone = all => tell(`Nothing was archived. This could not be reached: ${names(all)}.`), post = (what, q) => call('POST', `/api/sessions/${id}/${what}`, q);
     if (!away || people(both).some(holdsUp)) {
       to('sends', away ? 'Stopping, then archiving…' : 'Stopping…'); let r;
       try { r = await post('stop', both ? {below: true} : undefined) } catch (e) { return failed(e, away ? 'archived' : 'stopped') }
       if (both && !r?.left) return ends('Only this thread was stopped', `${away ? 'The others go on, and nothing was archived. ' : 'The others go on. '}${OLDER} Stop each of them there.`, stopsOf(id).map(s => s.id));
       const left = r?.left || [], fresh = left.filter(id => !known.has(id));
       if (!away) return left.length ? ends('Not all of them were stopped', 'The work there may go on.', left, why) : box.close();
-      if (fresh.length) return tell(`Nothing was archived. This could not be reached: ${names(fresh.map(id => rowOf(id)).filter(Boolean))}.`);
+      if (fresh.length) return gone(fresh.map(id => rowOf(id)).filter(Boolean));
       to('rests', 'Stopping, then archiving…', both); const rest = await until(() => !people(both).some(holdsUp), restFor);
       if (!box.isConnected) return note('Nothing was archived. What was stopped stays stopped.');
+      const dropped = unseen(both).filter(s => !known.has(s.id)); if (dropped.length) return gone(dropped); // its computer went off meanwhile
       if (!rest) return tell(`Nothing was archived. This did not come to rest: ${names(people(both).filter(holdsUp))}.`);
     }
     to('sends', 'Archiving…'); const all = people(both).map(s => s.id), stay = () => all.filter(id => rowOf(id) && !rowOf(id).archived);
