@@ -499,6 +499,24 @@ func (h *Host) Working(session string) bool {
 	return r.turns > 1 || r.turns == 1 && !r.now.own
 }
 
+// During gives what tells whether the turn that a session has now still goes on. One that a
+// person stopped does not, also if its agent did not end it yet. Without an agent it holds until
+// there is one.
+func (h *Host) During(session string) (goes func() bool) {
+	r := h.get(session)
+	if r == nil {
+		return func() bool { return h.get(session) == nil }
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	began := r.began // the end of a turn changes it too
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.stdin != nil && !r.halted && r.began.Equal(began)
+	}
+}
+
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
 	text, images, err := j.withFiles(text)

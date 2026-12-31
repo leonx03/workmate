@@ -954,6 +954,28 @@ func TestAnOrdinarySessionKeepsItsList(t *testing.T) {
 	}
 }
 
+// A computer that connects again has no link for a moment. That sounds like nothing else, because
+// an app takes the refusal of who does not lead as the sign of an older server.
+func TestALeadWhoseComputerHasNoLink(t *testing.T) {
+	n, pc := supervisorNet(t)
+	lead, own := n.begin(pc, "/w", "c", "big", wire.Lead), n.begin(pc, "/w", "o", "qwen", "")
+	n.srv.mu.Lock()
+	l := n.srv.computers[pc]
+	delete(n.srv.computers, pc)
+	n.srv.mu.Unlock()
+	defer func() {
+		n.srv.mu.Lock()
+		defer n.srv.mu.Unlock()
+		n.srv.computers[pc] = l
+	}()
+	const away, not = "this computer has no link to the server right now, so nothing was done; try again in a moment", "this session does not lead others"
+	for _, x := range []struct{ id, do, want string }{{lead, "tasks", away}, {lead, "look", away}, {own, "tasks", away}, {own, "look", not}, {"other", "tasks", not}} {
+		if _, why := n.ask(wire.SupervisorAsk{Session: x.id, Do: x.do, Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why != x.want {
+			t.Errorf("%s of %q: %q", x.do, x.id, why)
+		}
+	}
+}
+
 func TestASupervisorDoesNotPassAQuestion(t *testing.T) {
 	n, pc := supervisorNet(t)
 	l := n.srv.linkOf(pc)

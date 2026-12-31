@@ -50,8 +50,12 @@ func (s *Server) supervise(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	me, err := s.store.Session(q.Session)
 	l := s.linkOf(c.id)
-	if err != nil || me.Computer != c.id || me.Role == "" && q.Do != "tasks" || l == nil {
+	if err != nil || me.Computer != c.id || me.Role == "" && q.Do != "tasks" {
 		http.Error(w, "this session does not lead others", http.StatusForbidden)
+		return
+	}
+	if l == nil { // the app knows these words, and an older one gives them to the model
+		http.Error(w, "this computer has no link to the server right now, so nothing was done; try again in a moment", http.StatusForbidden)
 		return
 	}
 	if me.State != wire.Running && me.State != wire.Asking {
