@@ -507,3 +507,176 @@ func TestAskedAgainOfACoordinator(t *testing.T) {
 		t.Errorf("%d characters", utf8.RuneCountInString(x.Text))
 	}
 }
+
+// newLead is a lead with one turn that ended, on the account c.
+func newLead(t *testing.T, lines ...wire.Line) *past {
+	p := newWorker(t, wire.Session{Role: wire.Lead}, "THE GOAL")
+	p.srv.linkOf("pc").hello.Again, p.srv.linkOf("pc").hello.Joins = true, true
+	p.add(user("work"))
+	p.got()
+	if says := p.ask(wire.SupervisorAsk{Do: "tasks", Tasks: []wire.Task{{Text: "FIRST STEP", State: "done"}, {Text: "SECOND STEP", State: "busy"}, {Text: "THIRD STEP", State: "todo"}}, Lines: lines}); !strings.HasPrefix(says, "Kept.") {
+		t.Fatal(says)
+	}
+	return p
+}
+
+func (p *past) strikes(what string, off bool) []wire.Event {
+	p.t.Helper()
+	me, _ := p.srv.store.Session(p.id)
+	_, is := p.srv.askedOne(me, what, true)
+	evs, err := p.srv.store.Strike(p.id, wire.Event{Kind: wire.Struck, ID: what, OK: off, By: "phone"}, is, pressIn(caller{name: "phone"}, wire.PressedStruck, struckPress))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return evs
+}
+
+func TestAskedOfALeadHasItsState(t *testing.T) {
+	p := newLead(t, decided("DECIDED one"), avoid("AVOID one"), after("AFTER one"))
+	_, x := p.asks("pc", p.id, "c")
+	want := []string{askedHead, "THE GOAL", "\n\nYour state, as you kept it last at ", "Steps, 1 of 3 done:\n- [busy] SECOND STEP\n- [todo] THIRD STEP", "Decided:\n- k1, ", "DECIDED one | why: so it was asked", "Do not do again:\n- k2, ", "After your list:\n- k3, "}
+	with(t, "after a summary", x.Text, want...)
+	inOrder(t, "after a summary", x.Text, want...)
+	lacks(t, "after a summary", x.Text, "FIRST STEP", "Your list of tasks", "struck")
+	p.add(wire.Event{Kind: wire.Done})
+	// Another account gets it too, once, and in the place of the bare list.
+	c := p.send(at("d", "big", "go on"))
+	with(t, "another account", c.History, want[2:]...)
+	if strings.Count(c.History, "SECOND STEP") != 1 || strings.Contains(c.History, "Your list of tasks") {
+		t.Error(c.History)
+	}
+	p.turn(c, "t1", said("On it."))
+	if list := p.lines(); len(list) != 1 || !strings.Contains(c.History, list[0].Text) || !strings.Contains(list[0].Text, "\nYour state, ") {
+		t.Errorf("%+v", list)
+	}
+}
+
+// All parts full stay within the room, also in a small window, with files and with a skill.
+func TestAskedOfALeadStaysWithinItsRoom(t *testing.T) {
+	for _, letter := range []string{"a", "é", "🙂"} {
+		full := []wire.Line{}
+		for part, x := range partsOfState {
+			for i := range x.most {
+				full = append(full, wire.Line{Part: part, Text: fmt.Sprintf("%02d%s", i, strings.Repeat(letter, maxLine-2)), Why: strings.Repeat(letter, maxLine)})
+			}
+		}
+		p := newLead(t, full...)
+		tasks := []wire.Task{}
+		for i := range maxTasks {
+			tasks = append(tasks, wire.Task{Text: fmt.Sprint(i, strings.Repeat(letter, 400)), Done: strings.Repeat(letter, 400), Note: strings.Repeat(letter, 400), State: "todo"})
+		}
+		if says := p.ask(wire.SupervisorAsk{Do: "tasks", Tasks: tasks}); says != "Kept." {
+			t.Fatal(says)
+		}
+		for i := range 20 {
+			p.add(user(fmt.Sprint(i, strings.Repeat(letter, 5000))))
+			p.got()
+		}
+		p.add(wire.Event{Kind: wire.User, Text: "LAST" + strings.Repeat(letter, 9000), By: "phone", Files: []wire.File{{ID: "f", Name: "a.png"}}})
+		p.got()
+		p.strikes("k1", true)
+		_, x := p.asks("pc", p.id, "c")
+		if n := utf8.RuneCountInString(x.Text); n > wire.MostAgain-forFiles || n < 6000 {
+			t.Errorf("%q: %d characters", letter, n)
+		}
+		with(t, letter, x.Text, "LAST", "\nYour state, ", "Steps, 0 of 40 done", "\nDecided:\n- k", "\nDo not do again:\n- k", "\nAfter your list:\n- k", "did not fit here")
+		for name, most := range map[string]int{"Steps": forSteps, "Decided": 2000, "Do not do again": 1000, "After your list": 500} {
+			_, part, _ := strings.Cut(x.Text, "\n"+name)
+			if end := strings.Index(part, "did not fit here.)"); end < 0 || utf8.RuneCountInString(part[:end])+len(name) > most {
+				t.Errorf("%q, %s: %d characters", letter, name, utf8.RuneCountInString(part[:max(end, 0)]))
+			}
+		}
+		for model, size := range map[string]int{"big": store.MaxHistory, "small": 4 << 10} {
+			c := p.send(at("d", model, "x"))
+			text, _, _ := strings.Cut(c.History, askedEnd)
+			if n := utf8.RuneCountInString(text); n > min(maxAsked, max(minAsked, size/5)) || len(c.History) > size+leftRoom+len(askedEnd) {
+				t.Errorf("%q, %s: %d characters, %d bytes", letter, model, n, len(c.History))
+			}
+			p.turn(c, "of "+model, wire.Event{Kind: wire.Done})
+		}
+	}
+}
+
+func TestAskedLeavesOutWhatWasStruck(t *testing.T) {
+	p := newLead(t, decided("PLUM line"), avoid("OTHER line"))
+	p.add(wire.Event{Kind: wire.Done}, user("PEAR message"))
+	p.got()
+	me, _ := p.srv.store.Session(p.id)
+	list, _ := p.srv.askedAll(me, wire.Event{Seq: me.Last + 1})
+	pear := store.OfMessage(list[len(list)-1].Seq)
+
+	// At work it hears of it by a message that may join its turn, in the words of the line.
+	c := p.deliver(p.strikes("k1", true))
+	if !c.Joins {
+		t.Error("it waits for the end of the turn")
+	}
+	with(t, "the press", c.Text, "The user struck this out in your state.", "- k1, decided: PLUM line", "\n\nThe message:\n\n"+struckPress)
+	name := c.Type + ":" + c.ID
+	p.app(wire.Event{Kind: wire.Given, ID: name, OK: true}, wire.Event{Kind: wire.Read, ID: name}, wire.Event{Kind: wire.Done})
+
+	// At rest nothing goes out, and the next message brings it, once.
+	drain(p.srv.linkOf("pc"))
+	evs := p.strikes(pear, true)
+	p.srv.deliver(p.id, evs)
+	if got := drain(p.srv.linkOf("pc")); len(evs) != 1 || len(got) != 0 {
+		t.Errorf("%d steps, and the computer gets %+v", len(evs), got)
+	}
+	c = p.send(at("c", "big", "next"))
+	with(t, "the next message", c.Text, "- their message of ", "PEAR message", "\n\nThe message:\n\nnext")
+	lacks(t, "the next message", c.Text, "PLUM")
+	p.turn(c, "t0", wire.Event{Kind: wire.Done})
+	if c = p.send(at("c", "big", "more")); c.Text != "more" {
+		t.Errorf("again: %q", c.Text)
+	}
+	p.turn(c, "t0")
+
+	// No later text has a word of either.
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "after a summary", x.Text, "THE GOAL", "OTHER line", "The user struck something out.")
+	lacks(t, "after a summary", x.Text, "PLUM", "PEAR")
+	p.app(summary("short"), wire.Event{Kind: wire.Done})
+	c = p.send(at("c", "big", "after it"))
+	lacks(t, "with the next message", c.Text+c.Again.Text, "PLUM", "PEAR")
+	p.turn(c, "t0", wire.Event{Kind: wire.GaveBack, OK: true, Text: c.Again.Text}, wire.Event{Kind: wire.Done})
+	c = p.send(at("d", "big", "go on"))
+	with(t, "another account", c.History, "THE GOAL", "OTHER line")
+	lacks(t, "another account", c.Text+c.History, "PLUM", "PEAR", struckPress)
+	p.turn(c, "t1", wire.Event{Kind: wire.Done})
+
+	// Taken back it counts again, and the lead hears that too.
+	p.strikes("k1", false)
+	p.strikes(pear, false)
+	c = p.send(at("d", "big", "and now"))
+	with(t, "taken back", c.Text, "so it counts again:\n- k1, decided: PLUM line\n- their message of ")
+	p.turn(c, "t1")
+	_, x = p.asks("pc", p.id, "d")
+	with(t, "taken back", x.Text, "PLUM", "PEAR")
+}
+
+// With all that was asked struck out the state still comes back.
+func TestAskedOfALeadWithNothingLeft(t *testing.T) {
+	p := newLead(t, decided("DECIDED one"))
+	me, _ := p.srv.store.Session(p.id)
+	list, _ := p.srv.askedAll(me, wire.Event{Seq: me.Last + 1})
+	for _, q := range list {
+		p.strikes(store.OfMessage(q.Seq), true)
+	}
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "it", x.Text, "DECIDED one")
+	lacks(t, "it", x.Text, "THE GOAL")
+	p.add(wire.Event{Kind: wire.Done})
+	with(t, "another account", p.send(at("d", "big", "go on")).History, "DECIDED one")
+}
+
+// A turn that was cut off goes on without the words of a message that was struck out meanwhile.
+func TestAskedOfACutTurnLeavesOutWhatWasStruck(t *testing.T) {
+	p := newLead(t, decided("x"))
+	p.add(user("PEAR message"))
+	p.got()
+	me, _ := p.srv.store.Session(p.id)
+	p.strikes(store.OfMessage(me.Last-1), true)
+	c := p.send(wire.Event{Kind: wire.User, By: wire.Self, Cut: wire.CutOpen, Text: "Go on." + store.AskedText + "PEAR message", Account: "c", Model: "big"})
+	if at := strings.LastIndex(c.Text, "Go on."); at < 0 || strings.Contains(c.Text[at:], "PEAR") {
+		t.Error(c.Text)
+	}
+}

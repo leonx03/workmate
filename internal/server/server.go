@@ -1710,6 +1710,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
 					c.Text = store.TwiceText + c.Text
 				}
+				if ev.Cut != "" {
+					c.Text = s.store.WithoutStruck(id, c.Text)
+				}
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
@@ -1718,15 +1721,18 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					var back *wire.Event
 					c.History, back = s.historyOf(l, sum, ev)
 					s.gave.keep(id, ev.Seq, back)
-					if len(sum.Tasks) > 0 && c.History != "" {
+					if len(sum.Tasks) > 0 && c.History != "" && sum.Role != wire.Lead { // a lead gets them with its state
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
 					if len(sum.Landings) > 0 && c.History != "" {
 						c.History += "\n\n" + landText(sum.Landings, math.MaxInt)
 					}
-				} else if l.hello.Again && ev.Kind == wire.User && s.store.Shortened(id) {
-					if c.Again, err = s.forAgain(l, sum, ev); err != nil { // the one after it brings it then
-						log.Printf("what was asked could not be read: %v", err)
+				} else {
+					c.Text = s.struckText(sum, ev) + c.Text // a new conversation gets a state that leaves it out
+					if l.hello.Again && ev.Kind == wire.User && s.store.Shortened(id) {
+						if c.Again, err = s.forAgain(l, sum, ev); err != nil { // the one after it brings it then
+							log.Printf("what was asked could not be read: %v", err)
+						}
 					}
 				}
 			}

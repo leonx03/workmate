@@ -213,15 +213,14 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 		log.Printf("what was asked could not be read: %v", err)
 		return text, nil
 	}
-	if !slices.ContainsFunc(list, func(q asking) bool { return !slices.Contains(whole, q.Seq) }) {
+	if !slices.ContainsFunc(list, func(q asking) bool { return !slices.Contains(whole, q.Seq) }) && s.leadText(me, maxAsked) == "" {
 		return text, nil
 	}
 	me.Account, me.Model = ev.Account, ev.Model
 	skills := s.skillsOf(l, me, list)
 	asked, room := "", min(maxAsked, max(minAsked, size/5))-utf8.RuneCountInString(skills)
 	for { // a character can take four bytes, and the conversation has to keep a place in a small window
-		choose(list, room)
-		asked, _ = askedText(list, nil)
+		asked, _ = s.againText(me, list, room, nil)
 		if most := size * 7 / 8; len(asked) > most {
 			room = room * most / len(asked)
 			continue
@@ -236,7 +235,7 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 	}
 	less := len(asked) + len(skills) + len(askedEnd) + leftRoom
 	text, whole = s.store.HistoryFor(ev.Own, me.ID, before, max(min(s.historyFor(l, ev.Account, ev.Model, less), size-less), 0), above, skip...)
-	asked, n := askedText(list, whole)
+	asked, n := s.againText(me, list, room, whole)
 	asked += skills
 	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: max(n-1, 0), From: leader(list)}
 	if text != "" {
@@ -262,7 +261,7 @@ func (s *Server) forAgain(l *link, me wire.Session, ev wire.Event) (*wire.Again,
 		return s.keptAgain(me, room), nil
 	}
 	list, err := s.questions(me, ev)
-	if err != nil || len(list) == 0 {
+	if err != nil || len(list) == 0 && s.leadText(me, maxAsked) == "" {
 		return nil, err
 	}
 	hasFiles := func(q asking) bool { return len(q.Files) > 0 }
@@ -271,8 +270,7 @@ func (s *Server) forAgain(l *link, me wire.Session, ev wire.Event) (*wire.Again,
 	if slices.ContainsFunc(list, hasFiles) {
 		room -= forFiles
 	}
-	choose(list, room)
-	text, n := askedText(list, nil)
+	text, n := s.againText(me, list, room, nil)
 	return &wire.Again{Text: text + skills, More: max(n-1, 0), From: leader(list),
 		Files: slices.ContainsFunc(list, func(q asking) bool { return q.shown != "" && hasFiles(q) })}, nil
 }

@@ -880,7 +880,7 @@ func TestTheRowOfANewConversation(t *testing.T) {
 	}
 }
 
-// A lead and an ordinary session get what they got, and no row.
+// An ordinary session gets what it got, a lead its state in the place of its list, and neither has a row.
 func TestOnlyACoordinatorBeginsThisWay(t *testing.T) {
 	for _, role := range []string{wire.Lead, ""} {
 		p := newMover(t)
@@ -888,7 +888,10 @@ func TestOnlyACoordinatorBeginsThisWay(t *testing.T) {
 		p.got()
 		p.add(wire.Event{Kind: wire.Agent, ID: "t0", Account: "c"}, said("Fine."), wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "one", State: wire.TaskStates[0]}}}, wire.Event{Kind: wire.Done})
 		c := p.send(at("d", "big", "go on"))
-		if want := "User: THE GOAL\n\nAssistant: Fine.\n\nYour list of tasks:\n1. [" + wire.TaskStates[0] + "] one\n"; c.History != want {
+		if role == wire.Lead {
+			with(t, "a lead", c.History, "Steps, 0 of 1 done:\n- ["+wire.TaskStates[0]+"] one", "Assistant: Fine.")
+			lacks(t, "a lead", c.History, "Your list of tasks")
+		} else if want := "User: THE GOAL\n\nAssistant: Fine.\n\nYour list of tasks:\n1. [" + wire.TaskStates[0] + "] one\n"; c.History != want {
 			t.Errorf("%q: %q", role, c.History)
 		}
 		if p.turn(c, "t1"); len(p.rows()) != 0 {
