@@ -1811,6 +1811,8 @@ type Hello struct {
 
 	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
 
+	Tools int `json:"tools,omitempty"` // the ToolRules that it knows
+
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
@@ -2320,6 +2322,26 @@ type State struct {
 	Wishes    []Wish           `json:"wishes,omitempty"` // for another name of a folder: those that go on, and the last ones that ended
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
+
+	Tools int `json:"tools,omitempty"` // another number after each change of a tool; the page then asks for them
+}
+
+// ToolRules is the number that app and server tell each other. It is one higher with each version
+// that adds a rule for tools. A tool with a rule that one of them does not know is off there.
+const ToolRules = 1
+
+// ToolCall is one action of a tool that a session wants. The app makes the ID, sends this once,
+// and then only asks how it ended.
+type ToolCall struct {
+	ID      string          `json:"id"`
+	Session string          `json:"session"`
+	Tool    string          `json:"tool"`
+	Action  string          `json:"action"`
+	Sum     string          `json:"sum"` // of the action, as the session has it
+	Use     string          `json:"use"` // the choice that the app went by
+	Input   json.RawMessage `json:"input"`
+	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
+	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

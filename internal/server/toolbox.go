@@ -1,0 +1,208 @@
+package server
+
+import (
+	"cmp"
+	"errors"
+	"log"
+	"net/http"
+	"path/filepath"
+
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/toolbox"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// toolWay is another way to connect to a service, for tests only: see toolbox.Way.
+var toolWay *toolbox.Way
+
+func openTools(dir string) *toolbox.Box {
+	at := filepath.Join(dir, "tools")
+	return toolbox.Open(toolbox.Options{Dir: at, Keys: filepath.Join(at, "keys"), Way: toolWay})
+}
+
+// maySetTools says who may add a tool, or change what may use it. That is a window, and never a
+// phone, a browser or a session. Inside an app the connection says that it is the window. A
+// server elsewhere cannot tell the window of a computer from a program on it, so there each
+// computer also looks at a yes of its own.
+func (s *Server) maySetTools(c caller) bool {
+	return c.person || c.isComputer && s.opt.Own == ""
+}
+
+const errToolWindow = "only the window of Workmate on a computer can add or change a tool"
+
+// toolFail answers with what went wrong. The errors of a tool are sentences for a person, without
+// anything that the service said.
+func toolFail(w http.ResponseWriter, err error) {
+	for _, x := range []struct {
+		err  error
+		code int
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}} {
+		if errors.Is(err, x.err) {
+			http.Error(w, x.err.Error(), x.code)
+			return
+		}
+	}
+	for _, x := range []error{toolbox.ErrAddress, toolbox.ErrInward, toolbox.ErrAway, toolbox.ErrSlow, toolbox.ErrTooMuch, toolbox.ErrElse, toolbox.ErrSignIn, toolbox.ErrNoTools, toolbox.ErrMany,
+		toolbox.ErrRefused, toolbox.ErrOwnApp, toolbox.ErrNoWay, toolbox.ErrBack, toolbox.ErrTry, toolbox.ErrNotYou, toolbox.ErrName, toolbox.ErrTooMany, toolbox.ErrRules} {
+		if errors.Is(err, x) {
+			http.Error(w, x.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	fail(w, err)
+}
+
+// ToolList is what a page gets.
+type toolList struct {
+	Tools  []toolbox.View `json:"tools"`
+	Broken string         `json:"broken,omitempty"`
+	Rules  int            `json:"rules"` // the number of the rules that this server knows
+	May    bool           `json:"may"`   // this device may change them, as far as the server can tell
+}
+
+// listTools is for every linked device. There is no sign-in and no whole address in it.
+func (s *Server) listTools(w http.ResponseWriter, r *http.Request, c caller) {
+	out := toolList{Tools: s.tools.Views(), Rules: wire.ToolRules, May: s.maySetTools(c)}
+	if err := s.tools.Broken(); err != nil {
+		out.Broken = err.Error()
+	}
+	reply(w, out)
+}
+
+// setsTools is for the routes that change something.
+func (s *Server) setsTools(w http.ResponseWriter, c caller) bool {
+	if !s.maySetTools(c) {
+		http.Error(w, errToolWindow, http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func by(c caller) toolbox.By { return toolbox.By{ID: c.id, Name: c.name} }
+
+func (s *Server) toolSays(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		toolFail(w, err)
+		s.pushState() // also what went wrong can be news, such as a sign-in that ended
+		return
+	}
+	s.pushState()
+	reply(w, v)
+}
+
+func (s *Server) addTool(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Address, Name string }
+	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
+		return
+	}
+	v, err := s.tools.Add(r.Context(), by(c), q.Address, q.Name)
+	s.toolSays(w, v, err)
+}
+
+func (s *Server) changeTool(w http.ResponseWriter, r *http.Request, c caller) {
+	var q toolbox.Rules
+	if !s.setsTools(w, c) || !read(w, r, 256<<10, &q) {
+		return
+	}
+	v, err := s.tools.Set(r.PathValue("id"), by(c), q)
+	s.toolSays(w, v, err)
+}
+
+// beginTool gives the page where a person signs in, to the computer that listens for the answer.
+func (s *Server) beginTool(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Back string }
+	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
+		return
+	}
+	page, err := s.tools.Begin(r.Context(), r.PathValue("id"), by(c), q.Back)
+	s.toolSays(w, map[string]string{"page": page}, err)
+}
+
+func (s *Server) finishTool(w http.ResponseWriter, r *http.Request, c caller) {
+	var q toolbox.Answer
+	if !s.setsTools(w, c) || !read(w, r, 32<<10, &q) {
+		return
+	}
+	v, err := s.tools.Finish(r.Context(), by(c), q)
+	s.toolSays(w, v, err)
+}
+
+func (s *Server) sameTool(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct {
+		Seen int
+		Same bool
+	}
+	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
+		return
+	}
+	v, err := s.tools.SameAccount(r.PathValue("id"), by(c), max(q.Seen, 0), q.Same)
+	s.toolSays(w, v, err)
+}
+
+// tryTool looks again whether a tool that was away is there.
+func (s *Server) tryTool(w http.ResponseWriter, r *http.Request, c caller) {
+	if !s.setsTools(w, c) {
+		return
+	}
+	v, err := s.tools.Again(r.Context(), r.PathValue("id"))
+	s.toolSays(w, v, err)
+}
+
+func (s *Server) removeTool(w http.ResponseWriter, r *http.Request, c caller) {
+	if !s.setsTools(w, c) {
+		return
+	}
+	how, err := s.tools.Remove(r.Context(), r.PathValue("id"), by(c))
+	s.toolSays(w, map[string]toolbox.Gone{"gone": how}, err)
+}
+
+// siftTools takes computers away from the tools that are not linked any more.
+func (s *Server) siftTools() {
+	gone := map[string]bool{}
+	for _, v := range s.tools.Views() {
+		for _, id := range v.Computers {
+			gone[id] = gone[id] || !s.devices.has(id)
+		}
+	}
+	for id, is := range gone {
+		if is {
+			if err := s.tools.Unlinked(id); err != nil {
+				log.Printf("storage: %v", err)
+			}
+		}
+	}
+}
+
+// toolSession gives what counts for a session that works on this computer now: the message of the
+// turn that goes on says which account and model it is.
+func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
+	sum, l, err := s.atWorkOn(id, c)
+	if err != nil {
+		return toolbox.Session{}, err
+	}
+	turn := s.store.Begun(id)
+	x := toolbox.Session{ID: id, Computer: c.id, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != "" || turn.From != ""}
+	account, model := sum.Account, sum.Model
+	if turn.Account != "" {
+		account, model = turn.Account, cmp.Or(turn.Model, sum.Model)
+	}
+	s.mu.Lock()
+	list, accounts, knows := l.hello.Rights, l.hello.Accounts, l.hello.Tools
+	s.mu.Unlock()
+	if knows < wire.ToolRules {
+		return x, errors.New("the app on this computer is too old for tools")
+	}
+	own := rights.Around(list, sum.Folder)
+	if own == nil || sum.Apart {
+		return x, nil
+	}
+	x.Folder = rights.Name(list, sum.Folder)
+	for i := range accounts {
+		if a := &accounts[i]; a.ID == account {
+			x.Kind, x.Account, x.Model = a.Kind, a.Name, rights.Real(a, model)
+			x.Local = x.Local || a.Kind == wire.Own
+			x.Lets = rights.Level(own, a.ID, x.Model) != wire.No
+		}
+	}
+	return x, nil
+}

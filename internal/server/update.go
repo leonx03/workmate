@@ -256,6 +256,9 @@ func (s *Server) stopStep(update, id string) error {
 	if s.stopFars("The user stopped this for an update of Workmate. "+unsure, func(y *far) bool { return y.ID == id }) {
 		return nil
 	}
+	if s.toolCalls.stop("The user stopped this for an update of Workmate.", func(y *toolCall) bool { return y.id == id }) {
+		return nil
+	}
 	l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: x.ID, Do: wire.PauseStop, Only: []string{id}, By: "the user"}})
 	return nil
 }
@@ -572,8 +575,9 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if x := s.updates.get(); q.Now && x.active() && x.ID == q.ID && x.Computer == c.id && x.Run == q.Run {
 		s.stopFars("The user updated Workmate at once. "+unsure, func(*far) bool { return true })
+		s.toolCalls.stop("The user updated Workmate at once.", func(*toolCall) bool { return true })
 	}
-	far := s.farSteps()
+	far := append(s.farSteps(), s.toolCalls.steps()...)
 	// Any word but these is of a newer app: it does something, but is not ready.
 	phase := wire.UpdateGathering
 	switch q.Phase {

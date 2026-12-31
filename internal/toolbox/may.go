@@ -138,7 +138,14 @@ type Offer struct {
 	Folder []string `json:"folders"`
 	As     string   `json:"as"` // the name for the agent
 	Use    Choice   `json:"use"`
-	Action
+	Action Action   `json:"action"`
+}
+
+// Offers is what a session gets at the beginning of a message.
+type Offers struct {
+	Rules  int      `json:"rules"` // the number of the rules that the server knows
+	Offers []Offer  `json:"offers"`
+	Left   []string `json:"left,omitempty"` // tools that did not fit any more
 }
 
 const (

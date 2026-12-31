@@ -24,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
 )
@@ -59,6 +60,9 @@ type Server struct {
 	starts  *starts
 	moves   *moves // of folders
 	desks   desktops
+	tools   *toolbox.Box // the services that a person added
+
+	toolCalls toolCalls
 
 	arrivals *arrivals
 	updates  *updates
@@ -252,7 +256,7 @@ func New(opt Options) (_ *Server, err error) {
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
-	s.closing.unlock = unlock
+	s.closing.unlock, s.tools = unlock, openTools(opt.Dir)
 	s.privates.more = make(chan struct{}, 1)
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
@@ -270,6 +274,7 @@ func New(opt Options) (_ *Server, err error) {
 	s.finishMoves("")
 	s.settleWishes()
 	s.siftNotices()
+	s.siftTools()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
@@ -386,6 +391,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
 	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
 	s.mux.HandleFunc("POST /api/privates", s.viewer(s.sayPrivates))
+	s.mux.HandleFunc("GET /api/tools", s.viewer(s.listTools))
+	s.mux.HandleFunc("POST /api/tools", s.viewer(s.addTool))
+	s.mux.HandleFunc("POST /api/tools/finish", s.viewer(s.finishTool))
+	s.mux.HandleFunc("POST /api/tools/{id}", s.viewer(s.changeTool))
+	s.mux.HandleFunc("DELETE /api/tools/{id}", s.viewer(s.removeTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/begin", s.viewer(s.beginTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/try", s.viewer(s.tryTool))
+	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
+	s.mux.HandleFunc("POST /api/app/tools/calls", s.computer(s.callTool))
+	s.mux.HandleFunc("GET /api/app/tools/calls/{id}", s.computer(s.toolEnded))
+	s.mux.HandleFunc("DELETE /api/app/tools/calls/{id}", s.computer(s.toolTold))
 	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
 	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
 	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
@@ -578,14 +595,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
 
 // state is how things are now, for every device.
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished(), Tools: s.tools.Seq()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -1592,16 +1609,19 @@ func (s *Server) Remove(id string) error {
 	}
 	s.mu.Unlock()
 	s.siftNotices()
+	if err := s.tools.Unlinked(id); err != nil { // else it goes at the next start
+		log.Printf("storage: %v", err)
+	}
 	s.desks.gone(id)
 	s.endMoves(id)
 	s.pushState()
 	return nil
 }
 
-// Empty reports whether there is no session, private thread, note or shared file, and no start
+// Empty reports whether there is no session, private thread, note, shared file or tool, and no start
 // that waits for its folder.
 func (s *Server) Empty() bool {
-	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty()
+	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty() && s.tools.Empty()
 }
 
 // Devices lists linked and waiting devices.
@@ -1798,6 +1818,7 @@ func (s *Server) close() {
 	s.closing.end()
 	defer s.closing.unlock()
 	defer s.privates.close() // after the last request
+	defer s.tools.Close()    // it waits for a sign-in that is being renewed
 	defer s.closing.work.Wait()
 	s.mu.Lock()
 	gone := []string{}
