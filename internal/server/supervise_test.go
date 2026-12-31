@@ -900,6 +900,60 @@ func TestALeadKeepsItsTasks(t *testing.T) {
 	}
 }
 
+// An ordinary session keeps its steps the same way, and gets nothing else of what a role can do.
+func TestAnOrdinarySessionKeepsItsList(t *testing.T) {
+	n, pc := supervisorNet(t)
+	chief := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	made, why := n.ask(wire.SupervisorAsk{Session: chief, Do: "start", Text: "paint the hall", Title: "Hall", OK: true})
+	if why != "" {
+		t.Fatal(why)
+	}
+	thread, own := n.started(made).ID, n.begin(pc, "/w", "o", "qwen", "")
+	for _, id := range []string{thread, own} {
+		// A newer app can give more with it than this server knows.
+		resp := n.request(t.Context(), "pc", "key", "POST", "/api/app/lead", json.RawMessage(`{"session":"`+id+`","do":"tasks","later":[1],"tasks":[{"text":"sand the plum door","state":"busy","since":5,"more":"x"},{"text":"two","state":"todo"}]}`))
+		resp.Body.Close()
+		x := n.session(id)
+		if resp.StatusCode != 200 || len(x.Tasks) != 2 || x.Tasks[0].Text != "sand the plum door" || x.Tasks[0].Since == 5 || x.List == nil || *x.List != (wire.List{ID: x.Last}) {
+			t.Fatalf("%s: %+v %+v", resp.Status, x.Tasks, x.List)
+		}
+		for _, list := range [][]wire.Task{{{Text: "x", State: "maybe"}}, {{State: "todo"}}, make([]wire.Task, maxTasks+1)} {
+			if _, why := n.ask(wire.SupervisorAsk{Session: id, Do: "tasks", Tasks: list}); why == "" {
+				t.Errorf("it keeps %+v", list)
+			}
+		}
+		for _, do := range []string{"look", "archived", "start", "manage", "folders", "step", "pr", "merge", "back", "state", "decide", "choice", "nothing", "read", "send", "stop", "archive", wire.AskKey, wire.AskPrivate, "", "other"} {
+			if got, why := n.ask(wire.SupervisorAsk{Session: id, Do: do, To: chief, Text: "x", Title: "x", OK: true}); why != "this session does not lead others" {
+				t.Errorf("%q: %+v %s", do, got, why)
+			}
+		}
+	}
+	if _, why := n.ask(wire.SupervisorAsk{Session: chief, Do: "tasks", Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why == "" || n.session(chief).List != nil {
+		t.Error("a coordinator keeps a list")
+	}
+
+	// The model of its coordinator sees none of it, also not after the end.
+	n.happen(thread, wire.Event{Kind: wire.Tool, ID: "k", Tool: "mcp__workmate__keep_tasks", Detail: `{"tasks":[{"text":"sand the plum door"}]}`}, wire.Event{Kind: wire.Result, ID: "k", OK: true, Text: "Kept."})
+	sees := func(when string) {
+		t.Helper()
+		for _, q := range []wire.SupervisorAsk{{Do: "look"}, {Do: "read", To: thread}, {Do: "back", Find: "plum"}} {
+			q.Session = chief
+			if got, why := n.ask(q); why != "" || strings.Contains(got.Text, "sand the") {
+				t.Errorf("%s, %s: %s %s", when, q.Do, got.Text, why)
+			}
+		}
+	}
+	sees("at work")
+	n.finish(thread, "The hall is done.")
+	if ev := n.last(chief); !strings.Contains(ev.Text, "The hall is done.") || strings.Contains(ev.Text, "sand the") || strings.Contains(ev.Text, "list of tasks") {
+		t.Errorf("the report: %+v", ev)
+	}
+	sees("at rest")
+	if _, why := n.ask(wire.SupervisorAsk{Session: thread, Do: "tasks", Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why != "this session is not at work" {
+		t.Errorf("at rest: %q", why)
+	}
+}
+
 func TestASupervisorDoesNotPassAQuestion(t *testing.T) {
 	n, pc := supervisorNet(t)
 	l := n.srv.linkOf(pc)
@@ -4062,6 +4116,64 @@ func TestAReplyIsOnlyForWhoLeads(t *testing.T) {
 			look("its list of sessions", list)
 			if strings.Contains(list, "the user wrote there") {
 				t.Errorf("%s: its list says of the reply: %s", what, list)
+			}
+		}
+	}
+}
+
+// Whatever a person says to one that heard nothing any more, what it missed comes right behind it, each
+// once: the ends of work, and those of merges.
+func TestWhatALockedSupervisorMissed(t *testing.T) {
+	for what, say := range map[string]func(q *quiet, id string){
+		"Go on": func(q *quiet, id string) {
+			if code, why := q.goOn("phone", id, q.card(id).Mark); code != http.StatusNoContent {
+				q.t.Fatal(code, why)
+			}
+		},
+		"a message there": func(q *quiet, id string) { q.write(id, "go on") },
+		"a reply":         func(q *quiet, id string) { q.replies(q.boss, id, "go on") },
+	} {
+		for _, role := range []string{wire.Lead, wire.Coordinator} {
+			if role == wire.Coordinator && what == "a reply" {
+				continue
+			}
+			q := newQuiet(t)
+			id := q.boss
+			if role == wire.Lead {
+				id = q.begin(q.boss, wire.Lead, "/w", "c")
+			}
+			q.ends(q.begin(id, "", "/w", "c", 3))
+			land := q.waits(id, 3)
+			q.ends(id)
+			one, two := q.begin(id, "", "/w", "c"), q.begin(id, "", "/w", "c")
+			q.talks(id, two)
+			q.speaks(one, "one is done")
+			q.speaks(two, "two is done")
+			q.over(id, land, wire.LandMerged, "")
+			q.ends(id)
+			if lands, _ := q.told(id); len(lands)+len(q.reports(id, one))+len(q.reports(id, two)) != 0 {
+				t.Fatalf("%s, %s: it heard something while it was locked", what, role)
+			}
+			at := q.session(id).Last
+			say(q, id)
+			evs, err := q.s.store.Events(id, at, 0, 100)
+			if err != nil || len(evs) == 0 || evs[0].Kind != wire.User || evs[0].From != "" {
+				t.Fatalf("%s, %s: %+v %v", what, role, evs, err)
+			}
+			once := func(when string) {
+				t.Helper()
+				a, b := q.reports(id, one), q.reports(id, two)
+				if len(a) != 1 || len(b) != 1 || !strings.Contains(a[0], "one is done") || !strings.Contains(b[0], "two is done") {
+					t.Errorf("%s, %s, %s: %q %q", what, role, when, a, b)
+				}
+				q.hears(id, what+", "+role+", "+when, 1, "me/shop#3 was merged")
+			}
+			once("before its turn ends")
+			q.ends(id)
+			q.again()
+			once("later")
+			if role == wire.Lead && q.session(id).Asker != q.boss && what != "a message there" {
+				t.Errorf("%s: it went away from its coordinator", what)
 			}
 		}
 	}

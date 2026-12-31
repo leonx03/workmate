@@ -153,6 +153,8 @@ type Tool struct {
 	Pictures          bool           // it can answer with one
 	Always            bool           // the model sees what it is for without a search
 
+	Brief string // a line on when to use it, which the agent gets at its start, beside its notes
+
 	Say func(input json.RawMessage) string // what a person sees of a use, if not the usual
 }
 
@@ -1953,17 +1955,25 @@ const bareNote = `You work in a closed sandbox that Workmate made. You have only
 
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
-	if r.box == nil {
-		return r.notes
-	}
-	note := boxNote
+	parts := []string{}
 	switch {
+	case r.box == nil:
 	case r.host.Bare:
-		note = bareNote
+		parts = append(parts, bareNote)
 	case r.host.Private:
-		note = privateNote
+		parts = append(parts, privateNote)
+	default:
+		parts = append(parts, boxNote)
 	}
-	return strings.TrimSpace(note + "\n\n" + r.notes)
+	for _, t := range r.tools {
+		if t.Brief != "" {
+			parts = append(parts, t.Brief)
+		}
+	}
+	if r.notes != "" {
+		parts = append(parts, r.notes)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays

@@ -33,7 +33,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
-	Tasks   = "tasks"   // the task list of a lead, all of it each time
+	Tasks   = "tasks"   // the list of steps of a session, all of it each time
 	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
@@ -250,6 +250,7 @@ type ReplyMark struct {
 	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
 	How     string `json:"how,omitempty"`     // it ended; empty until then
 	Shows   bool   `json:"shows,omitempty"`   // the page that sent it shows the answer, as the message says
+	Pressed string `json:"pressed,omitempty"` // a person pressed this and wrote nothing, as the message says
 	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
 
 	// The rest is only made on the way to a page, and never stored. Event.Text is then the answer.
@@ -257,6 +258,13 @@ type ReplyMark struct {
 	Says string `json:"says,omitempty"` // what of the answer is there, once it ended
 	Why  string `json:"why,omitempty"`  // it went wrong, and how
 }
+
+// What a person can press to let a session go on, for Event.Pressed and ReplyMark.Pressed. Neither
+// approves anything.
+const (
+	PressedAsk = "ask" // Ask again: it may ask once more what nobody answered
+	PressedOn  = "on"  // Go on
+)
 
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
 const (
@@ -332,6 +340,11 @@ type AnswerTo struct {
 	Words  string `json:"words,omitempty"`  // those
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
+
+// Showed is the place in the conversation of a Coordinator where a person asked what waits for them: a
+// page draws the list there. It says nothing else, and holds nothing of what waited. Only the server
+// makes this step, and no model gets it.
+const Showed = "showed"
 
 // Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
 // user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
@@ -430,6 +443,7 @@ type Event struct {
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
 	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
+	Pressed  string   `json:"pressed,omitempty"` // of a message of a person: they pressed this, and the text is of Workmate
 	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right
 
 	Limited  *AtLimit   `json:"limited,omitempty"`
@@ -444,6 +458,10 @@ type Event struct {
 	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
 	Fine bool `json:"fine,omitempty"`
+
+	// Closes is of the message that made a list of steps one line, and of the Got or Read with which its
+	// turn began. The server adds it when it gives that step to a page, and never keeps it.
+	Closes *ShutList `json:"closes,omitempty"`
 
 	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
 	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
@@ -462,9 +480,10 @@ type Event struct {
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something
-// that happened. It is no work.
+// that happened. It is no work. By alone does not say so: a person can give a
+// device that name, but what a person writes has no From.
 func (ev Event) ByWorkmate() bool {
-	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
+	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0 || ev.From != "" && ev.By == Self
 }
 
 // Reply reports whether a person wrote this message from the conversation of the coordinator
@@ -550,6 +569,7 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Lead, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	List       *List    `json:"list,omitempty"`     // which list Tasks is, if there is one; never changed, only replaced
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
@@ -683,7 +703,20 @@ func RoleName(role string) string {
 	return role
 }
 
-// Task is one step to the goal of a lead.
+// List says which list of steps a session has. The agent gives the whole list each time; the server
+// decides whether that is the same one.
+type List struct {
+	ID   int64 `json:"id"`             // Seq of the step that kept it first
+	Shut bool  `json:"shut,omitempty"` // a message came after it, so a page shows it as one line
+}
+
+// ShutList is a list of steps as it was when a message made it one line.
+type ShutList struct {
+	ID    int64  `json:"id"` // as in List
+	Tasks []Task `json:"tasks"`
+}
+
+// Task is one step of the work of a session, as its agent says it.
 type Task struct {
 	Text  string `json:"text"`
 	Done  string `json:"done,omitempty"` // how to see that it is finished
@@ -727,7 +760,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), waiting (the user sees what waits for them), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`

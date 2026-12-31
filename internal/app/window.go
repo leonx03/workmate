@@ -132,12 +132,12 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		// That a session on a local model may go to an outside model is a yes too, and what a
-		// coordinator left for a person is not for the agent that has the mouse.
+		// coordinator left for a person, or that a session may go on, is not for the agent that has the mouse.
 		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
 			var q struct {
-				Share   bool
-				Answers string
+				Share         bool
+				Answers, GoOn string
 			}
 			if err != nil || json.NewDecoder(bytes.NewReader(b)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
@@ -149,6 +149,10 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if q.Answers != "" {
 				http.Error(w, a.guardedText("answer it on another device"), http.StatusForbidden)
+				return
+			}
+			if q.GoOn != "" {
+				http.Error(w, a.guardedText("do it on another device"), http.StatusForbidden)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(b))

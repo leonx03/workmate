@@ -909,9 +909,8 @@ func TestWhatWaitsOfAnotherRepositoryIsNotInTheWay(t *testing.T) {
 	if got := holding(t, now); got != x.was {
 		t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
 	}
-	if err := os.RemoveAll(now); err != nil {
-		t.Fatal(err)
-	}
+	ok(t, os.RemoveAll(now))
+	in(t, x.top, "worktree", "remove", now) // by a person: gone from another place, it could also be only away
 	if got, err := Worktree(t.Context(), x.top, x.own, "workmate/one", known); err != nil || got != "workmate/one" {
 		t.Errorf("a copy of another repository waits there: %q %v", got, err)
 	}
@@ -1041,5 +1040,107 @@ func ok(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A copy can be away for a while, as on a disk that is not connected. A new copy leaves what git
+// keeps of it, also with a commit on no branch, whether a session made it or a person.
+func TestANewCopyLeavesThoseThatAreAway(t *testing.T) {
+	t.Parallel()
+	type apart struct{ at, away, was string }
+	setup := func(t *testing.T) (x *shifted, two string, all []*apart) {
+		x = newShifted(t)
+		two = filepath.Join(x.top, Dir, "two")
+		mine := filepath.Join(x.home, "disk", "mine")
+		in(t, x.top, "worktree", "add", "-q", "-b", "feature", mine)
+		busy(t, mine, "mine")
+		for n, at := range []string{x.own, mine} {
+			in(t, at, "checkout", "-q", "--detach")
+			in(t, at, "commit", "-q", "-m", "on no branch")
+			write(t, filepath.Join(at, "e.txt"), "staged later")
+			in(t, at, "add", "e.txt")
+			all = append(all, &apart{at: at, away: filepath.Join(x.home, "away", fmt.Sprint(n))})
+		}
+		return x, two, all
+	}
+	holds := func(t *testing.T, dir string) string {
+		t.Helper()
+		return in(t, dir, "log", "--format=%H %s") + in(t, dir, "status", "--porcelain") + in(t, dir, "ls-files", "--stage")
+	}
+	for name, next := range map[string]func(t *testing.T, x *shifted, two string){
+		"a new copy": func(t *testing.T, x *shifted, two string) { x.copy(two, "workmate/two", x.own, two) },
+		"a new copy, and nobody knows the others": func(t *testing.T, x *shifted, two string) {
+			x.copy(two, "workmate/two")
+		},
+		"one that was thrown away, made anew": func(t *testing.T, x *shifted, two string) {
+			x.copy(two, "workmate/two", x.own, two)
+			write(t, filepath.Join(two, "b.txt"), "of two")
+			in(t, two, "add", ".")
+			in(t, two, "commit", "-q", "-m", "of two")
+			ok(t, os.RemoveAll(two))
+			x.copy(two, "workmate/two", x.own, two)
+			if b, _ := os.ReadFile(filepath.Join(two, "b.txt")); string(b) != "of two" {
+				t.Errorf("its commits are not there: %q", b)
+			}
+		},
+		"one that was thrown away, removed": func(t *testing.T, x *shifted, two string) {
+			x.copy(two, "workmate/two", x.own, two)
+			ok(t, os.RemoveAll(two))
+			ok(t, Remove(t.Context(), x.top, two, "workmate/two", knows(x.own, two)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x, two, all := setup(t)
+			for _, c := range all {
+				c.was = holds(t, c.at)
+				shift(t, c.at, c.away)
+			}
+			next(t, x, two)
+			for _, c := range all {
+				shift(t, c.away, c.at)
+				if broken(t, c.at) {
+					t.Errorf("git forgot %s", c.at)
+				} else if now := holds(t, c.at); now != c.was {
+					t.Errorf("%s holds\n%s\nand it was\n%s", c.at, now, c.was)
+				}
+			}
+		})
+	}
+}
+
+// Who asks for the branch of a copy that is away does not get it, and hears what to do. Git keeps
+// what it has of that copy.
+func TestTheBranchOfACopyThatIsAway(t *testing.T) {
+	t.Parallel()
+	for name, next := range map[string]func(x *shifted, path string) error{
+		"a new copy": func(x *shifted, path string) error {
+			_, err := Worktree(x.t.Context(), x.top, path, "workmate/one", nil)
+			return err
+		},
+		"one that is removed": func(x *shifted, path string) error {
+			return Remove(x.t.Context(), x.top, path, "workmate/one", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newShifted(t)
+			mine, away := filepath.Join(x.home, "disk", "mine"), filepath.Join(x.home, "away")
+			ok(t, os.MkdirAll(filepath.Dir(mine), 0o755))
+			in(t, x.top, "worktree", "move", x.own, mine)
+			shift(t, mine, away)
+			if err := next(x, x.own); err == nil || !strings.Contains(err.Error(), mine) || !strings.Contains(err.Error(), "not there now") {
+				t.Errorf("it says %v", err)
+			}
+			shift(t, away, mine)
+			if broken(t, mine) {
+				t.Fatal("git forgot it")
+			}
+			if got := holding(t, mine); got != x.was {
+				t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
+			}
+			in(t, x.top, "worktree", "remove", "--force", mine) // as it says, once it is gone for good
+			x.copy(x.own, "workmate/one")
+		})
 	}
 }

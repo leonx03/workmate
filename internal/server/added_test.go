@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -380,8 +381,9 @@ func TestTheSameMessageTwiceKeepsItsFile(t *testing.T) {
 	}
 	over := make(chan answer, 1)
 	go func() { code, why := says("twicethree", x); over <- answer{code, why} }()
-	all := make([]byte, 1<<20)
-	waits := func() bool { return strings.Contains(string(all[:runtime.Stack(all, true)]), "(*Server).message.func") }
+	// It took the file by then: it stands at choosing itself, and not somewhere before that.
+	all, atLock := make([]byte, 4<<20), regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock\(.*\n.*\n.*\(\*Server\)\.message\.func`)
+	waits := func() bool { return atLock.Match(all[:runtime.Stack(all, true)]) }
 	for end := time.Now().Add(inTime); !waits(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			n.srv.choosing.Unlock()

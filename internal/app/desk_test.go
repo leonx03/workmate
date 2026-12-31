@@ -637,6 +637,20 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	if code := atHandler(c.win, "POST", "/api/sessions/"+boss+"/messages", map[string]any{"text": "Yes"}); code != 204 {
 		t.Errorf("an ordinary message there: %d", code)
 	}
+	// Nor is Go on, whatever the page that it presses in says.
+	goOn := func() int {
+		return atHandler(c.win, "POST", "/api/sessions/"+thread+"/messages", map[string]any{"goOn": "x", "via": boss})
+	}
+	reached := atomic.Int32{}
+	c.loses.Store(func(path string) bool {
+		if path == "/api/sessions/"+thread+"/messages" {
+			reached.Add(1)
+		}
+		return false
+	})
+	if code := goOn(); code != 403 || reached.Load() != 0 {
+		t.Errorf("Go on in the window: %d, and the server got %d", code, reached.Load())
+	}
 	select {
 	case ok := <-out:
 		t.Fatalf("a message answered it: %v", ok)
@@ -658,6 +672,9 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	}
 	if code := choose(); code != 409 {
 		t.Errorf("the same choice twice: %d", code)
+	}
+	if code := goOn(); code != 409 || reached.Load() != 1 { // the server refuses it, because nothing waits like that
+		t.Errorf("Go on after the task: %d, and the server got %d", code, reached.Load())
 	}
 	over()
 }

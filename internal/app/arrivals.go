@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -808,6 +809,9 @@ func (a *App) neverCame(x arrival) error {
 
 func (a *App) makeFolder(ctx context.Context, x arrival, may func() error) error {
 	made, temp := x.aside("new"), x.aside("begin")
+	if err := git.Plain(made); err != nil {
+		return err
+	}
 	if err := errors.Join(git.Away(made), os.MkdirAll(made, 0o755)); err != nil {
 		return err
 	}
@@ -917,6 +921,10 @@ func (a *App) leaves(ctx context.Context, x arrival) bool {
 		return a.writeHistory(time.Now().UnixMilli(), cfg, cfg.Name, "", []string{x.Folder + staysHere}) == nil
 	}
 	gone := x.aside("gone")
+	if err := git.Plain(gone); err != nil {
+		log.Printf("a folder that was made for a start that is thrown away stays for now: %v", err)
+		return false
+	}
 	if _, err := os.Lstat(gone); errors.Is(err, fs.ErrNotExist) { // else it broke off here
 		if _, err := os.Lstat(x.Folder); err == nil && (a.worksIn(x.Folder) || !git.Untouched(ctx, x.Folder, x.Print) || git.Move(x.Folder, gone) != nil) {
 			return stays()

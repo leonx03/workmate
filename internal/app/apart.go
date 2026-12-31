@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -479,9 +480,11 @@ func (a *App) dropOwn(session string, w work) {
 	if err != nil || w.Folder != folder || a.plainOwn(folder) != nil {
 		return
 	}
-	if dir, err := takenAt(folder, session); err == nil {
-		os.Remove(dir)
-		os.Remove(filepath.Dir(dir))
+	if mark, err := markIn(folder, false); err == nil {
+		name, _ := ownBranch(session)
+		mark.Remove(name + sharedExt)
+		mark.Close()
+		os.Remove(filepath.Join(folder, git.Dir))
 	}
 	if err := os.Remove(folder); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("the folder of a deleted session stays, because there is something in it: %v", err)
@@ -516,7 +519,7 @@ func (a *App) ofAnother(path, linked string) error {
 
 // apartTools are those of Workmate that do not need a linked folder. A new tool is not
 // one of them by itself.
-var apartTools = []string{"show_setup", "read_outside", "read_note", computerTool.Name, deskTool.Name, adminTool.Name}
+var apartTools = []string{"show_setup", "read_outside", "read_note", keeping.Name, computerTool.Name, deskTool.Name, adminTool.Name}
 
 func noTool(tool string) string {
 	switch tool {

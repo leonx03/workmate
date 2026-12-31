@@ -1008,6 +1008,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
 		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
+		GoOn                             string   // the mark of what waits there: a person pressed Go on or Ask again, and wrote nothing
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
 	}
 	if !read(w, r, maxMessage, &q) {
@@ -1017,10 +1018,24 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "an answer to a choice is a message of its own", http.StatusBadRequest)
 		return
 	}
+	if q.GoOn != "" {
+		if q.Text != "" || len(q.Files) > 0 || q.Again != 0 || q.Answers != "" {
+			http.Error(w, "to let a session go on is a message of its own", http.StatusBadRequest)
+			return
+		}
+		if err := s.mayPress(c, "do"); err != nil {
+			refuse(w, err)
+			return
+		}
+	}
 	id := r.PathValue("id")
 	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if q.GoOn != "" && q.Via == "" && sum.Role != wire.Coordinator {
+		http.Error(w, "this goes from the conversation of its coordinator", http.StatusBadRequest)
 		return
 	}
 	if s.store.Said(id, q.ID) { // sent again, because the reply got lost
@@ -1035,7 +1050,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		q.Text, q.Files = again.Text, nil
 	}
-	if strings.TrimSpace(q.Text) == "" && (len(q.Files)+len(again.Files) == 0 || q.Answers != "") {
+	if q.GoOn == "" && strings.TrimSpace(q.Text) == "" && (len(q.Files)+len(again.Files) == 0 || q.Answers != "") {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
@@ -1126,7 +1141,22 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
+		if again.Pressed != "" && again.Own && acc.Kind != wire.Own { // it has what was asked on that model
+			return nil, refusal{http.StatusConflict, "this is about questions from a local model, so write yourself what an outside model may know"}
+		}
+		ev := wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Pressed: again.Pressed, Answers: to}
+		if q.GoOn != "" || again.Pressed != "" { // a session can have taken the desktop since the first look
+			if err := s.mayPress(c, "do"); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case q.GoOn != "":
+			return s.store.Press(id, ev, func(m store.Missed, ev *wire.Event) error { return ofPress(m, ev, q.GoOn) })
+		case again.Pressed == wire.PressedAsk:
+			return s.store.Press(id, ev, pressAgain)
+		}
+		return s.store.Say(id, ev)
 	}()
 	if err != nil {
 		s.backFiles(c, id, brought)
@@ -1141,6 +1171,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	// After a reply that session stays with who leads it, but not with another one that wrote there.
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
+	}
+	if len(evs) > 0 && sum.Role != "" && sum.Alone >= maxAlone {
+		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1990,7 +2023,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.SendNow, wire.Past}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -2072,7 +2105,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				ev.Fine, ev.Quiet = false, nil // only the server says that
+				ev.Fine, ev.Quiet, ev.Closes = false, nil, nil // only the server says that
 				evs = append(evs, s.aboutWaiting(id, ev))
 				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++

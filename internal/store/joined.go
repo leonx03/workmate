@@ -24,8 +24,8 @@ const TwiceText = "This comes from Workmate, not from the user. The agent or the
 	"If you did, do not do it a second time: look at what is there, and go on from that.\n\nThe message:\n\n"
 
 // MayJoin reports whether a message may join a turn that runs with its account, model and
-// effort: a person wrote it, and it is no command.
-func MayJoin(ev wire.Event) bool { return fromPerson(ev) && !IsCommand(ev.Text) }
+// effort: a person wrote it, and it is no command. What they only pressed waits for the end of that turn.
+func MayJoin(ev wire.Event) bool { return fromPerson(ev) && ev.Pressed == "" && !IsCommand(ev.Text) }
 
 // IsCommand reports whether an agent takes a text as a command, which needs a turn of its own.
 func IsCommand(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), "/") }

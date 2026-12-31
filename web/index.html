@@ -268,11 +268,15 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 .rep{min-height:44px;width:44px}.tlr>.tl:has(+.rep){max-width:calc(100% - 44px)}.tls>.tlr:first-child{margin-top:-8px}.tls>.tlr:last-child:not(:has(.rbx)){margin-bottom:-9px}.tls>.tlr:last-child:not(:has(.rbx))>.curve::before{bottom:9px}}
 @media(max-width:700px){.rbx .b{flex:1 1 auto;min-height:44px;justify-content:center}main:has(.rbx)>:is(.who,.cmp,.starts,.fits){display:none!important}}
 /* Once it ended it is one dim line: whose it was, and what became of it. Where both do not fit they stand under each other. */
-#log>.askq.over{display:flex;flex-wrap:wrap;align-items:center;gap:0 1.5ch;margin-bottom:12px;font-size:13px}.askq.over>.tl{max-width:100%}.over>.asked{border:0;margin:0;padding:0;min-width:0}.askq.over>.asked{max-width:100%}.w.over>.asked{padding-left:16px}
+#log>.askq.over{margin-bottom:12px}#log .askq.over{display:flex;flex-wrap:wrap;align-items:center;gap:0 1.5ch;font-size:13px}.askq.over>.tl{max-width:100%}.over>.asked{border:0;margin:0;padding:0;min-width:0}.askq.over>.asked{max-width:100%}.w.over>.asked{padding-left:16px}
 .asked .end-of{display:flex;margin:0;color:var(--dim)}.end-of>span{flex:none}.end-of>.of-ask{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}@media(min-width:701px){.end-of{white-space:pre}}@media(max-width:700px){.asked .end-of{display:block}}.asked .unused{margin:0}
 .asked>p{margin:4px 0 0}.asked .because,.asked>.sm{font-size:13px;color:var(--dim)}.asked>pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:9.5em;overflow-y:auto}.asked .ops .b{min-width:110px;justify-content:center}
+/* What a thread missed, or that it is locked: a calmer edge, and each question as one line that unfolds. */
+.calm>.asked{border-color:var(--dim)}.asked>.ln{margin:2px 0 0 -4px}.asked .bx{margin-left:29px}.asked>.last{white-space:pre-wrap}.asked>.bad{color:var(--hott)}.rh{flex:1 0 100%;min-width:0}
+/* The list of all that waits, where the coordinator showed it. */
+#log>.wfy{margin-bottom:22px}.wh{font-size:13px;color:var(--dim)}.wh b{color:var(--ink)}.wfy.past .wh b{font-weight:400;color:inherit}.wfy .askq,.wfy .w{margin-top:12px}
 /* The tray with all that waits, on its bar. */
-#tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
+#tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray.still{border-color:var(--line)}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
 /* The strip with the messages that the agent did not read yet, above the bar. On a phone at most a fifth of the
    height for the messages; on a low screen, and while a reply is open, it is one line that unfolds. */
 .wm{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--line);background:var(--bg);display:flex;flex-direction:column}.wm[hidden]{display:none}
@@ -382,7 +386,7 @@ let adding = 'claude'; // the kind of account in the form
 // keyOf tells one message from another. A file gets another name each time that it
 // is brought to the server, so what it is counts.
 const brought = new Map, fileKey = f => [f.name, f.size, f.lastModified].join('/');
-const keyOf = (path, body, files) => [path, body.computer, body.folder, ...(body.get ? [body.get.repo, body.get.new ? body.get.public ? 'public' : 'new' : 'there'] : []), ...(body.answers ? ['answers ' + body.answers] : []), body.again ? 'again ' + body.again : body.text, ...files].join('\n');
+const keyOf = (path, body, files) => [path, body.computer, body.folder, ...(body.get ? [body.get.repo, body.get.new ? body.get.public ? 'public' : 'new' : 'there'] : []), ...(body.answers ? ['answers ' + body.answers] : []), body.again ? 'again ' + body.again : body.goOn ? 'goOn ' + body.goOn : body.text, ...files].join('\n');
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
@@ -1906,6 +1910,7 @@ function step(e) {
   switch (e.kind) {
   case 'asked': ses.cut = after; return mark(e);
   case 'told': ses.cut = after; return toldMark(e);
+  case 'showed': ses.cut = after; return showedMark(e);
   case 'choice': ses.cut = after; return choiceMark(e);
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
@@ -2635,23 +2640,25 @@ function lookBelow() {
   b.soon = setTimeout(async () => {
     b.soon = 0; if (ses !== mine) return;
     b.last = performance.now(); const n = ++b.asked;
-    let list = null, gone = false, replies = false, choices = [];
-    try { const r = await call('GET', `/api/sessions/${mine.id}/waiting`); list = r.asks || []; replies = !!r.replies; choices = r.choices || [] } catch (e) { gone = e.status === 404 }
+    let list = null, gone = false, replies = false, choices = [], held = null;
+    try { const r = await call('GET', `/api/sessions/${mine.id}/waiting`); list = r.asks || []; replies = !!r.replies; choices = r.choices || []; held = r.held || null } catch (e) { gone = e.status === 404 }
     if (ses !== mine || n < b.got) return;
     if (!list && !gone) { if (n === b.asked) setTimeout(() => ses === mine && n === b.asked && online && lookBelow(), 5000); return }
-    b.got = n; b.known = !gone; b.list = list || []; b.choices = choices.map(c => learns(c).c.id); const anew = b.replies !== replies; b.replies = replies;
+    b.got = n; b.known = !gone; b.list = list || []; b.held = held; b.choices = choices.map(c => learns(c).c.id); const anew = b.replies !== replies; b.replies = replies;
     moves(() => { if (anew) drawRows(); drawBelow() });
   }, Math.max(0, b.last + 100 - performance.now()));
 }
 // A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
 const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).map(s => ({session: s.id, way: wayTo(s.id) || [s.id], private: secret(s), desk: true}));
+// heldBelow is what a person missed in these threads, and which are locked. Without a list of it the server is older.
+const heldBelow = () => (ses.below.held || []).map(h => ({held: h, session: h.session, way: h.way || [], private: !!h.private || secret(rowOf(h.session))}));
 // ---- What a question became ----
 // The conversation of a coordinator keeps that a thread asked, and how that ended: two steps, that
 // the server makes. The first has the place and the words, and the second only how. So the line
 // stands where the question was, also after the page loads again, and an open one has its card there.
 // The steps can come twice, or one before a step that is older: only the newest of a question counts.
 const markOf = (session, id, seq) => { let k = null; for (const x of ses.marks.values()) if (x.session === session && x.id === id && (!seq || x.seq === seq) && (!k || x.seq > k.seq)) k = x; return k };
-const markFor = a => a.desk || a.choice ? null : markOf(a.session, a.event.id, a.event.seq);
+const markFor = a => a.desk || a.choice || a.held ? null : markOf(a.session, a.event.id, a.event.seq);
 const endedOf = k => k?.last.asked.how ? k.last : null;
 // mark takes in one of these steps, and gives the line for its place if that has to be made.
 function mark(e) {
@@ -2661,7 +2668,7 @@ function mark(e) {
   if (how) return null;
   k.text = e.text || '';
   // A card that stands there already is the place. One that is far below the step has none of its own.
-  const x = [...ses.below.all.values()].find(x => x.card.isConnected && markFor(x.a) === k);
+  const x = [...ses.below.all.values()].find(x => x.card?.isConnected && markFor(x.a) === k);
   if (x) {
     k.card = x.card; let up = x.card.previousSibling; while (up && !up.at) up = up.previousSibling;
     if (!up || up.at < e.seq) x.card.at ??= e.seq;
@@ -2688,9 +2695,11 @@ function putAsk(d) {
   while (at.nextElementSibling?.matches('.askq, .told')) at = at.nextElementSibling;
   at.after(d);
 }
+// drops takes one out of the tray, or out of the list. A reply that is open in it closes, and its text stays.
+function drops(x, at) { if (ses.reply && x[at]?.contains(ses.reply.d)) shutReply(); x[at]?.remove(); x[at] = null }
 // leaves takes a card away. If its question has a place here, the line of that stays.
 function leaves(x) {
-  x.row?.remove(); if (x.a.choice) return;
+  drops(x, 'row'); drops(x, 'li'); if (!x.card) return;
   const k = markFor(x.a) || [...ses.marks.values()].find(k => k.card === x.card);
   if (k?.card === x.card) { k.card = keptLine(k); k.card.at = x.card.at; x.card.replaceWith(k.card) } else x.card.remove();
 }
@@ -2699,12 +2708,12 @@ function leaves(x) {
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
 // covers or uncovers what stands there, so that it opens or folds counts for both.
 const movedAt = {log: -1000, tray: -1000, under: -1000, strip: -1000};
-const placesBelow = () => ['#log :is(.askq, .told, .cq) button', '#tray .b', '#under .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
+const placesBelow = () => ['#log :is(.askq, .told, .cq, .wfy) button', '#tray .b', '#under .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
 function moves(f) { const was = placesBelow(); try { return f() } finally { const now = performance.now(); placesBelow().forEach((x, i) => { if (x !== was[i]) movedAt[['log', 'tray', 'under'][i]] = now }) } }
 // pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
 async function pressBelow(x, ok, send, where) {
   if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
-  const mine = ses, b = mine.below, at = document.activeElement, off = on => { for (const k of [x.card, x.row]) k?.querySelectorAll('.ops .b').forEach(e => { e.disabled = on }) };
+  const mine = ses, b = mine.below, at = document.activeElement, off = on => { for (const k of [x.card, x.row, x.li]) k?.querySelectorAll('.ops .b').forEach(e => { e.disabled = on }) };
   x.sent = true; off(true);
   try { await send(); x.over = {mine: true, ok, at: Date.now()} } catch (e) { x.unused = e.status === 409; note(e.message) }
   x.sent = false; off(false);
@@ -2717,7 +2726,8 @@ async function pressBelow(x, ok, send, where) {
 // here goes first, then what the server says. Until it says so, only that it is not open any more.
 const BECAME = {approved: ['✓ You approved', '✓ Approved'], refused: ['✕ You refused', '✕ Refused'], left: ['○ Left out, nobody answered'], gone: ['○ Not open any more']};
 const saysOver = (...parts) => [el('p', {class: 'end-of sm'}, ...parts)];
-function overBelow({a, over, unused}) {
+function overBelow(x) {
+  const {a, over, unused} = x; if (a.held) return heldOver(x);
   if (a.private) return saysOver('○ Does not wait any more');
   if (a.desk) return saysOver('○ Its desktop does not wait any more');
   const e = a.event, how = over.mine ? over.ok ? 'approved' : 'refused' : BECAME[over.how] ? over.how : 'gone', [mine, others] = BECAME[how];
@@ -2734,43 +2744,46 @@ function askBox(x, cls, kept) {
   let named = '', ended = '';
   d.fill = () => {
     const way = x.a.way.map(id => [id, a.gone ? 'A deleted thread' : a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
-    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
+    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), way.length ? '' : el('span', {}, 'This conversation'), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
     if (x.over) {
       const says = overBelow(x), now = says.map(e => e.textContent).join('\n'); if (ended === now) return;
       const at = body.contains(document.activeElement); if (x.row === d && !ended) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
-      ended = now; d.classList.add('over'); body.replaceChildren(...says); if (at) line.querySelector('button')?.focus({preventScroll: true});
+      ended = now; d.classList.add('over'); body.replaceChildren(...says); if (at) (line.querySelector('button') || $('log')).focus({preventScroll: true});
     } else if (q) { q.until(); q.draw() } else says.textContent = a.private ? 'What it asks shows only in the session itself.' : deskSays(a.session);
   };
   return d;
 }
 const inBox = (e, box) => { if (!e?.isConnected || !e.checkVisibility()) return false; const r = e.getBoundingClientRect(), b = box.getBoundingClientRect(); return r.bottom > b.top + 1 && r.top < b.bottom - 1 };
 // seenBelow are the threads of which a question is in sight.
-const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && !x.a.choice && (inBox(x.card.lastChild, $('log')) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
+const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && !x.a.choice && !x.a.held && ([x.card, x.li].some(d => inBox(d?.lastChild, $('log'))) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
 const writes = () => { const e = document.activeElement; return !!e?.matches('textarea, input') && (!!e.value || Date.now() - did < QUIET) };
 // endWriting puts what the coordinator is writing back at the end, once that is a step.
 function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq, .told');) e.after(ses.partial) }
 const forYou = n => `${n} ${n === 1 ? 'waits' : 'wait'} for you`;
-const whoWaits = ({a}) => a.private ? PRIVATE : a.choice && !a.session ? a.choice.question : a.choice && !rowOf(a.session) ? 'A deleted thread' : nameBelow(a.session);
-const goesAlong = log => atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b')].some(e => inBox(e, log));
+const whoWaits = ({a}) => a.private ? PRIVATE : a.held && !a.way.length ? 'This conversation' : a.choice && !a.session ? a.choice.question : a.choice && !rowOf(a.session) ? 'A deleted thread' : nameBelow(a.session);
+const goesAlong = log => atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b, .wfy .b')].some(e => inBox(e, log));
 // drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
 // draws the tray and its bar. The page only goes along if somebody was at the end, does not type
-// and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
-function drawBelow() {
+// and has no button of a question in sight. Else nothing that is read, typed or pressed moves. It says
+// whether it went to the begin of the list, because all of that does not fit. ended is whether somebody was at the end.
+function drawBelow(ended = atEnd($('log'))) {
   const b = ses?.below, log = $('log'); if (!b?.bar) return;
-  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() }; drawChoices(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() }; drawChoices(); b.all.clear(); listNow(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
   // The list can be older than the step that says that it ended.
-  const now = new Map([...b.list, ...desksBelow(), ...choicesBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.choice ? 'choice/' + a.choice.id : a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
+  const now = new Map([...b.list, ...desksBelow(), ...choicesBelow(), ...heldBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.held ? 'held/' + a.session : a.choice ? 'choice/' + a.choice.id : a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
   const follows = goesAlong(log) && !b.open;
-  const top = e => e.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
+  const top = e => e.getBoundingClientRect().top, first = box => [...box.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), shows = first(log), seen = replyShows(log) ? ses.reply.d : shows?.rows && first(shows.rows) || shows, from = seen && top(seen);
   for (const [key, a] of now) {
     let x = b.all.get(key);
     if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
+    if (x?.a.held && x.over && x.a.private === a.private && (x.left || x.a.held.mark !== a.held.mark)) { b.all.delete(key); b.all.set(key + '/' + x.over.at, x); x = null } // the line of the first time stays
     if (x && (x.over && (!x.over.mine || x.left) || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
     if (x) { x.a = a; continue }
-    b.all.set(key, x = {a, of: ses.id}); if (!a.choice) x.card = askBox(x, 'askq'); fresh.push(x);
+    b.all.set(key, x = {a, of: ses.id}); if (!a.choice && !a.held) x.card = askBox(x, 'askq'); fresh.push(x);
   }
   for (const [key, x] of b.all) {
     if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+    if (x.a.held) { x.left ||= !now.has(key); continue }
     if (x.a.choice) { x.a = choiceAt(ses.picks.get(x.a.choice.id).c); continue }
     const e = x.over && endedOf(markFor(x.a)); if (!e) continue;
     Object.assign(x.over, {how: e.asked.how, by: e.asked.by, at: e.at});
@@ -2784,23 +2797,34 @@ function drawBelow() {
   for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() };
   if (b.open) {
     if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
-    const at = x => x.a.choice?.at || x.a.event?.at || Infinity;
-    for (const x of open.filter(x => !x.row).sort((x, y) => at(x) - at(y) || 0)) b.tray.append(x.row = x.a.choice ? choiceBox(x, 'tray') : askBox(x, 'w'));
+    for (const x of oldestFirst(open.filter(x => !x.row))) b.tray.append(x.row = x.a.choice ? choiceBox(x, 'tray') : x.a.held ? heldBox(x, 'w') : askBox(x, 'w'));
   }
-  drawChoices(); for (const x of all) { x.card?.fill(); x.row?.fill() }
-  const says = [b.left ? forYou(b.left) : 'Nothing waits any more', [...new Set(open.map(whoWaits))].join(', '), b.open ? 'Fold' : 'Answer'];
+  const list = listNow(), grew = !!list && list !== b.shown; b.shown = list;
+  for (const x of all) if (x.li && !list?.contains(x.li)) drops(x, 'li');
+  if (list) for (const x of oldestFirst(open.filter(x => !x.li))) list.rows.append(x.li = x.a.choice ? choiceBox(x, 'log') : x.a.held ? heldBox(x, 'askq') : askBox(x, 'askq'));
+  // What stands in the list has no card beside it, unless a person wrote again before that came.
+  let next = list; while ((next = next?.nextElementSibling) && !next.matches('.u'));
+  for (const x of all) if (x.card) x.card.hidden = !!x.li && !(next && next.compareDocumentPosition(x.card) & Node.DOCUMENT_POSITION_FOLLOWING);
+  list?.fill(true);
+  drawChoices(); for (const x of all) { x.card?.fill(); x.row?.fill(); x.li?.fill() }
+  // Only what was missed or is locked: that can wait, so the bar is calm.
+  const asks = open.some(x => !x.a.held), says = [b.left ? forYou(b.left) : 'Nothing waits any more', [...new Set(open.map(whoWaits))].join(', '), b.open ? 'Fold' : asks ? 'Answer' : 'Show'];
+  if (b.left) { b.bar.className = `now ${asks ? 'asks' : 'waits'} below`; b.tray.classList.toggle('still', !asks) }
   if (b.said !== says.join('\n')) { b.said = says.join('\n'); b.bar.replaceChildren(el('b', {}, says[0]), el('span', {}, ...honest(says[1])), el('i', {}, says[2])) }
   b.bar.setAttribute('aria-expanded', String(b.open)); b.bar.hidden = !b.left && !b.open; b.tray.hidden = !b.open;
-  const x = fresh.at(-1); if (x && b.began) b.heard.textContent = x.a.choice ? 'The coordinator asks you: ' + (x.a.private ? 'about ' + PRIVATE[0].toLowerCase() + PRIVATE.slice(1) : x.a.choice.question) : `${whoWaits(x)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
+  const x = fresh.filter(x => !x.a.held).at(-1); if (x && b.began) b.heard.textContent = x.a.choice ? 'The coordinator asks you: ' + (x.a.private ? 'about ' + PRIVATE[0].toLowerCase() + PRIVATE.slice(1) : x.a.choice.question) : `${whoWaits(x)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
   b.began = true; showNow();
-  if (fresh.length && follows) log.scrollTop = log.scrollHeight; else if (seen?.isConnected) log.scrollTop += top(seen) - from;
-  ses.reads();
+  const tall = grew && ended && list.offsetHeight > log.clientHeight && !textAfter(list); if (tall) log.scrollTop += top(list) - top(log) - 8;
+  else if (fresh.some(x => !x.a.held || x.li) && follows || grew && ended) log.scrollTop = log.scrollHeight; else if (seen?.isConnected) log.scrollTop += top(seen) - from;
+  ses.reads(); return tall;
 }
+// oldestFirst is the order: what waits for an answer, the oldest first, and then what was missed or is locked, as the server has it.
+const oldestFirst = list => { const at = ({a}) => a.held ? ses.below.held?.indexOf(a.held) : a.choice?.at || a.event?.at || Infinity; return list.sort((x, y) => !!x.a.held - !!y.a.held || at(x) - at(y) || 0) };
 // The tray holds all that waits, above the message box, wherever a person is in the conversation.
 function shutTray() {
   const b = ses?.below; if (!b?.open) return false;
   const inside = b.tray.contains(document.activeElement);
-  b.open = false; for (const x of b.all.values()) { x.row?.remove(); x.row = null } b.tray.style.maxHeight = '';
+  b.open = false; for (const x of b.all.values()) drops(x, 'row'); b.tray.style.maxHeight = '';
   moves(drawBelow); if (inside) (b.bar.hidden ? ses.now : b.bar).focus({preventScroll: true});
   return true;
 }
@@ -2809,6 +2833,89 @@ function barBelow() {
   b.heard = el('div', {id: 'heard', role: 'status'}); b.tray = el('div', {id: 'tray', role: 'region', 'aria-label': 'Waits for you', hidden: true});
   b.bar = el('button', {class: 'now asks below', hidden: true, 'aria-controls': 'tray', 'aria-expanded': 'false', onclick: () => { if (!shutTray()) { b.open = true; moves(drawBelow) } }});
   return b;
+}
+// ---- The list of all that waits ----
+// If a person asks how things are, the coordinator lets the server keep a step without a word: here stands
+// what waits. The newest of those is the list, with the same cards as the tray, and it shows how things are
+// now: what comes in stands at its end, and what is dealt with is one line at its place. An older one is
+// one line as a whole.
+function showedMark(e) {
+  const what = el('b'), rows = el('div'), d = el('div', {class: 'wfy', role: 'group'}, el('p', {class: 'wh'}, what, ' · ' + seenAt({seen: e.at})), rows);
+  d.rows = rows; d.from = e.seq;
+  d.fill = live => {
+    const says = !live ? 'What waited' : ses.below.left ? 'Waits for you' : rows.children.length ? 'Nothing waits any more' : 'Nothing waits for you';
+    d.hidden = !ses.below.known; d.classList.toggle('past', !live); if (what.textContent !== says) { what.textContent = says; d.setAttribute('aria-label', says) }
+  };
+  d.fill(); ses.lists.push(d);
+  return d;
+}
+// listNow gives the one that is in use, and makes the others one line.
+function listNow() {
+  const now = coordinating() && ses.below.known && ses.below.held && ses.lists.reduce((a, d) => a?.from > d.from ? a : d, null) || null;
+  for (const d of ses.lists) if (d !== now) d.fill();
+  return now;
+}
+// textAfter says whether there is a text of the coordinator after this.
+const textAfter = d => { while ((d = d.nextElementSibling)) if (d.matches('.a') && d.checkVisibility()) return true; return false };
+// ---- What was missed, and what is locked ----
+// Both end with one press, which is a message without words of a person: the server makes its text, and it
+// approves nothing. It goes with the mark of what stood here, so after a change nothing is sent.
+const letIt = told => ({ask: 'You let it ask again', on: 'You let it go on'})[told.pressed] || 'You wrote there';
+// notHere says why a button that answers for a person does not work on this device, if so.
+const notHere = (other, where) => APP && deskHeld() ? 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : other) : APP || me.mayApprove ? '' : where;
+// heldOver is what became of it. Without a press here a step in this conversation can tell.
+function heldOver({a, over, wrong}) {
+  if (a.private || secret(rowOf(a.session))) return saysOver('○ Does not wait any more');
+  if (!over.mine) over.told ||= [...ses.marks.values()].filter(k => k.told && k.session === a.session && k.how !== 'undone' && k.at > (a.held.since || 0)).sort((a, b) => b.at - a.at)[0];
+  const did = over.mine ? letIt(over) : over.told && letIt(over.told.told);
+  return [...saysOver(`${did ? '✓ ' + did : '○ Went on in another way'} · ${seenAt({seen: over.told?.at || over.at})}`), wrong && !did ? el('p', {class: 'unused sm'}, wrong) : ''];
+}
+// missedLine is one of those questions: what it was about, and under that all of it with its reason.
+function missedLine(e, opened) {
+  const [name, text] = said(e), [b, box] = folded(name, (e.computer ? computer(e.computer).name + ': ' : '') + (text || brief(e.detail || '')), '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || '')));
+  b.dataset.k = 'q/' + e.id; if (opened.has(e.id)) b.click();
+  b.addEventListener('click', () => { if (box.hidden) opened.delete(e.id); else opened.add(e.id) });
+  return el('div', {class: 'ln'}, b, box);
+}
+// heldBox is the card of one thread, in the list or in the tray. The box of a reply stands under it, so
+// that what is typed stays when the card changes.
+function heldBox(x, cls) {
+  const id = x.a.session, where = cls === 'w' ? 'tray' : 'log', d = askBox(x, cls, true), body = d.lastChild, fill = d.fill, under = el('div', {class: 'rh'}), opened = new Set; let drawn = '';
+  const rests = () => performance.now() - movedAt[where] >= 500 && !x.sent && !x.over;
+  const press = how => async () => {
+    if (!rests()) return;
+    const mine = ses, at = document.activeElement, fills = () => { x.row?.fill(); x.li?.fill() };
+    x.sent = true; x.wrong = ''; fills();
+    try { if (await repliesTo(mine, id, '', {goOn: x.a.held.mark})) x.over = {mine: true, pressed: how, at: Date.now()} }
+    catch (e) { x.wrong = e.status === 403 || e.status === 409 ? sentence(e.says) : e.message }
+    x.sent = false; if (ses !== mine) return x.wrong && note(x.wrong);
+    if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); // the last one
+    moves(drawBelow); if (document.activeElement === document.body && !x.over) (at.isConnected ? at : body.querySelector('[data-k="go"]'))?.focus({preventScroll: true});
+    lookBelow();
+  };
+  d.classList.add('calm'); d.append(under); under.of = id; under.icon = el('button');
+  d.fill = () => {
+    fill(); if (ses.reply?.row === under) ses.reply.fill(); if (x.over) return;
+    const {held: h, private: hid} = x.a, all = h.missed || [], n = all.length + (h.more || 0), no = notHere('Do this on another device.', 'Do this on a phone or in the Workmate window of a computer.'), may = canReply(id), open = ses.reply?.row === under;
+    const now = JSON.stringify([hid || h, no, may, open, x.sent, x.wrong, hid || called(rowOf(id) || {})]); if (now === drawn) return;
+    drawn = now; const on = body.contains(document.activeElement) && document.activeElement.dataset.k;
+    const reply = may && el('button', {class: 'b', 'data-k': 'reply', 'aria-expanded': String(open), 'aria-label': 'Reply to the thread ' + nameBelow(id), onclick: () => { if (open) shutReply(); else if (rests()) openReply(under) }}, 'Reply'); if (reply) under.icon = reply;
+    const goes = !no && el('button', {class: 'b main', 'data-k': 'go', disabled: !!x.sent, onclick: press(n ? 'ask' : 'on')}, n ? 'Ask again' : 'Go on');
+    const when = t => (today(t) ? 'at ' : 'on ') + seenAt({seen: t}), since = seenAt({seen: h.since}), asked = all[0] ? n > 1 ? `You missed ${n} questions, the first ${when(all[0].at)}` : 'You missed this ' + when(all[0].at) : n > 1 ? `You missed ${n} questions` : 'You missed a question';
+    body.replaceChildren(...(hid ? [el('b', {}, 'Waits for you'), el('p', {class: 'sm'}, 'What waits there shows only in the session itself.'), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open', onclick: () => go('s/' + id)}, 'Open the session'))] : [
+      el('b', {}, n ? asked : 'Locked since ' + since),
+      ...all.map(e => missedLine(e, opened)), all[0] && h.more ? el('p', {class: 'sm'}, `and ${h.more} more`) : '',
+      n && !all[0] ? el('p', {}, `The session was on a local model then, so what ${n > 1 ? 'they were' : 'it was'} does not show here.`) : '',
+      h.alone ? el('p', {}, `${n ? `It is locked since ${since}: it` : 'It'} got 40 messages in a row without you, so it starts and hears nothing.`) : '',
+      h.said ? el('p', {class: 'last'}, 'It said last: “', ...honest(h.said), '”') : '',
+      h.busy ? el('p', {class: 'sm'}, 'It is at work, and reads this when its turn ends.') : '',
+      no ? el('p', {}, no) : '', goes || reply ? el('div', {class: 'ops'}, goes || '', reply || '') : '',
+      x.wrong ? el('p', {class: 'bad sm', role: 'alert'}, x.wrong) : '',
+      n && goes ? el('p', {class: 'sm'}, `This approves nothing. The question${n > 1 ? 's come' : ' comes'} back here.`) : '']).filter(Boolean));
+    if (on) body.querySelector(`[data-k="${CSS.escape(on)}"]`)?.focus({preventScroll: true});
+  };
+  d.fill();
+  return d;
 }
 // ---- A choice that a coordinator left ----
 // It waits beside the conversation and is answered once at most; the server sees to that. It is no approval
@@ -2882,10 +2989,10 @@ async function answersChoice(boss, id, text) {
   const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of the coordinator cannot be used now. Open its conversation to choose another one.');
   return givesTo(boss, who, text, give => give({text, files: [], answers: id}));
 }
-// choiceBox is one with its buttons: in the tray, or above the message box of the thread that it is about.
+// choiceBox is one with its buttons: in the tray, in the list, or above the message box of the thread that it is about.
 // There all of it shows, also of a private one: who reads that thread can read this too.
 function choiceBox(x, where) {
-  const line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: 'w', tabindex: '-1'}, where === 'tray' ? line : '', body); let named = '', drawn = '';
+  const line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: 'w', tabindex: '-1'}, where !== 'under' ? line : '', body); let named = '', drawn = '';
   const press = text => async () => {
     if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
     const mine = ses, off = on => d.querySelectorAll('.b').forEach(e => { e.disabled = on }), at = document.activeElement;
@@ -2894,12 +3001,12 @@ function choiceBox(x, where) {
     catch (e) { const lost = !e.status || [408, 502, 503, 504].includes(e.status); x.unused = e.status === 409; x.wrong = {text: e.message, again: lost && e.told ? text : ''} }
     x.sent = false; off(false); if (ses !== mine) return x.wrong && note(x.wrong.text);
     if (had && document.activeElement === document.body) (at.isConnected ? at : d).focus({preventScroll: true}); // a button that is off loses it
-    if (where === 'tray') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); moves(drawBelow); lookBelow() } else { moves(drawUnder); lookUnder(true) }
+    if (where !== 'under') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); moves(drawBelow); lookBelow() } else { moves(drawUnder); lookUnder(true) }
   };
   const own = () => { if (performance.now() - movedAt[where] >= 500 && !x.sent) ses.ownWords({boss: x.of, id: x.a.choice.id}) };
   const swaps = (...kids) => { const on = body.contains(document.activeElement) && document.activeElement.dataset.k; body.replaceChildren(...kids); if (on !== false) (body.querySelector(`[data-k="${on}"]`) || d).focus({preventScroll: true}) };
   d.fill = () => {
-    const {a} = x, c = a.choice, hid = where === 'tray' && a.private;
+    const {a} = x, c = a.choice, hid = where !== 'under' && a.private;
     const way = a.way.map(id => [id, a.gone ? 'A deleted thread' : hid && id === a.session ? PRIVATE : nameBelow(id)]), names = JSON.stringify(way);
     if (named !== names) { named = names; line.hidden = !way.length; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
     if (x.over) {
@@ -2908,8 +3015,8 @@ function choiceBox(x, where) {
       drawn = now; d.classList.add('over'); d.classList.remove('hit');
       return swaps(...saysOver(el('span', {}, ok ? '✓ ' : '○ '), el('span', {class: 'of-ask', title: how}, ...honest(how))), x.unused && !x.over.mine ? el('p', {class: 'unused sm'}, 'Your answer was not used.') : '');
     }
-    const held = APP && deskHeld(), no = held ? 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Answer it on another device.') : APP || me.mayApprove ? '' : 'Answer this on a phone or in the Workmate window of a computer.';
-    const local = where !== 'tray' && secret(rowOf(a.session)); // words of their own go only where the coordinator may have them
+    const no = notHere('Answer it on another device.', 'Answer this on a phone or in the Workmate window of a computer.');
+    const local = where === 'under' && secret(rowOf(a.session)); // words of their own go only where the coordinator may have them
     const file = choiceFile(c), now = JSON.stringify([hid, no, local, c, file && file.textContent, x.wrong]); if (drawn === now) return;
     drawn = now; d.classList.remove('over'); d.setAttribute('role', 'group'); d.setAttribute('aria-label', hid ? PRIVATE : c.question);
     if (hid) return swaps(el('b', {}, 'Waits for you'), el('p', {class: 'sm'}, 'What it asks shows only in the session itself.'), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open', onclick: () => go('s/' + a.session)}, 'Open the session')));
@@ -2917,7 +3024,7 @@ function choiceBox(x, where) {
       no ? el('p', {}, no) : el('div', {class: 'opts'}, ...c.options.map((o, i) => el('button', {class: i + 1 === c.advice ? 'b main' : 'b', 'data-k': 'pick/' + i, onclick: press(o)}, el('span', {}, ...honest(o), i + 1 === c.advice ? el('small', {}, 'Advice') : ''))), local ? '' : el('button', {class: 'b own', 'data-k': 'own', onclick: own}, 'Something else…')),
       x.wrong ? el('div', {role: 'alert'}, el('p', {class: 'bad sm'}, x.wrong.text), x.wrong.again && !no ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'again', onclick: press(x.wrong.again)}, 'Send again')) : '') : '',
       c.why ? el('p', {class: 'sm'}, ...honest('Why this advice: ' + c.why)) : '',
-      el('p', {class: 'sm by-whom'}, where === 'tray' ? 'The coordinator asks this. An answer gives it no rights.' : 'The coordinator asks this, and not this session. Your answer goes to the coordinator, and gives no rights.'));
+      el('p', {class: 'sm by-whom'}, where !== 'under' ? 'The coordinator asks this. An answer gives it no rights.' : 'The coordinator asks this, and not this session. Your answer goes to the coordinator, and gives no rights.'));
     if (x.sent) d.querySelectorAll('.b').forEach(e => { e.disabled = true });
   };
   d.fill();
@@ -2953,7 +3060,7 @@ function canReply(id) {
   const s = rowOf(id), boss = ses && rowOf(ses.id), way = s && coordinating() && wayTo(id);
   return !!way?.length && !!ses.below.replies && !boss.archived && !secret(s) && !(s.own && !boss.own) && way.slice(0, -1).every(x => !rowOf(x).archived || atWork(rowOf(x)));
 }
-const drawRows = () => { for (const d of $('log').querySelectorAll('.by')) d.name() };
+const drawRows = () => { for (const d of $('log').querySelectorAll('.by')) d.name(); for (const x of ses.below.all.values()) if (x.a.held) { x.row?.fill(); x.li?.fill() } };
 // threadRow is the line of one thread: its title, the icon, and under that the box while it is open.
 function threadRow(id) {
   const mine = ses, line = el('div', {class: 'tl curve'}), icon = el('button', {class: 'rep', 'aria-expanded': 'false', onclick: () => openReply(d)}, el('span', {class: 'ra', 'aria-hidden': 'true'})), d = el('div', {class: 'tlr'}, line); let drawn = '';
@@ -2993,7 +3100,7 @@ function choiceOf(s) {
 async function repliesTo(mine, id, text, body) {
   const s = rowOf(id); if (!s) throw new Error('Not sent. This thread is not there any more.');
   const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of this thread cannot be used now. Open the thread to choose another one.');
-  return givesTo(id, who, text, give => give({...body, via: mine.id, shows: 'answers'}));
+  return givesTo(id, who, text, give => give({...body, ...(id !== mine.id && {via: mine.id, shows: 'answers'})}));
 }
 function replyBox(mine, id) {
   const fine = matchMedia('(pointer:fine)').matches, key = 'draft/' + id, to = el('p', {class: 'to'}), says = el('p', {class: 'dim sm'}), out = el('p', {class: 'dim sm'}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true});
@@ -3004,7 +3111,7 @@ function replyBox(mine, id) {
   const d = el('div', {class: 'rbx', role: 'group', onkeydown: e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); shutReply() } }}, to, input, says, out, wrong, el('div', {class: 'ops'}, go, shut));
   const x = {id, d, input, row: null, shown: false, busy: false, fine: () => fails('')};
   // grow gives the text room, as long as Send stays in sight with it.
-  const grow = x.grow = () => { input.style.height = '64px'; const most = Math.min(180, $('log').clientHeight - d.offsetHeight + 64 - 12); input.style.height = Math.max(64, Math.min(input.scrollHeight + 2, most)) + 'px' };
+  const grow = x.grow = () => { input.style.height = '64px'; const most = Math.min(180, roundReply(d).clientHeight - d.offsetHeight + 64 - 12); input.style.height = Math.max(64, Math.min(input.scrollHeight + 2, most)) + 'px' };
   const put = (e, text) => { if (e.textContent !== text) e.textContent = text; e.hidden = !text };
   const fails = text => { put(wrong, text); go.textContent = text ? 'Send again' : 'Send to this thread' };
   x.fill = () => {
@@ -3038,7 +3145,7 @@ function replyBox(mine, id) {
 // openReply opens the box under this line, in the place of one that is open already. Files are not for
 // this box: if some wait in the thread, its own message box is the place.
 function openReply(row) {
-  const mine = ses, log = $('log'), id = row.of; if (!rowOf(id)) return;
+  const mine = ses, log = roundReply(row), id = row.of; if (!rowOf(id)) return;
   if (bags.get(id)?.length) return go('s/' + id);
   const top = row.getBoundingClientRect().top, was = mine.reply, x = mine.boxes.get(id) || replyBox(mine, id); mine.boxes.set(id, x);
   moves(() => { was?.d.remove(); mine.reply = x; x.open(row); x.shown = true; drawRows(); log.scrollTop += row.getBoundingClientRect().top - top });
@@ -3053,10 +3160,13 @@ function shutReply(sent) {
   mine.hint(); if (inside || sent) (x.row.icon.isConnected ? x.row.icon : log).focus({preventScroll: true});
   mine.reads();
 }
+// A reply can stand in the tray too, and then that is what scrolls.
+const roundReply = d => d.closest('#tray') || $('log');
 // replyShows says whether the open box is in sight, and seeReply brings it there, with its Send.
 const replyShows = log => !!ses?.reply && inBox(ses.reply.d, log);
 function seeReply() {
-  const log = $('log'), d = ses?.reply?.d; if (!d?.isConnected) return;
+  const d = ses?.reply?.d; if (!d?.isConnected) return;
+  const log = roundReply(d);
   const at = d.getBoundingClientRect(), r = log.getBoundingClientRect(), under = at.bottom - r.bottom + 6;
   if (under > 0) log.scrollTop += Math.min(under, Math.max(0, at.top - r.top)); else if (at.top < r.top) log.scrollTop += at.top - r.top;
 }
@@ -3086,7 +3196,7 @@ function toldLine(k) {
     line.fill(); const s = rowOf(k.session), hid = wordless(k.told), text = hid ? '' : begins90(k.text || ''), before = s?.now?.since < k.at;
     const waits = k.how === 'undone' ? 'The thread never got to this.' : k.how || !s || hid ? '' : s.state === 'asking' && before ? 'It reads this once its question is answered.' : s.state === 'running' && before && !begins(s) ? k.waited && !unreadAs(s, k.seq) ? '' : readsAt(s, unreadAs(s, k.seq), true) : '';
     k.waited ||= !!unreadAs(s, k.seq); // once it does not wait there any more, it was read
-    const says = [text ? `You wrote there: “${text}”` : 'You wrote there', seenAt({seen: k.at}), waits].filter(Boolean).join(' · '); if (was.textContent !== says) was.textContent = says;
+    const says = [text ? `You wrote there: “${text}”` : letIt(k.told), seenAt({seen: k.at}), waits].filter(Boolean).join(' · '); if (was.textContent !== says) was.textContent = says;
     ops.hidden = !(k.how === 'undone' && s?.undone?.some(u => u.seq === k.seq) && canReply(k.session)); if (ops.hidden) { w.busy = false; w.wrong = '' } feel();
   };
   d.fill();
@@ -3106,7 +3216,7 @@ function backLine(k, e) {
     const hid = wordless(e.told), on = hid ? '' : begins90(k.text || '', 50); line.fill(); d.hidden = hid && !d.contains(mine.reply?.d);
     if (hid) { d.text?.more?.remove(); d.text?.remove(); d.text = null } else if (e.text && !d.text) { d.text = prose(e.text); d.text.at = e.seq; rest.before(d.text) }
     put(rest, hid ? '' : more); put(wrong, hid ? '' : bad);
-    put(was, [answers ? on ? `The thread answered “${on}”` : 'The thread answered you' : on ? `About “${on}”` : 'About what you wrote there', seenAt({seen: e.at})].join(' · '));
+    put(was, [k.told.pressed ? 'After you' + letIt(k.told).slice(3) : answers ? on ? `The thread answered “${on}”` : 'The thread answered you' : on ? `About “${on}”` : 'About what you wrote there', seenAt({seen: e.at})].join(' · '));
   };
   d.fill();
   return d;
@@ -3183,7 +3293,7 @@ function foldSteps(log, past) {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .askq, .told, .cq, .file, .given')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   const [last, now] = lately(all);
@@ -3259,7 +3369,7 @@ function turnLine(key) {
   const b = el('button', {onclick: () => { if (box.hidden) mine.shown.add(key); else mine.shown.delete(key); moves(open) }}, name, bad), d = el('div', {class: 'turnline by'}, b, box);
   const open = () => { box.hidden = !mine.shown.has(key); b.setAttribute('aria-expanded', String(!box.hidden)); d.name?.() };
   const about = q => { const all = (q.threads || []).filter(id => id !== mine.id).map(id => { const s = rowOf(id); return s ? calledHere(s) : 'A deleted thread' }); return all.slice(0, 3).join(', ') + (all.length > 3 ? ` and ${all.length - 3} more` : '') };
-  d.box = box; open();
+  d.box = box; d.ends = key || Infinity; open();
   d.show = ({tools, end, quiet}) => {
     d.classList.toggle('quiet', !!quiet); d.hidden = !!quiet && !mine.quietToo;
     const n = tools.filter(x => x.ok === false).length; bad.textContent = n ? n + ' failed' : ''; bad.hidden = !n;
@@ -3269,7 +3379,8 @@ function turnLine(key) {
 }
 // goesHome puts a step back between the others, in front of the line that held it.
 function goesHome(d, line) {
-  let to = line; while (to.previousSibling && !(to.previousSibling.at < d.at)) to = to.previousSibling;
+  const at = e => e.at ?? (e.matches('.turnline') ? e.ends : undefined); // a line of an earlier turn stays above it
+  let to = line; while (to.previousSibling && !(at(to.previousSibling) < at(d))) to = to.previousSibling;
   to.before(d);
 }
 // inHand says whether somebody unfolded, selected or has the focus on one of these steps, in sight.
@@ -3298,7 +3409,8 @@ function calmTurns(log, on) {
     if (!isStep(d) && !d.card && !(d.small && d !== t.text)) { if (d.parentNode === log) t.stands = d; continue }
     t.steps.push(d); if (d.card) { d.card.at = d.at; d.card.held = true } // it goes where its step goes
   }
-  for (const t of turns) {
+  // A turn that cannot be drawn as one line keeps its steps as they are, and the other turns go on.
+  for (const t of turns) try {
     const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
     const nothing = on && ses.quiet.get(key);
     if (on && !had && inHand(nothing ? [...t.steps, ...t.texts] : t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
@@ -3314,13 +3426,13 @@ function calmTurns(log, on) {
     if (!line) ses.lines.set(key, line = turnLine(key));
     lines.add(line); line.show(t);
     const {last, stands} = t, to = stands?.more?.isConnected ? stands.more : stands;
-    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected) (t.steps[0] || t.texts[0])?.before(line);
+    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected || !key) (t.steps[0] || t.texts[0])?.closest('#log>*')?.before(line); // its steps can be in the line of when it had no end yet
     if (quiet) for (const d of t.texts) { d.classList.remove('clamp'); d.more?.remove(); if (!t.steps.includes(d)) t.steps.push(d) }
     const list = t.steps.sort((a, b) => a.at - b.at).flatMap(withCard);
     for (const d of t.steps) { d.hidden = !!d.card; d.run = null; d.classList.remove('late'); d.side?.classList.remove('spin') }
     for (const d of [...line.box.children]) if (!list.includes(d)) goesHome(d, line);
     if (list.some((d, i) => line.box.children[i] !== d)) line.box.replaceChildren(...list);
-  }
+  } catch (e) { reportError(e); lines.delete(ses.lines.get(t.end?.seq || 0)) }
   for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
   for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d) && !d.contains(ses.reply?.d)) d.remove();
   const texts = turns.flatMap(t => t.quiet ? [] : t.texts.filter(d => d.parentNode === log)), last = texts.pop();
@@ -3465,24 +3577,33 @@ const atEnd = l => !replyShows(l) && l.scrollHeight - l.scrollTop - l.clientHeig
 // subagent. The server gives only those, but an older one and the live ones do
 // not. An open question of a subagent is with the session too, to be answered.
 const isHere = e => ses.of ? e.parent === ses.of || e.id === ses.of || /^(answer|done|stopped)$/.test(e.kind) : !e.parent || e.kind === 'ask';
-const stepAt = e => { const d = !isHere(e) || ses.of && isEdge(e) ? null : step(e); if (d) d.at = e.seq; return d };
+// A step that cannot be drawn gets a line that says so. All around it still shows, and nothing is kept
+// of it that is not on the page: what is drawn later would look for that.
+function stepAt(e) {
+  const known = ses.flow.length, cards = ses.cards.length; let d = null;
+  try { d = !isHere(e) || ses.of && isEdge(e) ? null : step(e) } catch (err) {
+    reportError(err); d = el('div', {class: 'bad sm'}, 'One step could not be shown.');
+    ses.flow.push(...ses.flow.splice(known).filter(x => !x.tool && !x.text)); ses.cards.length = cards; if (e.kind === 'ask') ses.asks.delete(e.id);
+  }
+  if (d) d.at = e.seq; return d;
+}
 function add(events) {
   // An answer to a reply comes at a moment of its own, so it moves nothing for who types or is about to press.
-  const log = $('log'), own = events.every(e => e.kind === 'told' && e.told?.how), stick = own ? goesAlong(log) : atEnd(log), live = ses.last > 0; let marks = false;
+  const log = $('log'), own = events.every(e => e.kind === 'told' && e.told?.how), stick = own ? goesAlong(log) : atEnd(log), live = ses.last > 0; let marks = false, tall = false;
   for (const e of events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
     if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d);
       if (d && e.told?.how && live && ses.below.heard) ses.below.heard.textContent = (rowOf(e.told.session) ? calledHere(rowOf(e.told.session)) : 'A thread') + ' answered';
       continue }
     if (e.seq <= ses.last) continue;
-    ses.last = e.seq; marks ||= !!e.choice;
+    ses.last = e.seq; marks ||= !!e.choice || e.kind === 'showed';
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
     endWriting();
   }
-  if (marks && !ses.of) { drawBelow(); lookBelow() }
-  drawUndone(); tidy(stick);
-  if (stick) log.scrollTop = log.scrollHeight; else if (own) ses.reads();
+  if (marks && !ses.of) { tall = moves(() => drawBelow(stick)); lookBelow() }
+  drawUndone(); tidy(stick && !tall);
+  if (stick && !tall) log.scrollTop = log.scrollHeight; else if (own) ses.reads();
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
@@ -3514,9 +3635,10 @@ async function readBack(mine) {
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
-      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
+      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
       for (const d of log.querySelectorAll('.end')) d.tell();
+      if (past.some(d => d.rows)) drawBelow(); // the newest list can be further back
       drawUndone(); tidy();
       log.scrollTop = log.scrollHeight - from;
       shows ||= past.some(d => d.parentNode === log ? !d.hidden : d.closest('#log>.quiet:not([hidden])')); // not what went into the line of its turn, unless all of the turn is that line
@@ -3555,7 +3677,7 @@ function openLog(id, of = '') {
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   // The strip comes and goes right under it. A press just after that was meant for what stood there.
   log.addEventListener('click', e => { if (e.detail && e.target.closest('.ask') && performance.now() - movedAt.strip < 500) { e.stopPropagation(); e.preventDefault() } }, true);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -3585,7 +3707,7 @@ function mayGo(id, who, text) {
 // givesTo sends something to the model that is chosen for a session, once a person agrees with that.
 async function givesTo(id, who, text, how) {
   const to = mayGo(id, who, text); if (!to) return false;
-  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true, status: e.status, sent: e.sent, unsure: isLost(e) && {...body, ...to}}) }))
+  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true, status: e.status, says: e.message, sent: e.sent, unsure: isLost(e) && {...body, ...to}}) }))
     .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
   return true;
 }
@@ -3596,7 +3718,8 @@ async function openSession(id, back, from) {
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
     oninput: () => { grow(); keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
-  const grow = () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px' };
+  // The box is small for a moment, to measure its text. What it stands in keeps its height meanwhile: else the conversation gets that room, and is no longer at its end.
+  const grow = () => { const row = input.parentElement; if (row) row.style.minHeight = row.getBoundingClientRect().height + 'px'; input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; if (row) row.style.minHeight = '' };
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
@@ -7790,9 +7913,9 @@ const on = {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
     if (view === 'm/' + s.id && state.sessions[i]?.state !== s.state) openKept(s.id, true);
-    const went = !!state.sessions[i]?.own !== !!s.own;
+    const was = state.sessions[i], went = !!was?.own !== !!s.own, held = coordinating() && ses.below.held && (was?.state !== s.state || !was?.archived !== !s.archived) && (s.id === ses.id || isBelow(s.id)); // what is locked is so at rest
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
-    if (went) { forgets(); redrawAsks(); lookBelow() }
+    if (went) { forgets(); redrawAsks() } if (went || held) lookBelow();
     needs([s]); learnsJoins(s);
     drawList(); drawHead(); if (view === 'archived') openPast(); if (naming?.at === view) naming.fill(); keep('state', state);
   },
@@ -7806,7 +7929,7 @@ const on = {
     if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || !was?.wide !== !m.desk.wide || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
     if (was?.state !== m.desk.state) { redrawAsks(); if (APP) { deskHeld() ? hideKeys() : readKeys(); readPrivs() } }
   },
-  steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
+  steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped|user)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
   partial(m) { if (ses && m.session === ses.id) { ses.synced = performance.now(); const log = $('log'), stick = atEnd(log); if (!ses.of) partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk(); endWriting(); drawWaits(); lookBelow() } }, // it comes after all steps, with each new connection
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
@@ -7929,7 +8052,7 @@ function using() {
     || outLive().length > 0 || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched || !!ses?.reply;
 }
 function calm() {
-  return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask, #log .askq:not(.over)') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
+  return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask, #log .askq:not(.over, .calm)') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
 }
 // showNewer says that a newer page waits for what somebody has here, and what is lost by not waiting.
 function showNewer() {

@@ -112,6 +112,8 @@ type session struct {
 	wrote   []Writer                    // everybody who gave work here, each with the first message
 	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
 	stirs   stirs                       // since when something goes on here
+	listed  int64                       // place of the newest list of steps
+	closed  map[int64]shutList          // by the place of a message that made a list one line, and by that where its turn began
 
 	presses // on messages that wait
 }
@@ -302,7 +304,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet && ev.Kind != wire.Showed {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -375,7 +377,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.cut = nil
 			}
 			if ev.Reply() {
-				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via, Shows: ev.Shows, From: s.going(ev.Seq)})
+				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via, Shows: ev.Shows, Pressed: ev.Pressed, From: s.going(ev.Seq)})
 			}
 		}
 		// It goes on with what was cut off. After an update only a parked turn goes on, and else
@@ -457,9 +459,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 				}
 			}
 			if ev.Nobody && !ev.OK {
-				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask, s.sum.Own), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask, s.sum.Own), Seq: ev.Seq, At: ev.At, Ask: ask.Seq, same: sameStep(ask)})
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
+				s.deals(ask, ev)
 			}
 		} else if ev.By == "cancelled" && ev.Src != "" {
 			s.withdrawn(ev.ID)
@@ -508,6 +511,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else if ForAgent(p.Kind) {
 				if knows && !ev.OK {
 					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent, own})
+					s.unlooks(p.Seq)
 				}
 				halted, first := s.halts[ev.ID] && !ev.OK, s.turns == 0
 				if halted && (knows || first) {
@@ -554,7 +558,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Title = ev.Text
 		}
 	case wire.Tasks:
-		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
+		s.keepsList(ev)
 	case wire.Stands:
 		s.sum.Work = ev.Work
 	case wire.KeptState:
@@ -607,6 +611,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.limit(ev)
 	case wire.Quiet:
 		s.hide(ev)
+	case wire.Showed:
+		if s.now != nil {
+			s.now.showed = true
+		}
 	case wire.Halt:
 		if ev.ID != "" && s.alone != nil {
 			s.alone.stop = ev.ID
@@ -903,7 +911,11 @@ func (s *Store) Said(id, message string) bool {
 }
 
 // Say stores a message, unless the session has it already.
-func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
+func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) { return s.Press(id, ev, nil) }
+
+// Press stores a message that a person pressed. Its words are made in the same lock, of what they
+// missed there then, or it is refused.
+func (s *Store) Press(id string, ev wire.Event, words func(Missed, *wire.Event) error) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -912,6 +924,11 @@ func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
 	defer ses.mu.Unlock()
 	if slices.Contains(ses.said, ev.ID) {
 		return nil, nil
+	}
+	if words != nil {
+		if err := words(ses.missed(), &ev); err != nil {
+			return nil, err
+		}
 	}
 	if ev.Again > 0 && !ses.isUndone(ev.Again) {
 		return nil, ErrWentOn
@@ -1397,7 +1414,7 @@ func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, 
 			asked[ask.Seq] = true
 		}
 		for _, x := range ses.left {
-			asked[x.asked], asked[x.Seq] = true, true
+			asked[x.Ask], asked[x.Seq] = true, true
 		}
 		inner := ses.parts.inner
 		n, _ := slices.BinarySearch(inner, to+1)
@@ -1580,6 +1597,7 @@ type Reply struct {
 	Seq, At int64
 	Via     string // that coordinator
 	Shows   bool   // the page that sent it shows the answer
+	Pressed string // what a person pressed instead of writing, as in wire.Event
 	From    int64  // where what went on when it came began, or its own place
 	End     int64  // the step that ended its turn, or 0 as long as that goes on, or can by itself
 	How     string // and how, as in wire.ReplyMark
@@ -1777,7 +1795,7 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 			if r.Via != id {
 				continue
 			}
-			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq, Shows: r.Shows}, replyKey{thread, r.Seq}
+			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq, Shows: r.Shows, Pressed: r.Pressed}, replyKey{thread, r.Seq}
 			was, is := tells[key]
 			if !is {
 				list = append(list, told{m, r.At})

@@ -238,6 +238,38 @@ const nothingBelow = async (page, must) => {
   must(since.some(e => e.kind === 'tool' && e.tool.endsWith('nothing_for_user') && since.some(x => x.kind === 'result' && x.id === e.id && x.ok)), 'a coordinator can say that a turn has nothing for the user');
   must(!since.some(e => e.kind === 'quiet') && await page.locator('#log > .u', {hasText: why}).isVisible() && await page.locator('#log > .turnline').last().isVisible(), 'and a turn that a person began shows anyway');
 };
+// missedBelow is a server where a question waits for a short time only. A thread asks something, nobody
+// answers, and a person asks the coordinator how things are. In the list that then shows, Ask again brings
+// the question back and does nothing else, and a yes to the new one counts, once.
+const missedBelow = async (page, must, shot) => {
+  const file = require('path').join(linked, 'missed.txt'), run = 'echo once >> missed.txt && echo went-on', sent = [];
+  const eventsOf = id => page.evaluate(async id => (await call('GET', `/api/sessions/${id}/events`)).events, id);
+  await page.goto(phoneURL); await page.waitForFunction(() => state?.computers?.[0]?.accounts?.length);
+  const boss = await page.evaluate(async ([folder, text]) => (await call('POST', '/api/sessions', {computer: state.computers[0].id, folder, account: 'own', model: 'own-model', place: 'direct', role: 'coordinator', text})).id, [linked, 'call: start_session ' + JSON.stringify({task: 'run: ' + run, title: 'The hall'})]);
+  await page.evaluate(id => go('s/' + id), boss);
+  const list = page.locator('#log > .wfy:not(.past)'), thread = () => page.evaluate(() => state.sessions.find(s => s.title === 'The hall')?.id);
+  await until(page, 'a yes to the start of a thread', async boss => { const s = rowOf(boss), {events} = await call('GET', `/api/sessions/${boss}/events`), ask = events.findLast(e => e.kind === 'ask'); if (s?.state === 'asking' && ask) await call('POST', `/api/sessions/${boss}/answer`, {id: ask.id, ok: true}).catch(() => {}); return state.sessions.some(s => s.title === 'The hall') }, boss);
+  const id = await thread();
+  await until(page, 'the end of a question that nobody answers', async id => { const {events} = await call('GET', `/api/sessions/${id}/events`); return events.some(e => e.kind === 'answer' && e.nobody) && rowOf(id).state === 'idle' }, id, 60000);
+  await until(page, 'the coordinator at rest', boss => rowOf(boss).state === 'idle' && ses?.below.left === 1, boss);
+  must(!await list.count() && await page.locator('.now.below.waits').isVisible(), 'a missed question only counts in the bar, and calmly');
+  page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${id}/`), r.postDataJSON()]) });
+  await sends(page, 'call: show_waiting {}');
+  const card = list.locator('.askq.calm', {hasText: 'The hall'}), asks = list.locator('.askq:not(.calm)', {hasText: 'The hall'});
+  await card.getByText('You missed this').waitFor(); await until(page, 'the coordinator at rest', boss => rowOf(boss).state === 'idle', boss);
+  must((await eventsOf(boss)).filter(e => e.kind === 'showed').length === 1, 'a question for a status shows the list in the conversation'); await shot(page, 'missed-list');
+  await page.waitForTimeout(600); // a press right after something moved does nothing
+  await card.getByRole('button', {name: 'Ask again', exact: true}).click();
+  await card.getByText('You let it ask again').waitFor(); await asks.getByText('May I use Bash?').waitFor();
+  const press = sent.at(-1); must(sent.length === 2 && press[0] && press[1].goOn && press[1].via === boss && press[1].shows === 'answers' && !('text' in press[1]), 'the press goes to the thread, and has no words');
+  must(!fs.existsSync(file), 'Ask again does nothing but ask again'); await shot(page, 'missed-asks-again');
+  await page.waitForTimeout(600);
+  await asks.getByRole('button', {name: 'Approve', exact: true}).click(); await asks.getByText('You approved').waitFor();
+  await until(page, 'the thread that goes on', async id => { const {events} = await call('GET', `/api/sessions/${id}/events`); return events.some(e => e.kind === 'text' && e.text.includes('The tool said: went-on')) && rowOf(id).state === 'idle' }, id);
+  must(fs.readFileSync(file, 'utf8').trim() === 'once', 'and a yes to the new question counts, once');
+  const its = await eventsOf(id); must(its.filter(e => e.kind === 'user').length === 2 && its.filter(e => e.kind === 'ask').length === 2 && await page.evaluate(([id, boss]) => rowOf(id).parent === boss, [id, boss]), 'the thread got one message and stays with its coordinator');
+  await until(page, 'a list without anything open', () => ses?.below.left === 0); await list.getByText('Nothing waits any more').waitFor(); await shot(page, 'missed-done');
+};
 // renames gives a folder another name in the window, while another page has its old address open with a
 // text that was not sent, and puts it back. talks is what a session there does before and after it.
 const renames = async (w, other, folder, shot, talks) => {
@@ -455,6 +487,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   p.on('pageerror', e => errors.push(e.message));
   p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   const shot = async (page, name) => { if (shots) await page.screenshot({path: `${shots}/${name}.png`}) };
+  if (windowURL === 'missed') { // the check of only that, see missed_test.go
+    phone.setDefaultTimeout(40000); await missedBelow(p, must, shot).catch(async e => { await shot(p, 'missed-wrong'); throw e });
+    must(!errors.length, 'no errors in the page ' + errors.join('; ')); return browser.close();
+  }
 
   await p.goto(waitingURL);
   await p.getByText('Almost there').waitFor();

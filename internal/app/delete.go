@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -196,7 +197,7 @@ func aside(list []wire.Folder, path, id string) string {
 	if top := outermost(list, path); top != path {
 		return filepath.Join(top, git.Dir, "deleted", id)
 	}
-	return filepath.Join(filepath.Dir(path), git.Dir+"-deleted", id)
+	return filepath.Join(filepath.Dir(path), git.Beside, id)
 }
 
 // move renames a folder. On Windows a program that just stopped, or one that
@@ -244,6 +245,9 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	cfg := a.Config()
 	x := Deleted{ID: store.NewID(), Path: path, At: time.Now().UnixMilli()}
 	x.Dir = aside(cfg.Folders, path, x.ID)
+	if err := git.Plain(x.Dir); err != nil {
+		return fmt.Errorf("nothing is deleted: %w", err)
+	}
 	for _, id := range sessions {
 		if slices.Contains(in, id) {
 			x.Sessions = append(x.Sessions, id)
@@ -348,6 +352,9 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	} else if err := errors.Join(a.moves.around(x.Path), a.moves.around(x.Dir)); err != nil {
 		return x, err
 	}
+	if err := git.Plain(x.Dir); err != nil {
+		return x, fmt.Errorf("nothing is put back: %w", err)
+	}
 	if _, err := os.Lstat(x.Path); err == nil {
 		return x, errors.New("there is something else at " + x.Path + " now; rename that first")
 	}
@@ -411,6 +418,9 @@ func (a *App) RemoveDeleted(id string) error {
 		return err
 	} else if err := a.moves.around(x.Dir); err != nil {
 		return err
+	}
+	if err := git.Plain(x.Dir); err != nil {
+		return fmt.Errorf("nothing is removed: %w", err)
 	}
 	// Not in git.Moving: what is still there of a copy waits, and what is gone may be forgotten.
 	if err := os.RemoveAll(x.Dir); err != nil {
