@@ -187,3 +187,79 @@ func TestLacks(t *testing.T) {
 		t.Errorf("with Claude Code: %q", got)
 	}
 }
+
+// An agent hears of its tools only at its start, so one at rest is not ready for a tool that is
+// new, gone, or another one under the same name. One at work keeps those that it has.
+func TestReadyGoesByTheToolsToo(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.h.Tools = []Tool{{Name: "push"}}
+	x.r.account.ID, x.r.notes = "a", "kind"
+	x.r.tools = []Tool{{Name: "push"}, {Name: "notes__search", Sum: "1:a"}}
+	for _, c := range []struct {
+		what         string
+		tools        []Tool
+		rests, works bool
+	}{
+		{"the same", []Tool{{Name: "notes__search", Sum: "1:a", Description: "in other words"}}, true, true},
+		{"none", nil, false, true},
+		{"one more", []Tool{{Name: "notes__search", Sum: "1:a"}, {Name: "notes__read", Sum: "1:b"}}, false, true},
+		{"a changed one", []Tool{{Name: "notes__search", Sum: "1:c"}}, false, true},
+		{"the same of another sign-in", []Tool{{Name: "notes__search", Sum: "2:a"}}, false, true},
+	} {
+		x.r.turns = 0
+		if got := x.h.Ready("s", "a", "kind", c.tools); got != c.rests {
+			t.Errorf("%s, at rest: %v", c.what, got)
+		}
+		if x.r.turns = 1; x.h.Ready("s", "a", "kind", c.tools) != c.works {
+			t.Errorf("%s, at work: %v", c.what, !c.works)
+		}
+	}
+	x.r.turns = 0
+	if x.h.Ready("s", "a", "other notes", x.r.tools[1:]) || x.h.Ready("s", "b", "kind", x.r.tools[1:]) {
+		t.Error("the tools count for more than the notes or the account")
+	}
+	x.r.turns = 1
+}
+
+// Two questions that look the same are two if they are about another tool, or another action.
+func TestAYesIsForOneToolOfOutside(t *testing.T) {
+	asks := func(of string, list []Kept) (hash string, got Said) {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.h.Keeper = &notes{list: list}
+		over := make(chan Said, 1)
+		go func() {
+			got, _ := x.h.AnsweredOr("s", "", wire.Event{Tool: "notes__search", Text: "Notes: Search", Of: of}, "refused")
+			over <- got
+		}()
+		for {
+			select {
+			case got := <-over:
+				return "", got
+			case <-time.After(time.Millisecond):
+			}
+			x.r.mu.Lock()
+			for _, q := range x.r.asks {
+				hash = q.hash
+			}
+			if hash != "" {
+				x.r.dropAsks()
+			}
+			x.r.mu.Unlock()
+			if hash != "" {
+				return hash, <-over
+			}
+		}
+	}
+	one, _ := asks("1:a", nil)
+	for _, of := range []string{"2:a", "1:b", ""} {
+		if other, _ := asks(of, nil); other == one {
+			t.Errorf("%q is the same question", of)
+		}
+		if _, got := asks(of, []Kept{{ID: "q-0", Hash: one, Got: &Said{OK: true}}}); got.OK {
+			t.Errorf("a yes for one counts for %q", of)
+		}
+	}
+	if _, got := asks("1:a", []Kept{{ID: "q-0", Hash: one, Got: &Said{OK: true}}}); !got.OK {
+		t.Error("a yes for exactly this does not count")
+	}
+}

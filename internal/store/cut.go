@@ -24,6 +24,7 @@ type begun struct {
 	// the agent does by itself, and 0 stands for that in a list.
 	turns []int64
 	own   bool   // a person asked it, and no other session or Workmate
+	pure  bool   // only persons began it and what it finishes too; see OfPerson
 	said  bool   // the agent did something since
 	did   bool   // the same, but not counting what it did before a cut
 	last  *begun // what was cut off before this one, to go back to if no agent gets this
@@ -115,10 +116,13 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
 		s.now.turns = append(s.now.turns, msg.Seq)
+		s.now.pure = s.isPure(msg)
+		s.mixes(msg, s.now.pure, false)
 		return
 	}
-	was := s.cut
-	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), wrote: writes(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
+	was, pure := s.cut, s.isPure(msg)
+	s.mixes(msg, pure, sure)
+	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), pure: pure, wrote: writes(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
 	if s.now.turns = slices.Clone(s.onward[msg.Seq]); len(s.now.turns) == 0 {
 		s.now.turns = []int64{0}
 	}
@@ -193,6 +197,7 @@ func (s *session) follow(ev wire.Event) {
 			own := *s.last
 			own.said, own.did, own.halt, own.desk, own.idle, own.note, own.told = true, false, false, false, false, "", nil
 			own.turns, own.prior, own.words, own.open, own.held, own.joined = nil, nil, words{}, map[string]string{}, false, nil
+			own.pure = s.itselfPure()
 			s.alone = &own
 		}
 		if b = s.alone; b == nil {
@@ -223,6 +228,7 @@ func (s *session) follow(ev wire.Event) {
 // end comes before the count of the turns goes down. Beside is that this is the end of a message that
 // no agent got.
 func (s *session) end(ev wire.Event, beside bool) {
+	s.mixGone = s.mixGone || ev.Kind == wire.Stopped
 	s.over = nil
 	if ev.Kind == wire.Done && ev.Text != "" {
 		s.over = s.overLimit(ev.Text)
@@ -367,10 +373,12 @@ func (s *session) park(note string, asks []string) bool {
 	if b == nil && s.wait != nil && s.cut != nil { // the agent began by itself while this waited
 		b = s.cut
 		b.turns = append(slices.Clone(b.turns), 0)
+		b.pure = b.pure && s.itselfPure()
 	} else if b == nil && s.last != nil {
 		own := *s.last
 		own.turns, own.joined = nil, nil
 		own.said, own.did, own.note, own.halt, own.held = true, true, "", false, false
+		own.pure = s.itselfPure()
 		b = &own
 	} else if b != nil {
 		b.held = b.unlooked()
@@ -748,6 +756,7 @@ func (s *session) limit(ev wire.Event) {
 		if s.wait != nil { // the agent began to work by itself meanwhile; what waits stays the same
 			s.cut.held = s.cut.held || over.held
 			s.cut.turns = append(slices.Clone(s.cut.turns), 0)
+			s.cut.pure = s.cut.pure && over.pure
 		} else {
 			over.limited, over.atLimit, over.last, over.at = true, true, nil, &x
 			s.cut = over
@@ -789,6 +798,7 @@ func (s *session) holds(ev wire.Event, x wire.AtLimit) {
 			return
 		}
 		b = s.last.tell(ev.Detail)
+		b.pure = s.itselfPure()
 	case b == nil || !s.sum.Parked && s.ended != ev.Seq-1:
 		return
 	}

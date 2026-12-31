@@ -831,7 +831,7 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	if !got.ok || !strings.HasPrefix(got.text, "Started as ") {
 		t.Fatalf("no thread: %+v", got)
 	}
-	eventually(t, "the thread is at work", func() bool { return c.a.works.get(thread).Folder != "" && c.a.opt.Agent.Ready(thread, "c", "") })
+	eventually(t, "the thread is at work", func() bool { return c.a.works.get(thread).Folder != "" && c.a.opt.Agent.Ready(thread, "c", "", nil) })
 	type waits struct {
 		Asks []struct {
 			Session string

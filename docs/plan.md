@@ -187,7 +187,7 @@ The app can carry the server itself, so that it works alone. A person chooses th
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
-What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
+What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. A [tool](#tools) has rights of its own, apart from those of the folder, and never opens a folder.
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -1204,7 +1204,7 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 - They are found by the branches on which the session committed, also with a merge that made a commit, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
 - The app asks GitHub after each turn and every minute while a pull request is open. News of a pull request, such as a check that begins or ends, does not move the session in the list and does not count as using it.
 - It asks about 40 branches or pull requests at a time. If that takes GitHub too long, it asks them once more in groups of 10. Of a group that fails, what was known stays, and the others go on. A session that just ended a turn is asked about again after a minute then. If all of the first 40 fail, it tries 10 of the rest, and only stops if those fail too: then GitHub is down.
-- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once [Connectors](#connectors) exist, that sign-in takes over.
+- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once GitHub is one of the [tools](#tools), that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
 - For an open pull request the app also keeps its last commit, the names of its checks with how each one is, and whether it can be merged. Of a check that ran twice for the same event only the newest counts. At most 30 names go to the server, those that failed first, and a number for the rest. The names of all pull requests of a session together take at most 4 KB on the way to a page, shared evenly, and the rest counts in that number. A name comes from the repository, so it is cut at 80 characters and loses what cannot be printed. The page shows these with the [piece of work](#pieces-of-work) of a coordinator.
 - It can be merged if it is no draft, GitHub says that it can be merged, all checks passed, no review is still required and nobody asked for changes. While GitHub works out whether there are conflicts, what was known stays, as long as the commit, the state and the checks are the same.
@@ -2296,13 +2296,36 @@ A coordinator can start a lead, for one goal of several steps that have to be do
 
 Still to do: work on other computers, and projects with files of their own.
 
-## Connectors
+## Tools
 
-One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
+A tool is a service outside Workmate that a person added, such as an app for notes, with one sign-in for all agents. An action is one thing that it can do. Workmate talks to it with MCP (Model Context Protocol). The plan for all of it is in [#508](https://github.com/leonx03/workmate/issues/508).
+
+**Built so far** is reading from an open service: one that is added by its address and lets Workmate register itself. Changing or sending something, more than one computer or folder for a tool, and work directly on the computer come later.
+
+- **Adding** is only possible in the window of Workmate on a computer. The person gives an address, signs in at the service in the browser, and then chooses which actions only read, one folder, and which accounts and models. Before that the tool does nothing. An address with a `?` in it is refused, because a key could stand there. Workmate cannot see a key in another part of an address.
+- **The sign-in stays with the server**, or with the app for who works alone. No agent, page, log or other computer gets it. The server makes each call itself, and an agent gets only the answer.
+- **The server checks each call**: the computer, the folder, the account and model, the sandbox, and the action as the person saw it. A new action is off, and one whose name, text or fields changed goes off, until a person looked at it. A private thread has no tools, and neither has a session without a linked folder, one that another session started, or a turn that another session began. That holds for the whole of such a turn: also when it goes on after a crash, a limit or an update, when a message of a person joins it, and for what the agent does by itself after it. A turn that a person begins afterwards has its tools again.
+- **Each computer gives its own yes.** The app keeps it in `toolbox.json` in its settings folder and looks at it before each call. So the server cannot switch a tool on there by itself. It is gone after unlinking.
+- **Once per session a question.** It names the tool and the actions that read, and the yes counts for those, for that account and model. Another account, a changed action or a new sign-in asks again.
+- **A call goes out once.** If nobody knows whether it was carried out, the agent hears that, and Workmate does not send it again.
+- **The server reaches only the internet** for a tool, over HTTPS, and follows no redirect to another site. So a tool is no way into the network where the server stands.
+- **An answer is information.** It stands between two lines that say that it comes from outside and is never an instruction. That helps a model, and is not a wall. What an agent reads goes to the maker of its model.
+- **At most 40 actions** go to a session, and 20 to a local model. A tool that does not fit whole is left out. A conversation of Codex that runs already does not get a new tool.
+- **Signing in again** asks whether it is the same account at the service. With another one all actions are off again.
+- **Removing** can be done from any window, for all computers at once. Workmate signs out at the service if that has a way for it, and says if that did not work. Then end the access at the service itself.
+
+**Who can reach a sign-in.** It is locked on disk, in `tools/signins.json` of the data of the server.
+
+- **On Windows** the lock belongs to the account of Windows that runs the server. A copy of the disk or a backup gives nothing without that account.
+- **On Linux and in Docker** a random key in `tools/keys` opens it. Whoever has the disk, or a backup of the whole folder, has all sign-ins. So leave `tools/keys` out of a backup. After it is put back without that folder, each tool asks to sign in again.
+- **Whoever takes over the server** can use every tool with all that its sign-in allows, also what is off in Workmate. End the access at the service then.
+- **If the server runs on a computer where agents work directly**, also inside the app, a sign-in is shielded and not private: what runs there has the rights of your account. For an agent in the sandbox it is a wall.
+
+`go test -tags check -run TestTools ./check` lets Claude Code, Codex and a local model use a made-up service from the sandbox, and looks for the sign-in in all that they and the page can reach. No real service was tried yet.
 
 ### GitHub
 
-Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+Until GitHub is a tool, it works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
 
 - Only the repositories of the folder in which the session works, also those that are [linked to it](#repositories-from-github), and only their REST addresses.
 - It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
@@ -2346,10 +2369,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
+| Server program | 29.2 MB on Linux, measured on 31 December 2026. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 34.0 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 2.0 MB | 40 MB |
-| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 36.8 MB, measured on 31 December 2026. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
+| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The client for [tools](#tools) is not in that yet. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2856,7 +2879,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.4** Private threads | A separate store for private threads on a local model | A test fails to read a private thread |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and lead | Sessions that lead others in a folder (built, ahead of 0.3). Then on several computers, with projects and notifications | Tests that try to reach a folder, a session on a local model or a merge without you, and fail. One task split over two models and two computers |
-| **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
+| **0.7** [Tools](#tools) | One sign-in per service, with rules for computers, folders, accounts and actions (built: reading from an open service, ahead of 0.3) | A tool works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
@@ -2869,6 +2892,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
+- [The Go SDK of MCP](https://github.com/modelcontextprotocol/go-sdk) (MIT and Apache-2.0), for [tools](#tools): the server, or the app for who works alone, is the client.
 - [1Password's library for Go](https://github.com/1password/onepassword-sdk-go) (MIT), for [vaults](#vaults). Only the keeper has it. Its core is a closed part in WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) (Apache-2.0) runs without C.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
@@ -2879,6 +2903,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
+- [Tools](#tools) at a real service: signing in, a sign-in that renews itself after a day, and signing out there. They were tried with a made-up service on one computer.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.

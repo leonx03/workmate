@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -38,6 +39,10 @@ type outbox struct {
 	has   int64 // the last step of this run of the app that it does have
 	wake  chan struct{}
 	empty *sync.Cond
+
+	// Finished steps go in order, so a count says which the server has.
+	put, got int64
+	last     map[string]int64 // of each session with steps that are not there yet: the last of those
 }
 
 func openOutbox(path string) (*outbox, error) {
@@ -45,7 +50,7 @@ func openOutbox(path string) (*outbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &outbox{file: f, src: store.NewID(), wake: make(chan struct{}, 1)}
+	o := &outbox{file: f, src: store.NewID(), wake: make(chan struct{}, 1), last: map[string]int64{}}
 	o.empty = sync.NewCond(&o.mu)
 	r := bufio.NewReader(f)
 	for {
@@ -57,6 +62,7 @@ func openOutbox(path string) (*outbox, error) {
 		var p wire.Posted
 		if json.Unmarshal(line, &p) == nil {
 			o.queue = append(o.queue, p)
+			o.puts(p.Session)
 		}
 	}
 	o.left = len(o.queue)
@@ -91,8 +97,15 @@ func (o *outbox) add(session string, ev wire.Event) error {
 	defer o.mu.Unlock()
 	o.queue = append(o.queue, p)
 	o.left++
+	o.puts(session)
 	o.ring()
 	return err
+}
+
+// puts counts a finished step. The caller holds the lock.
+func (o *outbox) puts(session string) {
+	o.put++
+	o.last[session] = o.put
 }
 
 // write puts a line behind the others. One that is not whole does not count:
@@ -179,7 +192,11 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 			if p.Event.Src == o.src {
 				o.has = max(o.has, p.Event.N)
 			}
+			if p.Event.Kind != wire.Delta {
+				o.got++
+			}
 		}
+		maps.DeleteFunc(o.last, func(_ string, n int64) bool { return n <= o.got })
 		o.empty.Broadcast()
 		o.mu.Unlock()
 		o.sent()
@@ -195,6 +212,19 @@ func (o *outbox) reaches(ctx context.Context) error {
 		o.empty.Wait()
 	}
 	return ctx.Err()
+}
+
+// hears is that for the steps of one session, also those from before this run of the app. It says
+// no if ctx ended before that.
+func (o *outbox) hears(ctx context.Context, session string) bool {
+	defer context.AfterFunc(ctx, func() { o.mu.Lock(); o.empty.Broadcast(); o.mu.Unlock() })()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	upto := o.last[session]
+	for o.got < upto && ctx.Err() == nil {
+		o.empty.Wait()
+	}
+	return o.got >= upto
 }
 
 // sent empties the file, once the server has all that is in it.

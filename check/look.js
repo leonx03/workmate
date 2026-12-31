@@ -1798,6 +1798,21 @@ const pressIs = async (p, ...want) => { const is = await p.evaluate(() => (windo
 const PAY = 'Write a file hello.txt', SITE = 'Look at the slow start page';
 const everything = [lockedAt('s4'), missedIn('s2', [merges], {said: 'The page is ready.'}), {session: 's5', private: true}];
 const withPrivate = d => { Object.assign(d.state.sessions[4], {parent: 's0', title: 'SECRET plum cart', own: true, account: 'a4', model: 'own-model'}) };
+// ---- Tools: made-up services, their actions, and what a page sends about them ----
+const act1 = (sum, name, more) => ({name, title: '', text: '', input: {}, reads: true, sum, use: 'off', ...more});
+const toolNames = {[root]: 'work', [shop]: 'work/clients/webshop', [notes]: 'work/private/notes'};
+const aTool = (id, name, more) => ({id, name, host: 'mcp.example.com', at: 'a1', state: 'works', computers: ['c1'], folders: ['work/clients/webshop'], who: [{kind: 'claude', name: 'personal', models: ['claude-m1']}, {kind: 'openai', name: 'ChatGPT', models: ['g1']}],
+  actions: [act1('search', 'search_notes', {title: 'Search notes', text: 'Finds notes by their words.', use: 'once'}), act1('add', 'add_note', {title: 'Add a note', text: 'Writes a new note.', reads: false})], seq: 3, round: 1, here: true, ...more});
+// withTools gives the page its tools, and the models of Claude their full names.
+const withTools = (now, more) => d => { for (const a of [...d.app.accounts, ...d.state.computers.flatMap(c => c.accounts)]) if (a.kind === 'claude') a.models = a.models.map(m => ({...m, real: 'claude-' + m.id})); d.tools = typeof now === 'string' ? now : {me: 'c1', names: toolNames, ...clone(now)}; more?.(d) };
+const TOOLS = [aTool('t1', 'Notes'), aTool('t2', 'Issues', {host: 'issues.example.com', state: 'look', folders: [], who: [], seq: 2, here: false, actions: [act1('search', 'search_issues', {title: 'Search issues', text: 'Finds issues by their words, label or person.', fresh: true}), act1('read', 'read_issue', {title: 'Read one issue', text: 'Gives one issue with its comments.', fresh: true}), act1('close', 'close_issue', {title: 'Close an issue', text: 'Closes an issue.', reads: false, fresh: true})]}),
+  aTool('t3', 'Drawings', {host: 'drawings.example.com', actions: [act1('see', 'see_drawing', {title: 'See a drawing', use: 'once'}), act1('list', 'list_drawings', {fresh: true})]})];
+const TOOLLONG = 'Notes and drawings of the whole team with a name of sixty ch';
+const toolPress = async (p, name) => { await p.locator('main').getByRole('button', {name, exact: true}).click(); await p.getByText('One moment…').waitFor({state: 'detached'}) };
+const toolSent = async (p, ...want) => { await p.waitForTimeout(150); const all = await p.evaluate(() => (window.toolWords || []).splice(0)); if (all.join('\n') !== want.join('\n')) throw new Error('sent: ' + all.join(' | ')) };
+const toolKeys = async (p, want) => { const all = await p.locator('main .pg').getByRole('button').allInnerTexts(); if (all.join() !== want) throw new Error('its buttons are ' + all) };
+// toolAdds fills in a service and sends it. What the computer does then is does, in the page.
+const toolAdds = async (p, does) => { await p.evaluate(does => { window.toolDoes = eval(does) }, String(does)); await p.getByLabel('Address of the MCP server').fill('https://mcp.example.com/mcp'); await p.getByLabel('Name in Workmate').fill('Notes'); await toolPress(p, 'Go on') };
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
@@ -6453,6 +6468,60 @@ const states = {
   }},
   'settings-vault-phone': {at: 'settings', on: 'phone', data: d => { d.app.vaults = {has: true, word: true, busy: '', list: vaultList} }, act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('a phone shows the vaults of another computer') }},
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
+  // ---- Tools ----
+  ...Object.fromEntries(Object.entries({
+    empty: ['settings', {tools: []}, async (p, on) => { await p.getByRole('button', {name: 'Open the tools'}).click(); await says(p, 'main', 'A tool gives your sessions access to something outside Workmate', 'No tools yet', 'A new tool is off everywhere', ...on === 'phone' ? ['You add and change tools in the Workmate window on a computer.'] : []); await toolKeys(p, on === 'phone' ? '' : 'Add a tool') }],
+    filled: ['tools', {tools: TOOLS}, async p => says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Off. Look at what it can do, and choose where it is on.', 'The service has new or changed actions, and those are off.')],
+    'signed-out': ['tools', {tools: [aTool('t1', 'Notes', {state: 'signed-out'}), TOOLS[1]]}, async (p, on) => says(p, 'main', 'Signed out. No session can use it until you sign in again.')],
+    'signed-out-one': ['tool/t1', {tools: [aTool('t1', 'Notes', {state: 'signed-out'})]}, async (p, on) => { await says(p, 'main', 'Signed out', on === 'phone' ? 'From here you can only look.' : 'No session can use it until you sign in again.'); if (on === 'window') { await toolPress(p, 'Sign in again'); await toolSent(p, 'POST /app/tools/t1/sign') } }],
+    away: ['tool/t1', {tools: [aTool('t1', 'Notes', {state: 'away'})]}, async (p, on) => { await says(p, 'main', 'gives no answer now'); if (on === 'window') { await toolPress(p, 'Try again'); await toolSent(p, 'POST /app/tools/t1/try') } }],
+    same: ['tool/t1', {tools: [aTool('t1', 'Notes', {state: 'same', seq: 7})]}, async (p, on) => { if (on === 'phone') return says(p, 'main', 'was it the same account?'); await says(p, 'main', 'Is this the same account as before?'); await toolPress(p, 'Another account'); await toolSent(p, 'POST /app/tools/t1/same {"seen":7,"same":false}') }],
+    'no-server': ['tools', 'the server cannot be reached', async p => { await says(p, 'main', 'The server cannot be reached.'); await toolKeys(p, 'Try again') }],
+    old: ['tools', 'too old', async p => { await says(p, 'main', 'This server is too old for tools.'); await toolKeys(p, '') }],
+    broken: ['tools', {tools: [], broken: 'a file with the tools cannot be read, so there are no tools now. Workmate leaves it as it is'}, async p => { await says(p, 'main', 'A file with the tools cannot be read'); await toolKeys(p, '') }],
+    long: ['tools', {tools: [aTool('t1', TOOLLONG, {host: 'mcp.a-service-with-a-name-that-is-really-too-long.example.com'})]}],
+    'long-one': ['tool/t1', {tools: [aTool('t1', TOOLLONG, {host: 'mcp.a-service-with-a-name-that-is-really-too-long.example.com', actions: [act1('search', TOOLLONG.toLowerCase().replaceAll(' ', '_'), {title: '', text: 'words that go on '.repeat(40), use: 'once'})]})]}],
+    gone: ['tool/t9', {tools: TOOLS}, async p => says(p, 'main', 'This tool is not there any more.')],
+  }).map(([name, [at, now, does]]) => ['tools-' + name, {at, both: true, data: withTools(now), act: does}])),
+  // The first look: what the service calls reading has a tick, and nothing counts before a person pressed.
+  'tools-look': {at: 'tool/t2', both: true, on: 'window', height: 1900, width: 1000, data: withTools({tools: clone(TOOLS)}), act: async p => {
+    const box = name => p.getByRole('checkbox', {name}); for (const [name, on] of [[/^Search issues/, true], [/^Read one issue/, true], [/^Close an issue/, false]]) if (await box(name).isChecked() !== on) throw new Error(`${name} is not ${on}`);
+    await toolPress(p, 'Switch on'); await says(p, 'main', 'Choose a folder.'); await toolSent(p);
+    await p.getByRole('combobox').selectOption('work/clients/webshop'); await toolPress(p, 'Switch on'); await says(p, 'main', 'Tick at least one model.'); await toolSent(p);
+    await p.getByRole('group', {name: 'personal'}).getByRole('checkbox', {name: 'Opus 5.6', exact: true}).check(); await p.getByRole('group', {name: 'own server'}).getByRole('checkbox').check(); await toolPress(p, 'Switch on');
+    await toolSent(p, 'POST /app/tools/t2 {"seen":2,"name":"Issues","folders":["work/clients/webshop"],"who":[{"kind":"claude","name":"personal","models":["claude-m1"]},{"kind":"own","name":"own server","models":["own-model"]}],"reads":["search","read"]}');
+  }},
+  'tools-one': {at: 'tool/t1', both: true, height: 1900, width: 1000, data: withTools({tools: clone(TOOLS)}), act: async (p, on) => {
+    if (on === 'phone') { await toolKeys(p, ''); if (await p.locator('main input').count()) throw new Error('a phone can change something'); return says(p, 'main', 'From here you can only look.', 'Search notes', 'webshop, only in the sandbox', 'personal : Opus 5.6') }
+    await says(p, 'main', 'It only works in the sandbox, on this computer.', 'A conversation of Codex that already runs does not get the tool.'); await toolPress(p, 'Save'); await toolSent(p, 'POST /app/tools/t1 {"seen":3,"name":"Notes","folders":["work/clients/webshop"],"who":[{"kind":"claude","name":"personal","models":["claude-m1"]},{"kind":"openai","name":"ChatGPT","models":["g1"]}],"reads":["search"]}');
+  }},
+  'tools-here': {at: 'tool/t1', on: 'window', both: true, data: withTools({tools: [{...aTool('t1', 'Notes'), here: false}]}), act: async p => { await says(p, 'main', 'It waits for your yes on this computer.'); await p.getByRole('button', {name: 'Yes, use it here'}).waitFor() }},
+  'tools-elsewhere': {at: 'tool/t1', on: 'window', both: true, data: withTools({tools: [{...aTool('t1', 'Notes', {computers: ['c2']}), here: false}]}), act: async p => { await says(p, 'main', 'This tool works on laptop, and is set in the Workmate window there.'); await toolKeys(p, 'Remove…') }},
+  'tools-add-phone': {at: 'tools/add', on: 'phone', data: withTools({tools: []}), act: async p => { await toolKeys(p, 'To the list'); if (await p.locator('main input').count()) throw new Error('a phone can add a tool') }},
+  ...Object.fromEntries(Object.entries({
+    add: [async () => {}, 'Go on'],
+    'wrong-address': [async p => { await toolAdds(p, () => [400, 'Workmate only connects to an address that begins with https://, without a name, a password or a question mark in it']); await says(p, 'main', 'Workmate only connects to an address that begins with https://'); if (await p.getByLabel('Name in Workmate').inputValue() !== 'Notes') throw new Error('what was typed is gone') }, 'Go on'],
+    'nothing-filled': [async p => { await toolPress(p, 'Go on'); await says(p, 'main', 'Fill in the address of the service.'); await toolSent(p) }, 'Go on'],
+    waiting: [async p => { await toolAdds(p, () => { toolsNow.sign = {tool: 't1', name: 'Notes', new: true, is: 'waits'}; return {id: 't1'} }); await says(p, 'main', 'Waiting for you to sign in at Notes', 'Workmate does not see your password.'); await toolSent(p, 'POST /app/tools {"address":"https://mcp.example.com/mcp","name":"Notes"}') }, 'Stop'],
+    failed: [async p => { await toolAdds(p, () => { toolsNow.sign = {tool: 't1', name: 'Notes', new: true, is: 'failed', why: 'nobody signed in within 5 minutes. Begin again'}; return {id: 't1'} }); await p.getByRole('alert').waitFor(); await says(p, 'main', 'The sign-in at Notes did not work', 'Nobody signed in within 5 minutes. Begin again.') }, 'Close,Go on'],
+  }).map(([name, [act, keys]]) => ['tools-' + (name === 'add' ? name : 'add-' + name), {at: 'tools/add', on: 'window', both: true, data: withTools({tools: []}), act: async p => { await p.getByLabel('Name in Workmate').waitFor(); await act(p); await toolKeys(p, keys) }}])),
+  'tools-add-alone': {at: 'tools/add', on: 'window', both: true, data: withTools({tools: []}, d => { d.app.home = 'here' }), act: p => says(p, 'main', 'Workmate keeps the sign-in locked on this computer', 'so for that one it is only shielded.')},
+  // Once the browser is done, the page of the new tool opens by itself.
+  'tools-add-done': {at: 'tools/add', on: 'window', data: withTools({tools: []}), act: async p => {
+    await toolAdds(p, () => { toolsNow.sign = {tool: 't2', name: 'Issues', new: true, is: 'waits'}; return {id: 't2'} }); await says(p, 'main', 'Waiting for you to sign in');
+    await p.evaluate(t => { toolsNow.tools = [t]; toolsNow.sign.is = 'done'; window.toolDoes = () => { delete toolsNow.sign } }, TOOLS[1]); await p.clock.runFor(1100); await p.getByRole('heading', {name: 'What it may read'}).waitFor(); if (!p.url().endsWith('#tool/t2')) throw new Error('it is at ' + p.url());
+  }},
+  'tools-removed': {at: 'tool/t1', on: 'window', both: true, data: withTools({tools: clone(TOOLS)}), act: async p => {
+    await p.evaluate(() => { window.toolDoes = () => { toolsNow.tools.shift(); return {gone: 'here-only'} } }); await toolPress(p, 'Remove…'); const box = p.getByRole('dialog'); await box.getByText('The sign-in goes away and all sessions lose the tool.').waitFor(); await toolSent(p); await box.getByRole('button', {name: 'Go on'}).click();
+    await p.getByText('is removed').waitFor(); await says(p, 'main', 'Notes is removed', 'the service did not say that it is over there'); await toolSent(p, 'DELETE /app/tools/t1');
+  }},
+  'tools-remove-ask': {at: 'tool/t1', on: 'window', both: true, data: withTools({tools: clone(TOOLS)}), act: async p => { await toolPress(p, 'Remove…'); await p.getByRole('dialog').waitFor() }},
+  // A question for a tool, and its step, have the names that a person knows. One with the name of a
+  // tool of Workmate itself does not pass for that.
+  'tools-question': {at: 's/s1', both: true, talk: [['user', {text: 'What do my notes say of the order button?'}], ['tool', {id: 'o1', tool: 'mcp__workmate__my-notes__nothing_for_user', text: '', detail: '{}'}], ['result', {id: 'o1', ok: true, text: 'ok'}], ['tool', {id: 'o2', tool: 'mcp__workmate__my-notes__search_notes', text: 'order button', detail: '{"query": "order button"}'}],
+    ['ask', {id: 'oq', tool: 'my-notes__search_notes', text: 'My notes: Search notes', why: 'My notes is a service outside Workmate. A yes counts for all that this session may read there: Search notes, Read a note.', detail: 'query: order button'}]], act: async p => {
+    await says(p, '#log', 'May I use “Search notes” of My notes?', 'My notes', 'nothing for user', 'search notes: order button', 'A yes counts for all that this session may read there: Search notes, Read a note.');
+  }},
   // ---- Which local models may work privately ----
   ...Object.fromEntries(Object.entries({
     list: [{}, ['With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
@@ -6908,7 +6977,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates}) {
+function stand({waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -6975,6 +7044,13 @@ function stand({waits, held = [], choices, replies = true, starts, update, here,
     if (at === '/app/privates/place') { const place = window.privPlaces?.shift(); return place ? answer({place}) : new Response(null, {status: 204}) }
     if (at === '/app/privates/file') { const [path, size = 10] = [window.privPick.shift()].flat(); return path ? answer({path, size, at: '1790000000123456789'}) : new Response(null, {status: 204}) }
     if (at === '/app/privates/clear') { window.privCleared = (window.privCleared || 0) + 1; if (window.privNo) return new Response(window.privNo, {status: 400}); app = {...app, privatesLeft: 0}; return new Response(null, {status: 204}) }
+    if (/^\/(api|app)\/tools(\/|$)/.test(at)) { // the window asks its own computer, and any other page asks the server
+      if (at.startsWith('/app') !== document.documentElement.hasAttribute('data-app')) return new Response('the wrong address', {status: 500});
+      const now = window.toolsNow ??= tools ?? {me: 'c1', names: {}, tools: []}, does = opts?.method || 'GET';
+      if (does === 'GET') return typeof now === 'string' ? new Response(now, {status: /old/.test(now) ? 501 : 502}) : answer(now);
+      (window.toolWords ||= []).push([does, at, opts.body].filter(Boolean).join(' ')); const got = window.toolDoes?.(does, at);
+      return Array.isArray(got) ? new Response(got[1], {status: got[0]}) : got ? answer(got) : new Response(null, {status: 204});
+    }
     if (at === '/api/notices') {
       const does = opts?.method || 'GET'; (window.belled ||= []).push(does + (opts?.body ? ' ' + opts.body : ''));
       if (!bell || bell === 'old') return new Response('404 page not found', {status: 404});

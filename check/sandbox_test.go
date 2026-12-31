@@ -40,7 +40,8 @@ type room struct {
 	phone  func(method, path string, body, out any) (int, string)
 	seen   func() wire.State // as the phone sees it now
 	window http.Handler
-	picks  string // the file that a person picks there
+	picks  string      // the file that a person picks there
+	pages  chan string // that it opened in the browser
 	folder string
 	pc     string
 	model  string
@@ -54,6 +55,16 @@ type room struct {
 
 // newRoom makes one. With before, what that gives is the address of the model instead.
 func newRoom(t *testing.T, before ...func(model string) string) *room {
+	return roomWith(t, func(r *room, home string, opt app.Options) {
+		opt.Agent = &agent.Host{}
+		r.link(home, []agent.Account{
+			{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
+			{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}, opt)
+	}, before...)
+}
+
+// roomWith is newRoom with a server, an app and accounts of the test itself.
+func roomWith(t *testing.T, link func(r *room, home string, opt app.Options), before ...func(model string) string) *room {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -99,9 +110,7 @@ func newRoom(t *testing.T, before ...func(model string) string) *room {
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
 	r.hub = &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}
-	r.link(home, []agent.Account{
-		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
-		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}, app.Options{Agent: &agent.Host{}, Sandbox: engine, GitHub: r.hub})
+	link(r, home, app.Options{Sandbox: engine, GitHub: r.hub})
 	if err := r.core.LinkFolder(r.folder); err != nil {
 		t.Fatal(err)
 	}
@@ -146,46 +155,9 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 	phone := as("phone")
 	r.client = phone
 	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
-	r.seen = func() (st wire.State) {
-		resp, err := phone.Get("http://workmate/api/live")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		for lines := bufio.NewReader(resp.Body); ; {
-			line, err := lines.ReadString('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			if data, ok := strings.CutPrefix(line, "data: "); ok {
-				if err := json.Unmarshal([]byte(data), &st); err != nil {
-					t.Fatal(err)
-				}
-				return st
-			}
-		}
-	}
+	r.seen = func() wire.State { return r.live(phone) }
 	opt.Dir, opt.Version, opt.Client = dir, "check", as("pc")
-	r.start = func() {
-		core, err := app.Open(opt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }, SaveFile: func(string, string) (string, error) { return r.picks, nil }})
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { core.Run(ctx); close(done) }()
-		r.stop = func() {
-			cancel()
-			<-done
-			if err := core.LetGo(); err != nil {
-				t.Error(err)
-			}
-		}
-	}
-	r.start()
-	t.Cleanup(func() { r.stop() })
-
+	r.runs(opt)
 	do(phone, "GET", "/api/me", nil, nil)
 	r.until("both can be linked", func() bool {
 		n := 0
@@ -201,6 +173,53 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 		return n == 2 && r.core.LinkState() == app.Linked
 	})
 	return hs.URL
+}
+
+// live is the state as a device sees it now.
+func (r *room) live(device *http.Client) (st wire.State) {
+	t := r.t
+	resp, err := device.Get("http://workmate/api/live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	for lines := bufio.NewReader(resp.Body); ; {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			if err := json.Unmarshal([]byte(data), &st); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}
+	}
+}
+
+// runs starts the app, until the end of the test.
+func (r *room) runs(opt app.Options) {
+	t := r.t
+	r.pages = make(chan string, 9)
+	r.start = func() {
+		core, err := app.Open(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }, SaveFile: func(string, string) (string, error) { return r.picks, nil }, Open: func(page string) { r.pages <- page }})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { core.Run(ctx); close(done) }()
+		r.stop = func() {
+			cancel()
+			<-done
+			if err := core.LetGo(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	r.start()
+	t.Cleanup(func() { r.stop() })
 }
 
 func (r *room) git(args ...string) string {
