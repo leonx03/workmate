@@ -36,7 +36,7 @@ func (n *network) computerWith(name string, d Desk) *App {
 func (n *network) boot(name, dir string, d Desk) (a *App, stop func()) {
 	quiet := filepath.Join(dir, "claude")
 	os.WriteFile(quiet, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o700)
-	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}, Desk: d})
+	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}, Desk: d, Addrs: func() []string { list, _ := n.addrs.Load().([]string); return list }})
 	if err != nil {
 		n.t.Fatal(err)
 	}

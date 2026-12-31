@@ -317,6 +317,13 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request, c caller) {
 	if r.ContentLength != 0 && !read(w, r, 64<<10, &now) {
 		return
 	}
+	if now.Addrs != nil {
+		if err := s.devices.more(c.id, now.Addrs); err != nil {
+			fail(w, err)
+			return
+		}
+		s.siftNotices() // as after a hello
+	}
 	if now.Silent != nil { // else it is an older app, or only says that it is there
 		s.silent(c.id, now.Silent)
 	}

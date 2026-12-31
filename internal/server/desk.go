@@ -28,6 +28,8 @@ type desktops struct {
 	all map[string]*desktop
 	was map[string]waited // of a connection that broke; the app says it again with the next one
 
+	held map[string]map[string]bool // by computer, the sessions that use its desktop until the app says that they do not
+
 	pressed map[string]press // by session, the last word that the app did not confirm yet
 	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
 
@@ -294,16 +296,72 @@ func (d *desktops) list() map[string]wire.Desktop {
 	return out
 }
 
-// usedOn reports whether a session uses the desktop of a computer now.
+// usedOn reports whether a session uses the desktop of a computer now. That is so until the
+// app says that it is over: when a connection breaks, a step can still be under way.
 func (d *desktops) usedOn(computer string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, x := range d.all {
-		if x.by.id == computer && slices.Contains(using, x.State) {
-			return true
+	return len(d.held[computer]) > 0
+}
+
+// holds keeps whether a session uses the desktop of a computer. It is for who holds the lock.
+func (d *desktops) holds(computer, session string, on bool) {
+	switch {
+	case !on:
+		delete(d.held[computer], session)
+	case d.held[computer] == nil:
+		if d.held == nil {
+			d.held = map[string]map[string]bool{}
 		}
+		d.held[computer] = map[string]bool{session: true}
+	default:
+		d.held[computer][session] = true
 	}
-	return false
+}
+
+// uses takes which sessions use the desktop of a computer, as its app says with a hello.
+// Nothing else counts after it, and an older app says nothing.
+func (d *desktops) uses(computer string, sessions []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.held, computer)
+	for _, id := range sessions {
+		d.holds(computer, id, true)
+	}
+}
+
+// deskLeft is how long a desktop still counts as used once its computer is away. An app
+// without the server begins no step, and the longest one takes a minute.
+var deskLeft = 2 * time.Minute
+
+// deskLet lets the desktop of a computer go that stays away.
+func (s *Server) deskLet(computer string) {
+	s.later(deskLeft, func() {
+		s.mu.Lock()
+		away := s.computers[computer] == nil && time.Since(s.left[computer]) >= deskLeft
+		s.mu.Unlock()
+		if away {
+			s.desks.uses(computer, nil)
+		}
+	})
+}
+
+// errInUse is what a browser on a computer in use hears.
+const errInUse = "a session uses the desktop of this computer now, so a browser on it can only read and stop. Use the Workmate window there, or another device"
+
+// stopsThere are the routes that stay open for such a browser, because they stop something.
+// What else the last two can do is only for who may approve, so not for that browser.
+var stopsThere = map[string]bool{
+	"POST /api/sessions/{id}/stop":   true,
+	"POST /api/landings/stop":        true,
+	"POST /api/sessions/{id}/desk":   true,
+	"POST /api/computers/{id}/admin": true,
+}
+
+// besideDesk reports whether a page is open on a computer whose desktop is in use. The window
+// of the app is no such page: a step never lands in it, and the app looks after it.
+func (s *Server) besideDesk(c caller) bool {
+	return !c.isComputer && slices.ContainsFunc(s.devices.at(c.addr), s.desks.usedOn)
 }
 
 // waits gives the desktops that wait for a person.
@@ -340,6 +398,7 @@ func (d *desktops) gone(computer string) {
 	its := func(_ string, x press) bool { return x.computer == computer }
 	maps.DeleteFunc(d.pressed, its)
 	maps.DeleteFunc(d.stops, its)
+	delete(d.held, computer)
 	d.keep()
 }
 
@@ -347,6 +406,17 @@ func (d *desktops) gone(computer string) {
 // Without a connection of its computer it takes nothing: that comes too late,
 // and nobody would take it away again.
 func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
+	d := &s.desks
+	d.mu.Lock()
+	if s.linkOf(computer) != nil {
+		d.holds(computer, session, slices.Contains(using, now.State))
+	}
+	d.mu.Unlock()
+	return s.showDesk(computer, session, now)
+}
+
+// showDesk is setDesk for what the pages show, and does not say that the desktop is let go.
+func (s *Server) showDesk(computer, session string, now wire.Desktop) bool {
 	d := &s.desks
 	d.mu.Lock()
 	by := s.linkOf(computer) // with the lock held, so that deskOff comes before or after
@@ -445,13 +515,21 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request, c caller) (id stri
 
 // deskNow takes from the app what a session does on the desktop.
 func (s *Server) deskNow(w http.ResponseWriter, r *http.Request, c caller) {
-	id, ok := s.mine(w, r, c)
 	var now wire.Desktop
-	if !ok || !read(w, r, 8<<10, &now) {
+	if !read(w, r, 8<<10, &now) {
 		return
 	}
 	if !slices.Contains(append([]string{"", wire.DeskTaken, wire.DeskOver, wire.DeskEnded}, using...), now.State) {
 		http.Error(w, "unknown state", http.StatusBadRequest)
+		return
+	}
+	id, ok := s.mine(w, r, c)
+	if !ok {
+		if !slices.Contains(using, now.State) { // of a session that is deleted: its driver is closed now
+			s.desks.mu.Lock()
+			s.desks.holds(c.id, r.PathValue("id"), false)
+			s.desks.mu.Unlock()
+		}
 		return
 	}
 	now.Program, now.Task, now.Now = clip(now.Program, 100), clip(now.Task, 300), clip(now.Now, 300)

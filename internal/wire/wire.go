@@ -1727,6 +1727,8 @@ type Hello struct {
 
 	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
 
+	Uses []string `json:"uses,omitempty"` // sessions that use its desktop now, also in a pause
+
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
 	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
@@ -1791,6 +1793,10 @@ type Ping struct {
 	// Silent are the sessions whose agent gives no sign of life for too long, all
 	// of them each time, with since when in Unix milliseconds.
 	Silent map[string]int64 `json:"silent"`
+
+	// Addrs are the addresses of the computer now, if they changed since the app last said
+	// them. An older server passes over it, and hears of them with the next Hello.
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // Memory is that of a computer with agents, in bytes.

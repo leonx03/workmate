@@ -531,6 +531,10 @@ func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) ht
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !stopsThere[r.Pattern] && s.besideDesk(c) {
+			http.Error(w, errInUse, http.StatusForbidden)
+			return
+		}
 		next(w, r, c)
 	}
 }
@@ -1471,7 +1475,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.endFars(sum.ID)
-	s.setDesk(sum.Computer, sum.ID, wire.Desktop{})
+	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it
 	s.desks.forget(sum.ID)
 	s.mu.Lock()
 	delete(s.hushed, sum.ID)
@@ -1772,6 +1776,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Unlock()
 	s.keepSeen(c.id)
 	s.deskOff(c.id) // the one before it may still have to notice that it is gone
+	s.desks.uses(c.id, hello.Uses)
 	defer func() {
 		s.mu.Lock()
 		mine := s.computers[c.id] == l
@@ -1783,6 +1788,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if mine {
 			s.keepSeen(c.id)
 			s.deskOff(c.id)
+			s.deskLet(c.id)
 			s.forgetKeys(c.id)
 			s.pushState()
 		}

@@ -171,6 +171,7 @@ func (d *madeUpDriver) Close() {
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
 	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
+	addrsEvery, deskAgain = 40*time.Millisecond, 40*time.Millisecond
 }
 
 type deskCase struct {
@@ -1805,5 +1806,172 @@ func TestWithTheSwitchOffNothingHappens(t *testing.T) {
 				t.Errorf("with the switch on, the agent does not get the tool: %s", got)
 			}
 		})
+	}
+}
+
+// No step begins before the server knows that the desktop is in use: from then on a browser on
+// this computer can only read and stop. The same goes for an address that is new since then.
+func TestNoStepBeforeTheServerKnows(t *testing.T) {
+	was := deskKnows
+	defer func() { deskKnows = was }()
+	deskKnows = 200 * time.Millisecond
+	c := newDesk(t)
+	side := &http.Client{Transport: peer{"side", c.url}}
+	c.do(side, "GET", "/api/me", nil, nil)
+	c.approveAll()
+	c.addrs.Store([]string{"addr-of-side"})
+	shut := func() bool {
+		code, _ := c.do(side, "POST", "/api/rooms", nil, nil)
+		return code == http.StatusForbidden
+	}
+	desk := "/api/app/sessions/" + c.id + "/desk"
+	c.loses.Store(func(path string) bool { return path == desk })
+	c.begin(1, 10)
+	if got := c.act(click(10, 10)); !strings.Contains(got.text, "did not confirm") || len(c.m.done()) > 0 || shut() {
+		t.Errorf("%+v, with %d steps", got, len(c.m.done()))
+	}
+	c.loses.Store(func(string) bool { return false })
+	if got := c.act(click(10, 10)); !got.ok || len(c.m.done()) != 1 || !shut() {
+		t.Errorf("once it knows: %+v, with %d steps", got, len(c.m.done()))
+	}
+
+	// A new address is told before the next step, and else the step is not done.
+	c.addrs.Store([]string{"addr-of-other"})
+	c.loses.Store(func(path string) bool { return path == "/api/app/ping" })
+	if got := c.act(map[string]any{"do": "key", "keys": []string{"tab"}}); got.ok && strings.Contains(got.text, "Did 1 of 1") || len(c.m.done()) != 1 {
+		t.Errorf("without the new address: %+v, with %d steps", got, len(c.m.done()))
+	}
+	c.loses.Store(func(string) bool { return false })
+	other := &http.Client{Transport: peer{"other", c.url}}
+	c.do(other, "GET", "/api/me", nil, nil)
+	c.approveAll()
+	eventually(t, "it goes on", func() bool {
+		return strings.Contains(c.act(map[string]any{"do": "key", "keys": []string{"tab"}}).text, "Did 1 of 1")
+	})
+	if code, _ := c.do(other, "POST", "/api/rooms", nil, nil); code != http.StatusForbidden || !shut() {
+		t.Errorf("a browser with the new address: %d", code)
+	}
+	c.press(c.id, wire.DeskStop)
+	eventually(t, "the computer is free", func() bool { return !shut() })
+}
+
+// A new address is told soon, also while nothing uses the desktop, and once.
+func TestANewAddressIsTold(t *testing.T) {
+	n, _ := newNetwork(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	n.boot("pc", home, &madeUp{})
+	side := &http.Client{Transport: peer{"side", n.url}}
+	n.do(side, "GET", "/api/me", nil, nil)
+	n.approveAll()
+	may := func() bool {
+		var me struct{ MayApprove bool }
+		n.do(side, "GET", "/api/me", nil, &me)
+		return me.MayApprove
+	}
+	if !may() {
+		t.Fatal("it is on that computer already")
+	}
+	n.addrs.Store([]string{"addr-of-side"})
+	eventually(t, "the server knows the address", func() bool { return !may() })
+	told := atomic.Int32{}
+	n.loses.Store(func(path string) bool {
+		if path == "/api/app/ping" {
+			told.Add(1)
+		}
+		return false
+	})
+	time.Sleep(5 * addrsEvery)
+	if got := told.Load(); got > 0 {
+		t.Errorf("the same addresses were told %d times more", got)
+	}
+}
+
+// What the server confirmed on one line does not count on the next: the hello of that one can be
+// older than the use.
+func TestANewLineIsToldAgain(t *testing.T) {
+	was := deskKnows
+	defer func() { deskKnows = was }()
+	deskKnows = 50 * time.Millisecond
+	c := &carded{front: notesOpen}
+	task, ctx, stop := c.begins(t, c, newCard(c))
+	defer stop()
+	if err := c.app.serverKnows(ctx, task); err != nil {
+		t.Errorf("on the line where it was confirmed: %v", err)
+	}
+	c.app.mu.Lock()
+	c.app.line = &downlink{}
+	c.app.mu.Unlock()
+	if err := c.app.serverKnows(ctx, task); err != errUnknown {
+		t.Errorf("on the next line: %v", err)
+	}
+}
+
+// A use that ended while the hello that names it was on its way does not keep the computer in use.
+func TestAUseThatEndedDuringAHello(t *testing.T) {
+	c := newDesk(t)
+	side := &http.Client{Transport: peer{"side", c.url}}
+	c.do(side, "GET", "/api/me", nil, nil)
+	c.approveAll()
+	c.addrs.Store([]string{"addr-of-side"})
+	shut := func() bool {
+		code, _ := c.do(side, "POST", "/api/rooms", nil, nil)
+		return code == http.StatusForbidden
+	}
+	c.begin(1, 10)
+	if got := c.act(click(10, 10)); !got.ok || !shut() {
+		t.Fatalf("%+v", got)
+	}
+	c.a.mu.Lock()
+	first, relink := c.a.line, c.a.relink
+	c.a.mu.Unlock()
+	once := sync.Once{}
+	c.loses.Store(func(path string) bool {
+		if path == "/api/app/link" { // this hello names the use, and the server did not read it yet
+			once.Do(func() {
+				c.a.endDesk(c.id, "", "the test ends it")
+				eventually(t, "the end was sent", func() bool {
+					c.a.desks.mu.Lock()
+					defer c.a.desks.mu.Unlock()
+					return c.a.desks.views[c.id] == nil
+				})
+			})
+		}
+		return false
+	})
+	relink()
+	eventually(t, "it is on a new line", func() bool { return c.a.onLine() != first })
+	eventually(t, "the computer is free", func() bool { return !shut() })
+}
+
+// The computer is in use until the driver is closed, and an end that did not arrive is told again.
+func TestInUseUntilTheDriverIsClosed(t *testing.T) {
+	c := newDesk(t)
+	side := &http.Client{Transport: peer{"side", c.url}}
+	c.do(side, "GET", "/api/me", nil, nil)
+	c.approveAll()
+	c.addrs.Store([]string{"addr-of-side"})
+	shut := func() bool {
+		code, _ := c.do(side, "POST", "/api/rooms", nil, nil)
+		return code == http.StatusForbidden
+	}
+	c.begin(1, 10)
+	if got := c.act(click(10, 10)); !got.ok || !shut() {
+		t.Fatalf("%+v", got)
+	}
+	task := c.a.desks.of(c.id)
+	if !c.a.desks.detach(task, "the test ends it") {
+		t.Fatal("it ended already")
+	}
+	c.a.showDesk(c.id, wire.Desktop{}, nil) // as a next message does
+	time.Sleep(100 * time.Millisecond)
+	if !shut() {
+		t.Error("the driver is still there, and the computer is free")
+	}
+	desk, lost := "/api/app/sessions/"+c.id+"/desk", atomic.Int32{}
+	c.loses.Store(func(path string) bool { return path == desk && lost.Add(1) < 3 })
+	c.a.finishTask(task, wire.DeskEnded, "")
+	eventually(t, "the computer is free", func() bool { return !shut() })
+	if lost.Load() < 3 {
+		t.Errorf("the end was told %d times", lost.Load())
 	}
 }

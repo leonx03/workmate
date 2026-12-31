@@ -113,6 +113,7 @@ type App struct {
 	journal journal
 	relink  context.CancelFunc
 	line    *downlink            // the last one from the server
+	addrsAt []string             // the addresses of this computer that the server knows
 	taken   map[string]bool      // commands that were carried out
 	gave    map[string]*downlink // by session, the line on which messages were given back; see App.dropped
 	held    held
@@ -604,6 +605,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
+	hello.Uses = a.deskUses()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Moves, hello.Private, hello.Joins = true, true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
@@ -635,7 +637,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	on := &downlink{from: resp.Body, came: func() { quiet.Reset(lineGone) }}
 	a.mu.Lock()
-	on.anew, a.line = a.relink, on
+	on.anew, a.line, a.addrsAt = a.relink, on, hello.Addrs
 	a.mu.Unlock()
 	a.setLink(Linked)
 	a.privateLine(true, me.ID, me.Private)
@@ -648,7 +650,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
-	a.deskBack()
+	a.deskBack(hello.Uses)
 	if a.opt.Admin.Here() {
 		a.tellAdmin() // it can have changed while it connected
 	}
@@ -660,6 +662,12 @@ func (a *App) connect(life, ctx context.Context) error {
 				return // this round was not a whole one
 			}
 			a.ping(ctx)
+		}
+	}()
+	go func() {
+		for ctx.Err() == nil {
+			a.tellAddrs(ctx) // the next round tries it again
+			pause(ctx, addrsEvery)
 		}
 	}()
 	a.choice, a.behind = nil, false // the server tells all of that again
@@ -686,6 +694,35 @@ func (a *App) ping(ctx context.Context) error {
 	return a.post(ctx, "/api/app/ping", b)
 }
 
+// tellAddrs tells the server the addresses of this computer, if they are others than it knows. By
+// those it tells a browser here from a device of a person elsewhere.
+func (a *App) tellAddrs(ctx context.Context) error {
+	now := a.addrs()
+	a.mu.Lock()
+	on, known := a.line, slices.Equal(now, a.addrsAt)
+	a.mu.Unlock()
+	if known {
+		return nil
+	}
+	b, _ := json.Marshal(wire.Ping{Addrs: now})
+	if err := a.post(ctx, "/api/app/ping", b); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.line == on { // else a newer hello said them
+		a.addrsAt = now
+	}
+	return nil
+}
+
+// onLine is the last line from the server.
+func (a *App) onLine() *downlink {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.line
+}
+
 func (a *App) addrs() []string {
 	out := []string{}
 	if list, err := net.InterfaceAddrs(); err == nil {
@@ -698,7 +735,8 @@ func (a *App) addrs() []string {
 	if a.opt.Addrs != nil {
 		out = append(out, a.opt.Addrs()...)
 	}
-	return out
+	slices.Sort(out) // so that another order is no change
+	return slices.Compact(out)
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {

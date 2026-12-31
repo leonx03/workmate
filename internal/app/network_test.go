@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,9 @@ type network struct {
 	url string
 
 	deaf sync.RWMutex // locked while the server does not hear what agents do
+
+	loses atomic.Value // func(path string) bool: a request that does not reach the server
+	addrs atomic.Value // []string: more addresses of a computer that boot starts
 
 	times server.UpdateTimes
 }
@@ -138,6 +142,10 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 		if r.URL.Path == "/api/app/events" {
 			n.deaf.RLock()
 			n.deaf.RUnlock()
+		}
+		if f, _ := n.loses.Load().(func(string) bool); f != nil && f(r.URL.Path) {
+			http.Error(w, "lost", http.StatusBadGateway)
+			return
 		}
 		n.mu.RLock()
 		srv := n.srv

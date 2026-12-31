@@ -161,6 +161,35 @@ func (d *devices) addrs(id string, list []string) error {
 	return d.saveLocked()
 }
 
+const mostAddrs = 100 // of one computer
+
+// more adds the addresses that a computer has by now. Those of before stay until its next
+// hello, because a browser there can still come in with one.
+func (d *devices) more(id string, list []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	all := []string{}
+	for _, a := range slices.Concat(list, x.Addrs) {
+		if len(all) < mostAddrs && !slices.Contains(all, a) {
+			all = append(all, a)
+		}
+	}
+	if slices.Equal(all, x.Addrs) {
+		return nil
+	}
+	old := x.Addrs
+	x.Addrs = all
+	if err := d.saveLocked(); err != nil {
+		x.Addrs = old // the app says it again
+		return err
+	}
+	return nil
+}
+
 // linked remembers the paths of the linked folders of a computer, and nothing of
 // their rules. So a page knows that a folder went, also while it is off.
 func (d *devices) linked(id string, list []string) error {
@@ -333,15 +362,18 @@ func (s *Server) Linked(r *http.Request) bool {
 
 // runsAgents reports whether an address belongs to a linked computer. A
 // browser on that computer comes in with it, and so does an agent there.
-func (d *devices) runsAgents(addr string) bool {
+func (d *devices) runsAgents(addr string) bool { return len(d.at(addr)) > 0 }
+
+// at gives the linked computers that have an address.
+func (d *devices) at(addr string) (list []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, x := range d.all {
+	for id, x := range d.all {
 		if x.Computer && !x.Waiting && slices.Contains(x.Addrs, addr) {
-			return true
+			list = append(list, id)
 		}
 	}
-	return false
+	return list
 }
 
 // person reports whether this is a linked device without an app, such as a phone.

@@ -232,6 +232,7 @@ func (c *carded) begins(t *testing.T, on Desk, d DeskDriver) (*task, context.Con
 	c.app, a.opt.Desk, a.opt.Agent = a, on, &agent.Host{}
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
+	a.addrsAt = a.addrs()                                  // and it knows these
 	ctx, stop := context.WithCancel(t.Context())
 	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), sure: time.Now(), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}), shut: make(chan struct{}), timer: time.NewTimer(time.Hour),
 		driver: d, turn: ctx, stop: stop, shown: desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}}
