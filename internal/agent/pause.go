@@ -432,7 +432,8 @@ func (r *run) keepAsks() (list []string) {
 
 // carry carries out a tool of Workmate, beside all else because it may have to wait for
 // a person. What say makes of the outcome goes to the agent. One whose question is open
-// already only begins once a person said yes to that; see give and starts.
+// already only begins once a person said yes to that; see give and starts. A subagent does not keep the
+// list of steps, because it would replace that of its session.
 func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply) any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -442,9 +443,13 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 	}
 	y := &r.under[i]
 	y.tool, y.what = tool, tool+" "+string(input)
+	s := r.pause.steps[stepOf(x.line)]
+	refused := tool == keepsList && s != nil && (s.outer != "" || s.helper != "")
 	y.begin = func(no *Reply) {
 		go func() {
-			if no == nil {
+			if no == nil && refused {
+				no = &Reply{Text: "Only the main agent keeps the list."}
+			} else if no == nil {
 				got := r.host.Call(r.session, stepOf(x.line), tool, input)
 				no = &got
 			}
@@ -1085,6 +1090,9 @@ func (r *run) programs() (map[int]bool, bool) {
 // ---- Claude Code ----
 
 const ownTools = "mcp__workmate__"
+
+// keepsList is the tool of Workmate for the list of steps of a session.
+const keepsList = "keep_tasks"
 
 // starts reports whether a tool begins long work.
 func starts(tool string, input json.RawMessage) bool {

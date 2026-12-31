@@ -23,6 +23,7 @@ type Sub struct {
 	Tool  string `json:"tool,omitempty"` // what it does now, as in Now
 	Text  string `json:"text,omitempty"`
 	From  int64  `json:"from,omitempty"`
+	For   string `json:"for,omitempty"` // the text of the Task that was busy when it began, if exactly one was
 }
 
 // States of a Sub.

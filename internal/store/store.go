@@ -114,6 +114,8 @@ type session struct {
 	wrote   []Writer                    // everybody who gave work here, each with the first message
 	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
 	stirs   stirs                       // since when something goes on here
+	listed  int64                       // place of the newest list of steps
+	closed  map[int64]shutList          // by the place of a message that made a list one line, and by that where its turn began
 
 	presses // on messages that wait
 }
@@ -564,7 +566,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Title = ev.Text
 		}
 	case wire.Tasks:
-		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
+		s.keepsList(ev)
 	case wire.Stands:
 		s.sum.Work = ev.Work
 	case wire.KeptState:

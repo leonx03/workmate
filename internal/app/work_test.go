@@ -474,3 +474,103 @@ func TestMendingTheCopiesOfRepositoriesEnds(t *testing.T) {
 		t.Error("the copy is gone")
 	}
 }
+
+// Every session but a coordinator can keep its list of steps, and sees that tool from the start.
+func TestWhoGetsTheToolForTheList(t *testing.T) {
+	find := func(role string) (x agent.Tool, n int) {
+		for _, tool := range slices.Concat(tools, roleTools(role)) {
+			if tool.Name == "keep_tasks" {
+				x, n = tool, n+1
+			}
+		}
+		return x, n
+	}
+	for role, want := range map[string]int{"": 1, wire.Lead: 1, wire.Coordinator: 0} {
+		x, n := find(role)
+		if n != want || n > 0 && !x.Always {
+			t.Errorf("with the role %q: %d times, always %v", role, n, x.Always)
+		}
+	}
+	if list := roleTools(""); len(list) != 1 {
+		t.Errorf("a session without a role gets %d tools with it", len(list))
+	}
+	// A lead keeps its own text. The other one has no tool that gives the list back.
+	mine, _ := find("")
+	lead, _ := find(wire.Lead)
+	if lead.Brief != "" || !strings.Contains(lead.Description, "show_sessions") || mine.Brief == "" || strings.Contains(mine.Description, "show_sessions") {
+		t.Errorf("%+v\n%+v", mine, lead)
+	}
+	if b, _ := json.Marshal([]any{mine.Name, mine.Description, mine.Input, mine.Brief}); len(b) > 1200 {
+		t.Errorf("it takes %d characters of each session", len(b))
+	}
+}
+
+// Each kind of agent hears of it when it starts, also if Workmate wakes it without a message, and
+// what the app keeps of the notes does not change by it.
+func TestAnAgentHearsOfItsList(t *testing.T) {
+	const line = "If you have the tool keep_tasks"
+	for _, kind := range []string{wire.Claude, wire.OpenAI, wire.Own} {
+		for _, wakes := range []bool{false, true} {
+			t.Run(fmt.Sprint(kind, wakes), func(t *testing.T) {
+				t.Parallel()
+				n := newNoted(t, kind)
+				if wakes {
+					if err := n.a.wake(t.Context(), n.command(wire.User, "", "")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				n.says("a (ends)")
+				eventually(t, "it started", func() bool { return len(n.briefs()) > 0 })
+				list := n.briefs()
+				if len(list) != 1 || strings.Count(list[0], line) != 1 || !strings.Contains(list[0], "be kind") {
+					t.Fatalf("%q", list)
+				}
+				if kept := n.a.toldText(n.a.works.get("s").Told["c"]); strings.Contains(kept, line) || !strings.Contains(kept, "be kind") {
+					t.Errorf("the notes that it has: %q", kept)
+				}
+				n.says("b (ends)")
+				n.got("b", noNews)
+			})
+		}
+	}
+}
+
+func TestAnOlderServerKeepsNoList(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked []wire.SupervisorAsk
+	var answers []string // the first ones are refusals, and after those it is kept
+	code := http.StatusForbidden
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		var q wire.SupervisorAsk
+		json.NewDecoder(r.Body).Decode(&q)
+		asked = append(asked, q)
+		says, now := `{"text":"Kept."}`, http.StatusOK
+		if len(answers) > 0 {
+			says, now, answers = answers[0], code, answers[1:]
+		}
+		return &http.Response{StatusCode: now, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	in := json.RawMessage(`{"tasks":[{"text":"one","state":"busy"}]}`)
+	keep := func() (string, bool) {
+		asked = nil
+		return a.supervise("s", "keep_tasks", in)
+	}
+	if text, ok := keep(); !ok || text != "Kept." || len(asked) != 1 || asked[0].Do != "tasks" || len(asked[0].Tasks) != 1 {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// It is no error: that would show in the conversation each time.
+	answers = []string{"this session does not lead others\n"}
+	if text, ok := keep(); !ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+		t.Errorf("an older one: %v %q", ok, text)
+	}
+	// The server can get the list before the step with which the turn began.
+	answers = []string{"this session is not at work\n", "this session is not at work\n"}
+	if text, ok := keep(); !ok || text != "Kept." || len(asked) != 3 {
+		t.Errorf("a turn that it does not know of yet: %v %q after %d", ok, text, len(asked))
+	}
+	code, answers = http.StatusBadRequest, []string{"at most 40 tasks fit; put small ones together\n"}
+	if text, ok := keep(); ok || text != "at most 40 tasks fit; put small ones together" || len(asked) != 1 {
+		t.Errorf("a list that is wrong: %v %q", ok, text)
+	}
+}

@@ -1043,7 +1043,16 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 		"message_session": `{"session":"x","text":"x"}`,
 	}
 	before := len(a.History(100))
-	all := slices.Concat(tools, roleTools(wire.Coordinator), roleTools(wire.Lead), []agent.Tool{{Name: "something_new"}})
+	if got := a.call(apartID, "", "keep_tasks", json.RawMessage(`{"tasks":[{"text":"x","state":"todo"}]}`)); !got.OK {
+		t.Errorf("its list of steps: %+v", got)
+	}
+	p.mu.Lock()
+	if !slices.Equal(p.asked, []string{"/api/app/lead"}) {
+		t.Errorf("for its list the server was asked for %q", p.asked)
+	}
+	p.asked = nil
+	p.mu.Unlock()
+	all := slices.Concat(tools, roleTools(""), roleTools(wire.Coordinator), roleTools(wire.Lead), []agent.Tool{{Name: "something_new"}})
 	for _, tool := range all {
 		if slices.Contains(apartTools, tool.Name) {
 			continue

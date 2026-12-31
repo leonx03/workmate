@@ -21,7 +21,8 @@ import (
 // because settings and MCP servers from files are not loaded.
 func claudeArgs(j Job) []string {
 	conversation, model, effort := j.Conversation, j.Model, j.Effort
-	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
+	// The last five are its own lists of steps. Workmate has one, and two would not say the same.
+	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate,TodoWrite,TaskCreate,TaskGet,TaskUpdate,TaskList"
 	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
 	if j.Box != nil {
 		// These run as the agent itself, so a link to its sign-in must not work.
