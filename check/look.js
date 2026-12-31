@@ -279,6 +279,29 @@ const askedHead = 'This comes from Workmate, not from the user. This conversatio
 const askedLong = askedHead + [...Array(12)].map((_, i) => `[2026-01-14 1${i % 10}:32 UTC, the user; its turn ended]\n${i % 3 ? '' : '![a picture](https://example.com/a.png) and **not** a [link](https://example.com)\n'}${long}, and C:\\demo\\${'a-really-long-name'.repeat(5)}`).join('\n\n');
 const givenBack = more => [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['gaveback', {ok: true, ...more}], ['text', {text: 'I go on with the test.'}]];
 const press = name => p => p.getByRole('button', {name}).first().click();
+// A lead under a coordinator, at work, with one session below it at work and one that asks something, or with many.
+const led = (lead = {}, rows = {}, n = 0) => ({at: 's/m0', both: true, talk: leadTalk, data: d => {
+  chain('running', 's2', 's3')(d); d.state.sessions = d.state.sessions.filter(s => s.id !== 's1'); const of = id => d.state.sessions.find(s => s.id === id); Object.assign(of('m0'), lead); Object.assign(of('s3'), rows.s3); Object.assign(of('s2'), {state: 'asking'}, rows.s2);
+  for (const id of ['s5', 's7']) if (rows[id]) Object.assign(of(id), rows[id]);
+  if (n) for (const s of d.state.sessions) if (s.parent === 'm0') delete s.parent;
+  for (let i = 0; i < n; i++) d.state.sessions.push(session('n' + i, `${i + 1}. ${long}`, i % 3 ? 'running' : 'asking', i, {parent: 'm0'}));
+}});
+const setsTakes = (p, more) => p.evaluate(x => { window.takes = x }, more || {});
+const pressStop = async (p, more) => { await setsTakes(p, more); await p.getByRole('button', {name: 'Stop', exact: true}).click() };
+const pressAway = async (p, more) => { await setsTakes(p, more); await press('Archive or delete')(p); await p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true}).click() };
+// asksThis says what the box asks and which buttons it has, and pressBox presses one, once it did not change just now.
+const asksThis = async (p, title, ...keys) => {
+  await p.locator('dialog[open] h2', {hasText: title}).waitFor(); const now = await p.locator('dialog[open]').evaluate(d => [d.querySelector('h2').textContent, ...[...d.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.textContent)]);
+  if (now.join(' | ') !== [title, ...keys].join(' | ')) throw new Error(`the box is “${now.join(' | ')}”`); if (await p.locator('dialog[open]').count() !== 1) throw new Error('there is more than one box');
+};
+const pressBox = async (p, name) => { await p.waitForTimeout(550); await p.locator('dialog[open]').getByRole('button', {name, exact: true}).click() }, boxGone = p => p.locator('dialog[open]').waitFor({state: 'detached'});
+// dropsLink takes the computer of the lead away, with its rows as they were. twiceOn presses twice at one place, as fast as somebody who presses double.
+const dropsLink = p => p.evaluate(() => on.state({...state, computers: state.computers.map(c => c.id === 'c1' ? {...c, online: false, seen: Date.now()} : c)}));
+const twiceOn = async (p, where) => { const r = await where.boundingBox(); await p.mouse.dblclick(r.x + r.width / 2, r.y + r.height / 2) };
+const says_ = (p, text) => p.locator('dialog[open] [role=alert]', {hasText: text}).waitFor();
+const sentThis = async (p, ...want) => { await calm(p); const is = await p.evaluate(() => (window.halts || []).join(' | ')); if (is !== want.join(' | ')) throw new Error(`the server got “${is}”`) };
+const awayNow = async (p, ...ids) => { await calm(p); const is = await p.evaluate(() => state.sessions.filter(s => s.archived && s.id !== 's6').map(s => s.id).sort().join()); if (is !== ids.sort().join()) throw new Error('archived are ' + is); if (await p.evaluate(() => location.hash.includes('m0'))) throw new Error('the page stays at what was archived') };
+const hidesIt = async p => { await says(p, 'dialog[open]', 'A session on a local model'); if (/Clean up/.test(await p.locator('dialog[open]').evaluate(d => d.outerHTML))) throw new Error('it tells the title of a session on a local model') };
 const focus = async p => {
   await p.locator('.run').first().waitFor(); // it is on from the start
   await p.getByLabel('Message').fill('/focus'); await press('Send')(p);
@@ -3931,6 +3954,107 @@ const states = {
     if (await box.getByRole('button', {name: /Take back|Archive/}).count() || await box.getByText('puts it').count()) throw new Error('the dialog offers what does nothing'); await box.getByRole('button', {name: 'Delete'}).waitFor();
   }},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
+  // A lead takes the sessions below it along with Stop and Archive, if a person says so.
+  'stop-below': {...led(), act: async p => { await pressStop(p); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Look at the slow start page', 'working', 'Write a file hello.txt', 'asks you', 'Files, commits and pull requests stay'); await focused(p, 'Stop the 2 sessions'); await sentThis(p) }},
+  'stop-below-all': {...led(), act: async p => { await pressStop(p); await pressBox(p, 'All 3'); await boxGone(p); await sentThis(p, 'm0 stop {"below":true}'); await p.getByRole('button', {name: 'Stop', exact: true}).waitFor({state: 'detached'}) }},
+  'stop-below-one': {...led(), act: async p => { // the lead goes to rest, and can still be stopped with the others
+    await pressStop(p); await pressBox(p, 'Only this one'); await boxGone(p); await sentThis(p, 'm0 stop'); await p.waitForFunction(() => rowOf('m0').state === 'idle'); await pressStop(p); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
+  }},
+  // One that only waits has the button for as long as something below it is at work, at every depth, waits for a limit or to merge.
+  'stop-below-waits': {...led({state: 'idle'}, {s2: {state: 'idle'}}), act: async p => {
+    const stop = p.getByRole('button', {name: 'Stop', exact: true}), row = more => p.evaluate(more => on.session({...rowOf('s3'), state: 'idle', limit: undefined, landings: undefined, ...more}), more);
+    await stop.waitFor(); for (const [more, there] of [[{}, 0], [{limit: {goes: 1}}, 1], [{landings: [{repo: 'example/webshop', number: 14}]}, 1], [{parent: 's2', state: 'running'}, 1], [{archived: true}, 0], [{parent: 'm0', state: 'running'}, 1]]) { await row(more); if (await stop.count() !== there) throw new Error(`with ${JSON.stringify(more)} there are ${await stop.count()} buttons`) }
+    await pressStop(p); await asksThis(p, 'Stop the session below too?', 'All 2', 'Only this one', 'Cancel');
+  }},
+  'stop-below-none': {...led({}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressStop(p); await sentThis(p, 'm0 stop'); if (await p.locator('dialog[open]').count()) throw new Error('it asks with nobody at work') }},
+  'stop-below-ordinary': {at: 's/s3', data: d => { led().data(d); d.state.sessions[1].parent = 's3' }, act: async p => { await p.evaluate(() => { window.takes = {} }); await p.getByRole('button', {name: 'Stop', exact: true}).click(); await sentThis(p, 's3 stop'); if (await p.locator('dialog[open]').count()) throw new Error('it asks at a session that leads nobody') }},
+  'stop-below-changes': {...led(), act: async p => { // the question goes along with what happens, the same button stays under the finger, and one that just changed does nothing
+    await pressStop(p); const all = p.locator('dialog [data-k=all]'); await all.focus(); const was = await all.elementHandle();
+    await p.evaluate(() => on.session({...rowOf('s4'), parent: 'm0', state: 'running'})); await asksThis(p, 'Stop the 3 sessions below too?', 'All 4', 'Only this one', 'Cancel'); await focused(p, 'All 4'); if (!await was.evaluate(e => e.isConnected)) throw new Error('the button was made anew');
+    await p.evaluate(() => { on.session({...rowOf('s4'), state: 'idle'}); on.session({...rowOf('s3'), state: 'idle'}); document.querySelector('dialog[open] [data-k=all]').click() }); await sentThis(p); await asksThis(p, 'Stop the session below too?', 'All 2', 'Only this one', 'Cancel');
+  }},
+  'stop-below-over': {...led(), act: async p => { // all below it ended while the question was open
+    await pressStop(p); await p.evaluate(() => { for (const id of ['s2', 's3']) on.session({...rowOf(id), state: 'idle'}) }); await asksThis(p, 'Stop this thread?', 'Stop this thread', 'Cancel');
+  }},
+  'stop-below-over-all': {...led({state: 'idle'}), act: async p => { await pressStop(p); await p.evaluate(() => { for (const id of ['s2', 's3']) on.session({...rowOf(id), state: 'idle'}) }); await asksThis(p, 'Nothing is at work any more', 'Close') }},
+  'stop-below-off': {...led({}, {s7: {parent: 'm0'}}), act: async p => { // one is on a computer that is not reachable: that is said before and after
+    await pressStop(p); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'cannot reach', 'Sort the photos', 'laptop is not reachable');
+  }},
+  'stop-below-left': {...led({}, {s7: {parent: 'm0'}}), act: async p => { await pressStop(p); await pressBox(p, 'All 3'); await asksThis(p, 'Not all of them were stopped', 'Close'); await says(p, 'dialog[open]', 'Sort the photos', 'laptop is not reachable', 'may go on'); await focused(p, 'Not all of them') }},
+  'stop-below-left-closed': {...led({}, {s7: {parent: 'm0'}}), note: false, act: async p => { // the box was closed before the answer came
+    await pressStop(p, {waits: 'stop'}); await pressBox(p, 'All 3'); await p.locator('dialog[open] h2', {hasText: 'Stopping'}).waitFor(); await p.keyboard.press('Escape'); await boxGone(p); await p.evaluate(() => letGo()); await p.locator('#note').getByText('Not all of them were stopped: Sort the photos').waitFor();
+  }},
+  'stop-below-old-server': {...led(), act: async p => { await pressStop(p, {old: true}); await pressBox(p, 'All 3'); await asksThis(p, 'Only this thread was stopped', 'Close'); await says(p, 'dialog[open]', 'older', 'Look at the slow start page', 'Write a file hello.txt'); if (/not be reached/.test(await p.locator('dialog[open]').textContent())) throw new Error('it blames the computer') }},
+  'stop-below-fails': {...led(), act: async p => {
+    await pressStop(p, {no: {stop: [409, 'this computer is not reachable']}}); await pressBox(p, 'All 3'); await says(p, 'dialog[open] [role=alert]', 'Nothing was stopped. This computer is not reachable.'); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
+    await p.evaluate(() => { takes.no.stop = [500, 'the disk is full'] }); await pressBox(p, 'All 3'); await p.locator('dialog[open] [role=alert]', {hasText: 'It is not known whether all of them were stopped. The disk is full.'}).waitFor();
+  }},
+  'stop-below-many': {...led({}, {}, 14), act: async p => { await pressStop(p); await asksThis(p, 'Stop the 14 sessions below too?', 'All 15', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', '11 more') }},
+  'stop-below-private': {...led({}, {s5: {parent: 'm0'}, s2: {state: 'idle'}}), act: async p => { await pressStop(p); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await hidesIt(p) }},
+  'stop-below-private-left': {...led({}, {s5: {parent: 'm0', computer: 'c2'}}), act: async p => { await pressStop(p); await pressBox(p, 'All 3'); await asksThis(p, 'Not all of them were stopped', 'Close'); await hidesIt(p) }},
+  'stop-below-keyboard': {...led(), act: async p => { // and Cancel brings the focus back
+    await p.evaluate(() => { window.takes = {} }); await p.getByRole('button', {name: 'Stop', exact: true}).focus(); await p.keyboard.press('Enter'); await focused(p, 'Stop the 2 sessions'); await p.evaluate(() => drawHead()); await p.keyboard.press('Escape'); await boxGone(p); await focused(p, 'Stop'); await sentThis(p);
+    await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); await focused(p, 'All 3'); await p.keyboard.press('Tab'); await focused(p, 'Only this one'); await p.waitForTimeout(550); await p.keyboard.press('Enter'); await boxGone(p); await sentThis(p, 'm0 stop');
+  }},
+  // Who presses double has not read the question yet, so in the first half second only Cancel and Escape do something.
+  'stop-below-twice': {...led(), act: async p => {
+    await setsTakes(p); const stop = p.getByRole('button', {name: 'Stop', exact: true}), asked = async () => { await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await sentThis(p) };
+    await twiceOn(p, stop); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    const atOnce = keys => p.evaluate(keys => { askBelow('m0'); const box = document.querySelector('dialog[open]'); for (const k of keys) (k ? box.querySelector(k) : box).click(); return box.open }, keys);
+    if (!await atOnce(['[data-k=all]', '[data-k=one]', ''])) throw new Error('a press at once closes the box'); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    if (await atOnce(['.shut'])) throw new Error('Cancel does not work at once'); await boxGone(p); await p.evaluate(() => askBelow('m0')); await p.keyboard.press('Escape'); await boxGone(p);
+    await stop.focus(); for (let i = 0; i < 4; i++) await p.keyboard.down('Enter'); await p.keyboard.up('Enter'); await p.keyboard.press('Enter'); await asked(); await p.keyboard.press('Escape'); await boxGone(p);
+    await stop.focus(); await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await asked();
+    await p.waitForTimeout(550); await p.mouse.click(5, 5); await boxGone(p); await stop.click(); await asked(); // and later a press beside the box closes it as always
+  }},
+  'archive-below': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Look at the slow start page', 'Write a file hello.txt', 'Archived sessions'); await sentThis(p) }},
+  'archive-below-all': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p); await pressBox(p, 'All 3'); await boxGone(p); await sentThis(p, 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
+  'archive-below-one': {...led({state: 'idle'}, {s2: {state: 'idle'}}), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Only this one', 'Cancel'); await pressBox(p, 'Only this one'); await boxGone(p); await sentThis(p, 'm0 archive {"ok":true}'); await awayNow(p, 'm0') }},
+  'archive-below-none': {...led({state: 'idle'}, {s2: {state: 'idle', archived: true}, s3: {state: 'idle', archived: true}}), act: async p => { await pressAway(p); await boxGone(p); await sentThis(p, 'm0 archive {"ok":true}') }},
+  'archive-below-menu': {...led(), act: async p => { await press('Archive or delete')(p); const box = p.getByRole('dialog'); await box.getByText('Archive asks whether to stop it').waitFor(); if (!await box.getByRole('button', {name: 'Archive', exact: true}).isEnabled() || await box.getByRole('button', {name: 'Delete', exact: true}).isEnabled()) throw new Error('Archive should work, and Delete not') }},
+  'archive-below-busy': {...led(), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p) }},
+  'archive-below-busy-all': {...led(), act: async p => { await pressAway(p); await pressBox(p, 'Stop and archive all 3'); await boxGone(p); await sentThis(p, 'm0 stop {"below":true}', 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
+  'archive-below-busy-one': {...led(), act: async p => { await pressAway(p); await pressBox(p, 'Stop and archive only this one'); await boxGone(p); await sentThis(p, 'm0 stop', 'm0 archive {"ok":true}'); await awayNow(p, 'm0') }},
+  'archive-below-waits': {...led(), act: async p => { await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await asksThis(p, 'Stopping, then archiving…', 'Do not archive'); await p.waitForFunction(() => rowOf('s3').state === 'idle'); await says(p, 'dialog[open]', 'Nothing is archived yet', 'Write a file hello.txt', 'asks you'); await sentThis(p, 'm0 stop {"below":true}') }},
+  'archive-below-waits-closed': {...led(), act: async p => { // who closes it calls the archiving off, and hears that
+    await pressAway(p, {stays: ['s2']}); await pressBox(p, 'Stop and archive all 3'); await pressBox(p, 'Do not archive'); await boxGone(p); await p.locator('#note').getByText('Nothing was archived. What was stopped stays stopped.').waitFor(); await p.evaluate(() => on.session({...rowOf('s2'), state: 'idle'})); await p.waitForTimeout(300); await sentThis(p, 'm0 stop {"below":true}');
+  }},
+  'archive-below-no-rest': {...led(), act: async p => { // one goes on, or asks something again
+    await pressAway(p, {stays: ['s2']}); await p.evaluate(() => { restFor = 400 }); await pressBox(p, 'Stop and archive all 3'); await says_(p, 'Nothing was archived. This did not come to rest: Write a file hello.txt.'); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Only this one', 'Cancel'); await sentThis(p, 'm0 stop {"below":true}');
+  }},
+  'archive-below-again': {...led({state: 'idle'}, {s3: {state: 'idle'}}), act: async p => { // the same press does it later
+    await pressAway(p, {stays: ['s2']}); await p.evaluate(() => { restFor = 200 }); await pressBox(p, 'Stop and archive all 3'); await says_(p, 'This did not come to rest'); await p.evaluate(() => { takes.stays = []; restFor = 4000 }); await pressBox(p, 'Stop and archive all 3'); await boxGone(p); await awayNow(p, 'm0', 's2', 's3');
+  }},
+  'archive-below-begins': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { // one began while the question was open, and one right before the archiving
+    await pressAway(p, {no: {archive: [409, 'one of these sessions is still at work; stop them first']}}); await pressBox(p, 'All 3'); await says_(p, 'Nothing was archived. One of these sessions is still at work; stop them first.'); await p.evaluate(() => on.session({...rowOf('s3'), state: 'running'})); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Only this one', 'Cancel');
+    await p.evaluate(() => document.querySelector('dialog[open] [data-k=all]').click()); await sentThis(p, 'm0 archive {"ok":true,"below":true}');
+  }},
+  'archive-below-off': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}, s7: {parent: 'm0'}}), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 3 sessions below too?', 'All 4', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Sort the photos', 'laptop is not reachable', 'may go on') }},
+  'archive-below-lost': {...led(), act: async p => { // a computer went away just then, so what it does was not told before the press
+    await pressAway(p, {away: ['s3']}); await pressBox(p, 'Stop and archive all 3'); await says_(p, 'Nothing was archived. This could not be reached: Look at the slow start page.'); await sentThis(p, 'm0 stop {"below":true}');
+  }},
+  // The computer goes off while the page waits for rest, so nobody knows whether the work there ended.
+  'archive-below-drops': {...led(), act: async p => {
+    await pressAway(p, {stays: ['m0', 's2', 's3']}); await pressBox(p, 'Stop and archive all 3'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout');
+    await asksThis(p, 'Archive the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', 'Write a file hello.txt', 'Look at the slow start page', 'desktop is not reachable', 'may go on'); await sentThis(p, 'm0 stop {"below":true}');
+  }},
+  'archive-below-drops-one': {...led(), act: async p => {
+    await pressAway(p, {stays: ['m0']}); await pressBox(p, 'Stop and archive only this one'); await p.locator('dialog[open]').getByText('Nothing is archived yet').waitFor(); await dropsLink(p); await says_(p, 'Nothing was archived. This could not be reached: Lead the new checkout of the webshop, from the first sketch to the last test.'); await sentThis(p, 'm0 stop');
+  }},
+  ...Object.fromEntries([['', {}], ['-wide', {on: 'phone', width: 390, height: 844}]].map(([name, size]) => ['archive-below-twice' + name, {...led(), ...size, act: async p => {
+    await setsTakes(p); await press('Archive or delete')(p); await twiceOn(p, p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true})); await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p);
+    await p.keyboard.press('Escape'); await boxGone(p); await press('Archive or delete')(p); await p.getByRole('dialog').getByRole('button', {name: 'Archive', exact: true}).focus(); for (let i = 0; i < 4; i++) await p.keyboard.down('Enter'); await p.keyboard.up('Enter');
+    await asksThis(p, 'Archive the 2 sessions below too?', 'Stop and archive all 3', 'Stop and archive only this one', 'Cancel'); await sentThis(p);
+  }}])),
+  // Also a double press on the answer itself is one press.
+  'archive-below-answer-twice': {...led(), act: async p => { await pressAway(p); await p.waitForTimeout(550); await twiceOn(p, p.locator('dialog[open] [data-k=all]')); await boxGone(p); await sentThis(p, 'm0 stop {"below":true}', 'm0 archive {"ok":true,"below":true}'); await awayNow(p, 'm0', 's2', 's3') }},
+  'archive-below-old-server': {...led(), act: async p => { await pressAway(p, {old: true}); await pressBox(p, 'Stop and archive all 3'); await asksThis(p, 'Only this thread was stopped', 'Close'); await says(p, 'dialog[open]', 'nothing was archived', 'older'); await sentThis(p, 'm0 stop {"below":true}') }},
+  'archive-below-old-server-rest': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), act: async p => { await pressAway(p, {old: true}); await p.evaluate(() => { restFor = 1200 }); await pressBox(p, 'All 3'); await asksThis(p, 'Only this thread was archived', 'Close'); await says(p, 'dialog[open]', 'older', 'Look at the slow start page', 'Write a file hello.txt') }},
+  'archive-below-old-server-closed': {...led({state: 'idle'}, {s2: {state: 'idle'}, s3: {state: 'idle'}}), note: false, act: async p => { // also who closed the box does not hear that all are archived
+    await pressAway(p, {old: true, waits: 'archive'}); await p.evaluate(() => { restFor = 1200 }); await pressBox(p, 'All 3'); await p.locator('dialog[open] h2', {hasText: 'Archiving'}).waitFor(); await p.keyboard.press('Escape'); await boxGone(p); await p.evaluate(() => letGo()); await p.locator('#note').getByText('Only this thread was archived: Write a file hello.txt and Look at the slow start page.').waitFor();
+  }},
+  'archive-below-many': {...led({}, {}, 14), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 14 sessions below too?', 'Stop and archive all 15', 'Stop and archive only this one', 'Cancel') }},
+  'archive-below-private': {...led({state: 'idle'}, {s5: {parent: 'm0'}, s2: {state: 'idle'}}), act: async p => { await pressAway(p); await asksThis(p, 'Archive the 3 sessions below too?', 'Stop and archive all 4', 'Only this one', 'Cancel'); await hidesIt(p) }},
   'models': {at: 's/s2', act: press(/ ▾$/)},
   'models-own': {at: 's/s5', act: press(/ ▾$/)},
   'context': {at: 's/s2', data: full_(48000)},
@@ -7222,6 +7346,17 @@ function stand({waits, held = [], choices, replies = true, starts, update, here,
     if (/\/answer$/.test(at)) {
       const q = JSON.parse(opts.body); (window.answers ||= []).push(at.split('/')[3] + ' ' + opts.body); if (window.refusesNow) return new Response(window.refusesNow, {status: 409});
       (window.isOver ||= []).push(q.id); return new Response(null, {status: 204});
+    }
+    // Stop and Archive of a lead, also with the sessions below it. What goes out stands in halts. takes says how the server
+    // is: old knows no below, stays are those that do not come to rest, away has their computer gone just then, and no is what it answers to one of the two.
+    if (window.takes && opts?.method === 'POST' && /^\/api\/sessions\/\w+\/(stop|archive)$/.test(at)) {
+      const [, , , id, what] = at.split('/'), q = JSON.parse(opts.body || '{}'), {old, stays = [], away = [], no = {}, waits} = window.takes, off = x => away.includes(x.id) || !computer(x.computer).online, rows = state.sessions.map(x => rowOf(x.id)).filter(Boolean), busy = x => /running|asking/.test(x.state);
+      (window.halts ||= []).push([id, what, opts.body].filter(Boolean).join(' ')); if (waits === what) await new Promise(r => { window.letGo = r }); if (no[what]) return new Response(no[what][1], {status: no[what][0]});
+      const under = id => rows.filter(x => x.parent === id).flatMap(x => [x, ...under(x.id)]), all = [rowOf(id), ...q.below && !old ? under(id) : []];
+      if (what === 'archive' && all.some(x => busy(x) && !off(x))) return new Response(q.below ? 'one of these sessions is still at work; stop them first' : 'this session is still at work; stop it first', {status: 409});
+      const left = what === 'stop' ? all.filter(x => busy(x) && off(x)).map(x => x.id) : [];
+      setTimeout(() => { for (const x of all) if (what === 'archive') on.session({...rowOf(x.id), archived: true}); else if (!left.includes(x.id) && !stays.includes(x.id)) on.session({...rowOf(x.id), state: 'idle', now: undefined, limit: undefined}) }, 30);
+      return what === 'stop' && q.below && !old ? answer({left}) : new Response(null, {status: 204});
     }
     if (/\/here$/.test(at)) { (window.heres ||= []).push(at.split('/')[3]); return new Response(null, {status: 204}) }
     if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
