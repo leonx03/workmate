@@ -139,7 +139,7 @@ Good to know:
 
 ### With a release
 
-There is none yet. With one you give its `release.signed`, with the files of the release beside it, and no commands:
+There is none yet. Later the app finds one by itself and puts it ready; that is built, and [switched off](docs/plan.md#how-the-app-finds-a-release) until there is a key to sign with. By hand you give its `release.signed`, with the files of the release beside it, and no commands:
 
 ```
 workmate-update -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready

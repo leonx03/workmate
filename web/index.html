@@ -5662,6 +5662,32 @@ function throughSwitch() {
     x.has && x.on && x.problem ? el('div', {class: 'bad sm halt', role: 'status'}, 'That does not work now, so agents start the usual way: ' + x.problem) : ''),
     x.has || x.on ? el('div', {class: 'ops'}, x.has && x.on && x.problem ? el('button', {class: 'b', onclick: set(true)}, 'Try again') : '', el('button', {class: 'b', 'aria-label': title, 'aria-pressed': String(!!x.on), onclick: set(!x.on)}, x.on ? 'On' : 'Off')) : '');
 }
+// updatesRow is whether this computer looks for a new version, and what it found. A build that
+// does not look for one has no such row.
+function updatesRow() {
+  const x = app.releases, v = `Version ${x?.version}`, mb = n => Math.round(n / 1e6), at = t => new Date(t);
+  if (!x) return '';
+  const day = t => at(t).toLocaleDateString('en-GB', {day: 'numeric', month: 'long'}), when = t => at(t).toDateString() === new Date().toDateString() ? 'today at ' + at(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : 'on ' + day(t), looked = x.at ? ` Looked ${when(x.at)}.` : '';
+  const says = !x.on ? ['Off. Workmate asks GitHub nothing, and you do not hear of a new version.'] : {
+    newest: ['On. This is the newest version.' + looked],
+    own: [`On. This is a build of your own, of ${day(x.own)}. You hear of a release once there is one that is newer.${looked}`],
+    notime: ['On, but this is a build of your own that does not say from when it is. So nobody knows which release is newer, and you do not hear of one.'],
+    fetch: [x.got < x.all ? `${v} is being downloaded: ${mb(x.got)} of ${mb(x.all)} MB.` : `${v} is downloaded and is being put ready.`],
+    ready: [`On. ${v} is ready. Press Update to install it.`],
+    stays: [`On. ${v} is there. What you put ready yourself is newer, so that stays.`],
+    away: ['On. GitHub cannot be reached now, so nobody knows if there is a new version. Workmate looks again by itself.', x.at && `It could look last ${when(x.at)}.`],
+    disk: [`On. ${v} could not be kept on this computer: ${x.why}. Workmate tries again by itself.`],
+    unfit: [`On. ${v} is there, but Workmate cannot put it ready here.`, x.why, 'It tries again by itself. You can also update this computer by hand, as the README says.'],
+    busy: ['On. An update is not over yet. Workmate looks again after that.'],
+    refused: ['You do not have to do anything. Workmate goes on as it is, and looks again by itself.'],
+  }[x.found] || ['On. It did not look yet since Workmate started. It does that by itself.'];
+  return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Updates'),
+    x.found === 'refused' ? el('div', {class: 'bad sm', role: 'status'}, `${x.version ? v : 'A new version'} was refused: ${x.why}. Nothing of it was started, and it was thrown away.`) : '',
+    x.cut ? el('div', {class: 'bad sm halt', role: 'status'}, `The last update was cut off halfway. ${x.cut}.`) : '',
+    ...says.filter(Boolean).map(t => el('div', {class: 'dim sm halt'}, t)), x.on && x.found !== 'notime' ? el('div', {class: 'dim sm'}, 'GitHub sees the IP address, as with each visit, and that it is Workmate that asks.') : ''),
+    el('div', {class: 'ops'}, !x.on || x.found === 'notime' || x.found === 'fetch' ? '' : el('button', {class: 'b', disabled: !!x.busy, onclick: act('/app/releases/look')}, x.busy ? 'Looks…' : 'Look now'),
+      el('button', {class: 'b', 'aria-label': 'Updates', 'aria-pressed': String(!!x.on), onclick: act('/app/releases', () => ({on: !x.on}))}, x.on ? 'On' : 'Off')));
+}
 // vaultPart is about the password managers for new keys. An app that has no program for them
 // yet says nothing of them, so then nothing shows. What was typed is only in the fields: it
 // stays there if it went wrong, but for a token and a password, and is never kept.
@@ -7043,7 +7069,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
           free.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => change(which.value, '', 'link', 'yes')(e)}, 'Give own rules')) : el('div', {class: 'dim sm'}, 'There is no folder without own rules in what you unfolded in the list.')) : firstFolder(act),
       sandboxCard(act),
       changes(act), deletedFolders(),
-      el('h1', {}, 'This computer'),
+      el('h1', {}, 'This computer'), updatesRow(),
       ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, 'app')),
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), startStep(a), seesStep(a))),
@@ -7904,7 +7930,7 @@ async function comeBack() {
   }
 }
 
-if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || app?.moving || firstPage() || alone() && !computer(me.id).online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.desk?.aims?.some(x => x.busy) || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || app?.moving || firstPage() || alone() && !computer(me.id).online || view === 'settings' && (app?.releases?.busy || app?.sandbox?.busy || app?.desk?.busy || app?.desk?.aims?.some(x => x.busy) || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw(); comeBack(); soundOn();
 if (!ses) connect();
 </script>

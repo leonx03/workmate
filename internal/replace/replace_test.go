@@ -77,7 +77,8 @@ func roleOf(path string) string {
 var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * time.Second, Answer: 2 * time.Second, Link: 6 * time.Second, Relink: time.Second, Silent: 9 * time.Second,
 	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, Gone: time.Minute, InUse: 2 * time.Second, Command: 20 * time.Second}
 
-// cutAt makes the program end hard at that point: its name, or counted from 1.
+// cutAt makes the program end hard at that point: its name, or counted from 1. With #2
+// behind the name it is the second time that it comes there.
 const cutAt = "WORKMATE_TEST_CUT"
 
 // A session can run these tests, so what they start only looks whether that is so if
@@ -113,8 +114,13 @@ func TestMain(m *testing.M) {
 		os.Exit(renews(args[1], args[2]))
 	case len(args) > 0 && args[0] == "update":
 		n, _ := strconv.Atoi(os.Getenv(cutAt))
+		name, nth, _ := strings.Cut(os.Getenv(cutAt), "#")
+		times, _ := strconv.Atoi(nth)
 		passed = func(point string) {
-			if n--; n == 0 || point == os.Getenv(cutAt) {
+			if point == name {
+				times--
+			}
+			if n--; n == 0 || point == name && times <= 0 {
 				os.Exit(99)
 			}
 		}

@@ -21,13 +21,13 @@ import (
 // inHalves brings the files of messages, and stops halfway in one as long as gate is there.
 type inHalves struct {
 	http.RoundTripper
-	gate atomic.Pointer[halfway]
+	gate atomic.Pointer[fileGate]
 }
 
-type halfway struct{ half, open chan struct{} }
+type fileGate struct{ half, open chan struct{} }
 
-func (s *inHalves) shut() *halfway {
-	g := &halfway{half: make(chan struct{}), open: make(chan struct{})}
+func (s *inHalves) shut() *fileGate {
+	g := &fileGate{half: make(chan struct{}), open: make(chan struct{})}
 	s.gate.Store(g)
 	return g
 }
@@ -47,7 +47,7 @@ func (s *inHalves) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // closed gives nothing, but only once its gate is open.
-type closed struct{ *halfway }
+type closed struct{ *fileGate }
 
 func (w closed) Read([]byte) (int, error) {
 	close(w.half)

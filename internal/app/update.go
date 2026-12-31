@@ -43,16 +43,21 @@ type updateTimes struct {
 	Tidy  time.Duration // for what Workmate itself does, when a person updates at once
 	Offer time.Duration // how often to see whether a new version was put ready
 	Start time.Duration // for the program that updates, until the update goes on
+
+	Mend time.Duration // how often to see whether an update was cut off, and from the start to the first time
+	Cold time.Duration // how long a server that does not answer yet may take to come up before that is ended
 }
 
 var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second, Hold: 10 * time.Minute, Alone: 30 * time.Minute,
-	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute, Tidy: 15 * time.Second, Offer: 3 * time.Second, Start: 3 * time.Minute}
+	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute, Tidy: 15 * time.Second, Offer: 3 * time.Second, Start: 3 * time.Minute,
+	Mend: 30 * time.Second, Cold: 10 * time.Minute}
 
 var (
 	errOldHost  = errors.New("this server does not know of updates")
 	errUpdates  = errors.New("an update goes on already")
 	errStarting = errors.New("an update is being started already")
 	errOver     = errors.New("this update is over already")
+	errPutting  = errors.New("another version is being put ready, or this one is taken away; look once more in a moment")
 	errNoOffer  = errors.New("this version is not ready any more, or another one was put ready since; look once more")
 )
 
@@ -80,7 +85,10 @@ type updating struct {
 	begun  time.Time                             // when a person pressed the button, until the update goes on
 	wants  bool                                  // and that it is at once
 	which  string                                // the ID of that version
+	puts   bool                                  // a release is being put ready or taken away, so none can begin
 	start  func(x ready.Offer, dir string) error // the program that updates
+	mends  bool                                  // the app ends one that was cut off; see cutoff.go
+	cut    string                                // why such a one is not ended, for Settings
 }
 
 // offers keeps what a person put ready, so that not each look reads whole programs.
@@ -892,6 +900,30 @@ func (u *updating) starting(dir string) bool {
 	return !u.begun.IsZero()
 }
 
+// quiet reports whether no update is busy. One that was cut off is not: nothing may wait
+// for that, because nobody may ever end it. The caller holds the lock.
+func (u *updating) quiet(dir string) bool {
+	return u.now == nil && !u.starting(dir) && !u.mends && !updaterRuns(dir)
+}
+
+// atRest does something with what is ready, and lets no person begin an update meanwhile.
+// It reports false, and does nothing, if one goes on.
+func (u *updating) atRest(dir string, do func()) bool {
+	u.mu.Lock()
+	ok := !u.puts && u.quiet(dir)
+	u.puts = u.puts || ok
+	u.mu.Unlock()
+	if ok {
+		defer func() {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			u.puts = false
+		}()
+		do()
+	}
+	return ok
+}
+
 // beginUpdate does what a person pressed in the window: begin with the version that
 // they saw, or, with id, no longer wait for the update that goes on, whoever began it.
 func (a *App) beginUpdate(atOnce bool, id, which string) error {
@@ -919,6 +951,12 @@ func (a *App) beginUpdate(atOnce bool, id, which string) error {
 		}
 		u.wants = true
 		return nil
+	case u.puts:
+		u.mu.Unlock()
+		return errPutting
+	case u.mends:
+		u.mu.Unlock()
+		return errUpdates
 	}
 	u.begun, u.wants, u.which = time.Now(), atOnce, which
 	u.mu.Unlock()

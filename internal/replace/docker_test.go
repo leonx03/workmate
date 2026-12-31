@@ -50,6 +50,7 @@ type made struct {
 	Stops                bool              // the container is there and does not run
 	Hash                 string            // of the service, when Compose made the container
 	Net                  string            // how the network was made
+	Real                 bool              // the server is that of real_test.go
 }
 
 const (
@@ -147,7 +148,12 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 		}
 		fmt.Fprint(out, text)
 	case call == "cp c1:/data/devices.json -":
-		b := fmt.Appendf(nil, `[{"id":"other","key":"","computer":false},{"id":%q,"key":%q,"computer":true}]`, here, hashOf([]byte(x.Key)))
+		id := here
+		if x.Real {
+			b, _ := os.ReadFile(filepath.Join(x.Server, "computer"))
+			id = string(b)
+		}
+		b := fmt.Appendf(nil, `[{"id":"other","key":"","computer":false},{"id":%q,"key":%q,"computer":true}]`, id, hashOf([]byte(x.Key)))
 		w := tar.NewWriter(out)
 		w.WriteHeader(&tar.Header{Name: "devices.json", Mode: 0o600, Size: int64(len(b)), Typeflag: tar.TypeReg})
 		w.Write(b)
@@ -163,6 +169,12 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 		fmt.Fprint(out, x.Net)
 	case len(args) > 3 && args[0] == "exec" && args[1] == "workmate-server-1" && args[2] == "workmate-server":
 		code := 0
+		if x.Real {
+			if code = server.UpdateCommand(server.AdminSocket(x.Server), args[4:], out); code != 0 {
+				return code, errors.New("it ended so")
+			}
+			return 0, nil
+		}
 		change(x.Server, func(f *fake) {
 			if f.Silent {
 				code = 1 // and Docker says that the container does not run, not on this side
@@ -214,7 +226,11 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 			x.Did = append(x.Did, "up")
 			if x.Image != x.Images["workmate-server"] || x.Stops {
 				x.Image, x.Stops, x.Hash = x.Images["workmate-server"], false, x.hashes()
-				renews(x.Server, x.Does[x.Image])
+				if x.Real {
+					realRenew(x.Server, x.Does[x.Image])
+				} else {
+					renews(x.Server, x.Does[x.Image])
+				}
 			}
 		})
 	case strings.HasPrefix(call, "image ls --filter reference=workmate-server "):
