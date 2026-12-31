@@ -17,14 +17,15 @@ import (
 
 // Strike says who struck something out, and when.
 type Strike struct {
-	By string
-	At int64
+	By  string
+	At  int64
+	seq int64
 }
 
 // LeadState is that. It is never changed, only replaced.
 type LeadState struct {
 	Lines  []wire.StateLine  // in the order of their names, with those that another one took the place of
-	Struck map[string]Strike // what is struck out now, by the ID of a line or OfMessage
+	Struck map[string]Strike // what is struck out now, by the ID of a line or OfMessage, with each copy of a message
 	Keeps  wire.Keeps
 }
 
@@ -36,6 +37,12 @@ func (x LeadState) NextLine(n int) string { return fmt.Sprintf("k%d", len(x.Line
 
 // OfMessage is how a message is named when it is struck out.
 func OfMessage(seq int64) string { return "m" + strconv.FormatInt(seq, 10) }
+
+func ofName(id string) (seq int64, is bool) {
+	text, is := strings.CutPrefix(id, "m")
+	seq, err := strconv.ParseInt(text, 10, 64)
+	return seq, is && err == nil
+}
 
 // ErrNoLine says that nothing with that name can be struck out, and ErrReplaced that something cannot
 // count again.
@@ -53,6 +60,7 @@ type StruckNow struct {
 // leading is the state of a lead as the session follows it.
 type leading struct {
 	LeadState
+	again   map[int64]int64 // of a message that was sent again, the one before it
 	changes []change
 	heard   int64 // place of the last message that brought the changes before it
 	was     struct{ by, heard int64 }
@@ -84,6 +92,14 @@ func (s *session) leads(ev wire.Event) {
 		x.last = ev.At
 	}
 	switch ev.Kind {
+	case wire.User:
+		if ev.Again > 0 {
+			if x.again == nil {
+				x.again = map[int64]int64{}
+			}
+			x.again[ev.Seq] = ev.Again
+		}
+		return
 	case wire.Tasks:
 		x.Keeps.At, x.Keeps.Since = ev.At, ev.At
 	case wire.KeptLine:
@@ -102,7 +118,7 @@ func (s *session) leads(ev wire.Event) {
 			x.Struck = map[string]Strike{}
 		}
 		if delete(x.Struck, ev.ID); ev.OK {
-			x.Struck[ev.ID] = Strike{ev.By, ev.At}
+			x.Struck[ev.ID] = Strike{ev.By, ev.At, ev.Seq}
 		}
 		if i := x.at(ev.ID); i >= 0 {
 			x.Lines = slices.Clone(x.Lines)
@@ -123,6 +139,49 @@ func (s *session) leads(ev wire.Event) {
 
 func (x *leading) at(id string) int {
 	return slices.IndexFunc(x.Lines, func(l wire.StateLine) bool { return id != "" && l.ID == id })
+}
+
+// first is the message that this one is a copy of, or itself.
+func (x *leading) first(seq int64) int64 {
+	for x.again[seq] > 0 {
+		seq = x.again[seq]
+	}
+	return seq
+}
+
+// struckBy names what a person struck out so that this message does not count: itself, or a copy of it. Who
+// sends a message again after that wants it to count, so that copy does.
+func (x *leading) struckBy(id string) (ids []string) {
+	if _, off := x.Struck[id]; off {
+		ids = append(ids, id)
+	}
+	seq, is := ofName(id)
+	if !is || len(x.again) == 0 {
+		return ids
+	}
+	for other, by := range x.Struck {
+		if n, is := ofName(other); is && other != id && seq < by.seq && x.first(n) == x.first(seq) {
+			ids = append(ids, other)
+		}
+	}
+	return ids
+}
+
+// withCopies is the state in which each copy of a struck message is struck out too.
+func (x *leading) withCopies() LeadState {
+	out := x.LeadState
+	if len(x.Struck) == 0 || len(x.again) == 0 {
+		return out
+	}
+	out.Struck = maps.Clone(x.Struck)
+	for seq, before := range x.again {
+		for _, id := range []string{OfMessage(seq), OfMessage(before)} {
+			if by := x.struckBy(id); len(by) > 0 {
+				out.Struck[id] = x.Struck[by[0]]
+			}
+		}
+	}
+	return out
 }
 
 func (s *session) keeps() {
@@ -166,7 +225,7 @@ func (s *Store) LeadState(id string) LeadState {
 	if ses.lead == nil {
 		return LeadState{}
 	}
-	return ses.lead.LeadState
+	return ses.lead.withCopies()
 }
 
 // StruckBefore gives what a person struck out or took back, as it is before a message, and that no
@@ -216,7 +275,8 @@ func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Sessio
 	if !is && i < 0 {
 		return nil, ErrNoLine
 	}
-	if _, off := x.Struck[ev.ID]; off == ev.OK {
+	struck := x.struckBy(ev.ID)
+	if len(struck) > 0 == ev.OK {
 		return nil, nil
 	}
 	if i >= 0 && x.Lines[i].Over {
@@ -226,6 +286,12 @@ func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Sessio
 		return nil, ErrReplaced
 	}
 	evs := []wire.Event{ev}
+	if !ev.OK { // what was struck out can be a copy of it
+		evs = nil
+		for _, ev.ID = range struck {
+			evs = append(evs, ev)
+		}
+	}
 	if AtWork(ses.sum) && !ses.stoppedLead() {
 		evs = append(evs, press(ses.sum))
 	}

@@ -651,6 +651,81 @@ func TestAskedLeavesOutWhatWasStruck(t *testing.T) {
 	p.turn(c, "t1")
 	_, x = p.asks("pc", p.id, "d")
 	with(t, "taken back", x.Text, "PLUM", "PEAR")
+
+	// What was stopped and sent again stands there more than once. Whichever the page shows is struck out,
+	// no copy goes along, and taken back all is as before.
+	for times := range 3 {
+		for _, waits := range []bool{false, true} { // the last copy waits, so the page still shows the one before
+			if waits && times == 0 {
+				continue
+			}
+			what := fmt.Sprintf("sent again %d times, the last waits %v", times, waits)
+			p := newLead(t)
+			last := user("PEAR message")
+			for i := range times + 1 {
+				if last.Again = p.add(last); i < times || !waits {
+					p.got()
+					p.add(wire.Event{Kind: wire.Done})
+				}
+			}
+			me, _ := p.srv.store.Session(p.id)
+			now := wire.Event{Kind: wire.User, Seq: me.Last + 1, Account: "d", Model: "big"}
+			shown, _ := p.srv.askedAll(me, now)
+			pear := shown[len(shown)-1]
+			history := func() string {
+				me, _ := p.srv.store.Session(p.id)
+				text, _ := p.srv.store.HistoryFor(false, p.id, me.Last+1, store.MaxHistory, nil)
+				return text
+			}
+			asked := func() string {
+				_, x := p.asks("pc", p.id, "c")
+				return x.Text
+			}
+			was, wasAsked := history(), asked()
+			if n := strings.Count(was, "PEAR"); n != times+1 || !strings.Contains(wasAsked, "PEAR") {
+				t.Fatalf("%s: %d copies before it: %s", what, n, wasAsked)
+			}
+			p.strikes(store.OfMessage(pear.Seq), true)
+			lacks(t, what, history()+asked(), "PEAR")
+			p.got() // now the page shows the last copy
+			lacks(t, what+", and it came", history()+asked(), "PEAR")
+			me, _ = p.srv.store.Session(p.id)
+			shown, _ = p.srv.askedAll(me, wire.Event{Seq: me.Last + 1})
+			copied := shown[len(shown)-1]
+			id := store.OfMessage(copied.Seq)
+			if !copied.Off || p.srv.store.LeadState(p.id).Struck[id].By != "phone" {
+				t.Errorf("%s: the page does not show that it is struck out: %+v", what, copied)
+			}
+			if evs := p.strikes(id, false); len(evs) == 0 {
+				t.Errorf("%s: it cannot be taken back", what)
+			}
+			if text := history(); text != was {
+				t.Errorf("%s, taken back: %s", what, text)
+			}
+			with(t, what+", taken back", asked(), "PEAR")
+			if !waits && asked() != wasAsked {
+				t.Errorf("%s, taken back: %s", what, asked())
+			}
+		}
+	}
+}
+
+// Who sends it again after it was struck out wants it to count, so only the older one stays out.
+func TestAskedSentAgainAfterItWasStruck(t *testing.T) {
+	p := newLead(t)
+	one := user("PEAR message")
+	one.Again = p.add(one)
+	p.got()
+	p.add(wire.Event{Kind: wire.Done})
+	p.strikes(store.OfMessage(one.Again), true)
+	p.add(one)
+	p.got()
+	me, _ := p.srv.store.Session(p.id)
+	if text, _ := p.srv.store.HistoryFor(false, p.id, me.Last+1, store.MaxHistory, nil); strings.Count(text, "PEAR") != 1 {
+		t.Error(text)
+	}
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "it", x.Text, "PEAR")
 }
 
 // With all that was asked struck out the state still comes back.

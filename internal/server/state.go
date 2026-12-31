@@ -382,7 +382,7 @@ func (s *Server) askedOne(me wire.Session, id string, own bool) (asking, bool) {
 	if err != nil {
 		return asking{}, false
 	}
-	i := slices.IndexFunc(list, func(q asking) bool { return store.OfMessage(q.Seq) == id })
+	i := slices.IndexFunc(list, func(q asking) bool { return store.OfMessage(q.Seq) == id || q.Copy(id) })
 	if i < 0 {
 		return asking{}, false
 	}

@@ -14,6 +14,13 @@ type Question struct {
 	Led  bool // the session that leads this one wrote it, and no person
 	Open bool // its turn did not end, so the agent was at work on it
 	Off  bool // a person struck it out in the state of a lead, so no model gets it
+
+	copies []int64 // the messages that this one sent again
+}
+
+// Copy reports whether that name is of a message that this one sent again.
+func (q Question) Copy(id string) bool {
+	return slices.ContainsFunc(q.copies, func(seq int64) bool { return OfMessage(seq) == id })
 }
 
 // Stamp is a time as an agent reads it with a message, in UTC.
@@ -38,11 +45,15 @@ func (s *Store) Questions(id string, before int64, skip ...int64) (list []Questi
 		if ev.Seq >= before || never[ev.Seq] || slices.Contains(skip, ev.Seq) || !asks(ev) {
 			return
 		}
+		var copies []int64
 		if ev.Again > 0 {
-			list = slices.DeleteFunc(list, func(q Question) bool { return q.Seq == ev.Again })
+			if i := slices.IndexFunc(list, func(q Question) bool { return q.Seq == ev.Again }); i >= 0 {
+				copies = append(list[i].copies, ev.Again)
+				list = slices.Delete(list, i, i+1)
+			}
 		}
 		_, off := struck[OfMessage(ev.Seq)]
-		list = append(list, Question{Event: ev, Led: ev.From != "", Open: open[ev.Seq], Off: off})
+		list = append(list, Question{Event: ev, Led: ev.From != "", Open: open[ev.Seq], Off: off, copies: copies})
 	})
 	return list, err
 }
