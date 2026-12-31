@@ -28,6 +28,9 @@ func TestRealDesk(t *testing.T) {
 	c := newComputer(t)
 	// A name of its own, beside the installs of the other test.
 	program, editor, model := filepath.Join(c.user, "app", programFile), filepath.Join(c.user, "Check Editor.exe"), filepath.Join(c.user, "fake-model.exe")
+	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	copies(t, program, filepath.Join(c.built, programFile))
 	for to, from := range map[string]string{editor: "./testdata/editor", model: "../fake-model"} {
 		if out, err := exec.Command("go", "build", "-ldflags=-H windowsgui", "-o", to, from).CombinedOutput(); err != nil {
