@@ -3,7 +3,6 @@ package desk
 import (
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,8 +33,8 @@ func TestTrialWheel(t *testing.T) {
 			setDPI.Call(^uintptr(0))
 			defer setDPI.Call(^uintptr(3))
 		}
-		class, _ := windows.UTF16PtrFromString("EDIT")
-		h, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, 0x80000000|0x10000000|0x00200000|0x04|0x40|0x100, 120, 90, 500, 300, 0, 0, 0, 0)
+		class, _ := windows.UTF16PtrFromString("LISTBOX")
+		h, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, 0x80000000|0x10000000|0x00200000|0x40, 120, 90, 500, 300, 0, 0, 0, 0)
 		if h == 0 {
 			return err
 		}
@@ -75,52 +74,60 @@ func TestTrialWheel(t *testing.T) {
 			t.Fatal("not in front")
 		}
 	}
-	text(strings.Repeat("line\r\n", 200))
+	for range 400 {
+		p, _ := windows.UTF16PtrFromString("line")
+		asks(0x180, 0, uintptr(unsafe.Pointer(p))) // LB_ADDSTRING
+	}
 	b := look(w).Bounds
 	x, y := b.X+b.Width/2, b.Y+b.Height/2
-	line := func() uintptr { return asks(0xce, 0, 0) }
-	t.Logf("window %x at %+v, %d lines, first %d", w, b, asks(0xba, 0, 0), line())
-	asks(0x20a, uintptr(uint32(0xff88)<<16), uintptr(y<<16|x))
-	t.Logf("after one notch by a message: first %d", line())
-	asks(0xb6, 0, 5)
-	t.Logf("after five lines by a message: first %d", line())
-	bad := 0
-	for i := range 150 {
-		if i%2 == 1 { // as in the test: after a drag
-			h.Look(t.Context(), b)
-			if err := h.Do(t.Context(), Step{Do: Drag, X: b.X + 3, Y: b.Y + 8, ToX: b.X + b.Width/3, ToY: b.Y + 8}); err != nil {
-				t.Errorf("drag: %v", err)
+	line := func() int { return int(asks(0x18e, 0, 0)) } // LB_GETTOPINDEX
+	h.Look(t.Context(), b)
+	if err := h.Do(t.Context(), Step{Do: Move, X: x, Y: y}); err != nil {
+		t.Fatal(err)
+	}
+	ways := map[string]func(int) []input{
+		"apart": func(n int) (l []input) {
+			for range max(n, -n) {
+				l = append(l, input{kind: wheels, turns: n / max(n, -n)})
+			}
+			return l
+		},
+		"at once": func(n int) []input { return []input{{kind: wheels, turns: n}} },
+	}
+	for name, way := range ways {
+		bad, still, began := 0, 0, time.Now()
+		runs := 0
+		for i := 0; time.Since(began) < 25*time.Second; i++ {
+			runs++
+			by := []int{-3, 2, -5, 6}[i%4]
+			asks(0x197, 100, 0) // LB_SETTOPINDEX
+			mu.Lock()
+			got, total = nil, 0
+			mu.Unlock()
+			if n, err := h.on.Send(way(by)); err != nil || n == 0 {
+				t.Fatal(err)
+			}
+			at, ok := time.Now(), false
+			for !ok && time.Since(at) < time.Second {
+				mu.Lock()
+				ok = total == by*notch
+				mu.Unlock()
+				time.Sleep(2 * time.Millisecond)
+			}
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			s := fmt.Sprint(total, got)
+			mu.Unlock()
+			if line() != 100-3*by {
+				still++
+			}
+			if !ok {
+				bad++
+			}
+			if i < 4 || !ok && bad < 6 {
+				t.Logf("%s %d: ok %v, wants %d, got %s, line 100 to %d", name, i, ok, by*notch, s, line())
 			}
 		}
-		h.Look(t.Context(), b)
-		mu.Lock()
-		got, total = nil, 0
-		mu.Unlock()
-		was := line()
-		by := []int{-3, 2}[i/2%2]
-		h.idle = 0
-		if err := h.Do(t.Context(), Step{Do: Scroll, X: x, Y: y, Delta: by}); err != nil {
-			t.Errorf("scroll: %v", err)
-		}
-		at, ok := time.Now(), false
-		for !ok && time.Since(at) < 1500*time.Millisecond {
-			mu.Lock()
-			ok = total == by*notch
-			mu.Unlock()
-			time.Sleep(2 * time.Millisecond)
-		}
-		mu.Lock()
-		s := fmt.Sprint(total, got)
-		mu.Unlock()
-		if !ok || i < 6 {
-			var c struct{ x, y int32 }
-			cursorAt.Call(uintptr(unsafe.Pointer(&c)))
-			under, _ := thisWindows{}.At(x, y)
-			t.Logf("%d: ok %v, wants %d, got %s, line %d to %d; mouse %v, under it %x, front %x, down %v", i, ok, by*notch, s, was, line(), c, under.ID, windows.GetForegroundWindow(), h.on.Down())
-		}
-		if !ok {
-			bad++
-		}
+		t.Logf("%s: %d of %d lost some, %d of %d are not where they should be", name, bad, runs, still, runs)
 	}
-	t.Logf("in total %d of 150 went wrong", bad)
 }
