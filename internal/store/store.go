@@ -457,9 +457,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 				}
 			}
 			if ev.Nobody && !ev.OK {
-				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask, s.sum.Own), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask, s.sum.Own), Seq: ev.Seq, At: ev.At, Ask: ask.Seq, same: sameStep(ask)})
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
+				s.deals(ask, ev)
 			}
 		} else if ev.By == "cancelled" && ev.Src != "" {
 			s.withdrawn(ev.ID)
@@ -1397,7 +1398,7 @@ func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, 
 			asked[ask.Seq] = true
 		}
 		for _, x := range ses.left {
-			asked[x.asked], asked[x.Seq] = true, true
+			asked[x.Ask], asked[x.Seq] = true, true
 		}
 		inner := ses.parts.inner
 		n, _ := slices.BinarySearch(inner, to+1)

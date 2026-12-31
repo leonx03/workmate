@@ -20,8 +20,9 @@ type LeftOut struct {
 	At   int64
 	Own  bool // it was on a local model, so an outside model does not hear what it is about
 
-	asked int64  // the step with the question
+	Ask   int64  // the step with the question
 	same  string // equal for the same tool with the same text
+	dealt int64  // the last answer of a person to the same step after this, or 0
 }
 
 // place is one of a step.
@@ -60,6 +61,53 @@ func (s *session) ranAfterAll(ev wire.Event) {
 			}
 		}
 	}
+}
+
+// Missed is what waits in a session for a person beside its open questions.
+type Missed struct {
+	Session wire.Session
+	Left    []LeftOut // the questions that they missed: of each step the newest, the oldest first
+	Vain    bool      // the same question would be refused at once
+	Since   int64     // the step with which a person last wrote there, or put it away
+}
+
+// missed gives that. The caller holds the lock.
+func (s *session) missed() Missed {
+	out, again := Missed{Session: s.sum, Vain: s.sum.Supervised() && len(s.leftSince(s.anew)) > 0, Since: s.looked}, map[string]bool{}
+	for _, ask := range s.asks {
+		again[sameStep(ask)] = true
+	}
+	for _, x := range slices.Backward(s.leftSince(s.looked)) {
+		_, void := s.void[x.dealt] // no agent heard that answer
+		if !again[x.same] && (x.dealt == 0 || void) {
+			out.Left = append(out.Left, x)
+		}
+		again[x.same] = true
+	}
+	slices.Reverse(out.Left)
+	return out
+}
+
+// deals keeps that a person answered a step that was missed before.
+func (s *session) deals(ask, answer wire.Event) {
+	same := sameStep(ask)
+	for i, x := range s.left {
+		if x.same == same {
+			s.left[i].dealt = answer.Seq
+		}
+	}
+}
+
+// Missed gives what a person missed in a session since they last wrote there or put it away.
+// A step that was asked again is not in it while that is open, or if a person answered it.
+func (s *Store) Missed(id string) (Missed, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return Missed{}, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.missed(), nil
 }
 
 // vain reports whether a new question does not have to wait: the same one, or enough

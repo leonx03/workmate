@@ -2,13 +2,16 @@ package server
 
 import (
 	"cmp"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/inorder"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -320,6 +323,128 @@ func (s *Server) seen(me wire.Session, r ending) bool {
 	return n > 0
 }
 
+// heldThread is a session under a coordinator, or that one itself, in which a person missed
+// questions, or that is locked: at rest, and Workmate lets it do nothing, or not all, before a
+// person says something there. Of one on a local model there is only that it waits.
+type heldThread struct {
+	Session string       `json:"session"`
+	Way     []string     `json:"way"`              // as of a question; empty for the coordinator itself
+	Since   int64        `json:"since,omitempty"`  // it is locked, or else the first of these ran out, in Unix milliseconds
+	Locked  bool         `json:"locked,omitempty"` // because of what was missed, or with Alone
+	Alone   bool         `json:"alone,omitempty"`  // locked because of too many messages in a row without a person
+	Missed  []wire.Event `json:"missed,omitempty"` // the questions, the oldest first, at most maxMissed
+	More    int          `json:"more,omitempty"`   // so many more, also those from when it was on a local model
+	Said    string       `json:"said,omitempty"`   // the end of what it said last
+	Mark    string       `json:"mark,omitempty"`   // what a press says of what it saw
+	Busy    bool         `json:"busy,omitempty"`   // it is at work, so it reads a message when its turn ends
+	Private bool         `json:"private,omitempty"`
+}
+
+const maxMissed, maxLastSaid = 3, 600
+
+// heldUnder gives them: first what is locked without a missed question, then what was missed,
+// the oldest first, and then the private ones.
+func (s *Server) heldUnder(me wire.Session) []heldThread {
+	out := []heldThread{}
+	for _, x := range append([]threadAt{{me, []string{}}}, threadsUnder(s.store.List(), me.ID, s.inSight)...) {
+		m, err := s.store.Missed(x.ID)
+		if err != nil {
+			continue
+		}
+		h := holdsOf(m)
+		if h.locked = h.locked && s.linkOf(x.Computer) != nil; !h.locked && len(m.Left) == 0 {
+			continue
+		}
+		if private(me, m.Session) {
+			out = append(out, heldThread{Session: x.ID, Way: x.way, Private: true})
+			continue
+		}
+		t := heldThread{Session: x.ID, Way: x.way, Locked: h.locked, Alone: h.locked && h.alone, Said: s.lastSaid(m.Session), Mark: h.mark, Busy: busy(m.Session)}
+		if t.Since = m.Session.At; !h.locked {
+			t.Since = m.Left[0].At
+		}
+		for _, z := range m.Left {
+			if z.Own && !m.Session.Own || len(t.Missed) == maxMissed {
+				t.More++
+			} else if evs, err := s.store.Events(x.ID, z.Ask-1, z.Ask+1, 1); err == nil {
+				t.Missed = append(t.Missed, visible(evs)...)
+			}
+		}
+		out = append(out, t)
+	}
+	kind := func(t heldThread) int {
+		switch {
+		case t.Private:
+			return 2
+		case len(t.Missed)+t.More > 0:
+			return 1
+		}
+		return 0
+	}
+	inorder.SortStable(out, func(a, b heldThread) int { return cmp.Or(cmp.Compare(kind(a), kind(b)), cmp.Compare(a.Since, b.Since)) })
+	return out
+}
+
+// holds is what holds a session back until a person says something there.
+type holds struct {
+	locked bool   // it is at rest, and does nothing or not all
+	alone  bool   // too many messages in a row did not come from a person, so one that leads starts and hears nothing
+	mark   string // equal as long as a press would do the same
+}
+
+// holdsOf looks at the session alone, and not at its computer. What has a button of its own, such as a
+// stop or a usage limit, is no lock.
+func holdsOf(m store.Missed) (h holds) {
+	x := m.Session
+	h.alone = x.Role != "" && x.Alone >= maxAlone
+	done := x.Role == wire.Lead && len(x.Tasks) > 0 && !slices.ContainsFunc(x.Tasks, func(t wire.Task) bool { return t.State != "done" })
+	rests := !busy(x) && !x.Archived && x.Halter == "" && x.Limit == nil && !x.Cut
+	h.locked = rests && !done && (h.alone || m.Vain && len(m.Left) > 0)
+	h.mark = fmt.Sprintf("%d-%t-%t", m.Since, h.alone, x.Own)
+	for _, z := range m.Left {
+		h.mark += fmt.Sprintf("-%d", z.Ask)
+	}
+	return h
+}
+
+// lastSaid is the end of what an agent said last. If that was on a local model and it is on an outside
+// one now, or it is not certain, there is nothing.
+func (s *Server) lastSaid(x wire.Session) string {
+	said, turn := "", ""
+	for before, n := int64(0), 0; n < 8; n++ {
+		evs, err := s.store.Events(x.ID, 0, before, 500)
+		if err != nil || len(evs) == 0 {
+			break
+		}
+		for _, ev := range slices.Backward(evs) {
+			switch {
+			case said == "":
+				if ev.Kind != wire.Text || ev.Parent != "" || ev.Tool == wire.Self || ev.Alone || strings.TrimSpace(ev.Text) == "" {
+					continue
+				}
+				if said = strings.TrimSpace(ev.Text); utf8.RuneCountInString(said) > maxLastSaid {
+					all := []rune(said)
+					said = "…" + string(all[len(all)-maxLastSaid+1:])
+				}
+				if x.Own {
+					return said
+				}
+			case turn == "":
+				if ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":") {
+					turn = ev.ID
+				}
+			case ev.Kind == wire.User && store.CommandID(ev) == turn:
+				if ev.Own {
+					return ""
+				}
+				return said
+			}
+		}
+		before = evs[0].Seq
+	}
+	return ""
+}
+
 // waitsUnder tells a page what waits under a coordinator, the oldest first.
 func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 	me, err := s.store.Session(r.PathValue("id"))
@@ -342,7 +467,7 @@ func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 		}
 		out = append(out, waitingAsk{Session: x.ID, Way: x.way, Until: until[x.ID][x.ask.ID], Event: visible([]wire.Event{x.ask})[0]})
 	}
-	all := map[string]any{"asks": out, "replies": true} // an older server takes a reply for a message in the session itself
+	all := map[string]any{"asks": out, "held": s.heldUnder(me), "replies": true} // an older server takes a reply for a message in the session itself
 	if list := s.openChoices(me, r.URL.Query().Get("of")); len(list) > 0 {
 		all["choices"] = list
 	}

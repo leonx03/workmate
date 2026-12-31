@@ -158,7 +158,7 @@ func TestWhatWaitsInAPrivateSession(t *testing.T) {
 	hidden := n.thread(pc, outside, "", "o", "qwen")
 	n.happen(hidden, ask)
 	_, raw := n.under(outside)
-	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}],"replies":true}`; strings.TrimSpace(raw) != want {
+	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}],"held":[],"replies":true}`; strings.TrimSpace(raw) != want {
 		t.Errorf("%s\nnot\n%s", raw, want)
 	}
 
@@ -951,4 +951,306 @@ func TestAReplyStaysPrivate(t *testing.T) {
 	say(kid, map[string]any{"text": "SECRETREPLY", "via": boss, "account": "o", "model": "qwen"})
 	turn(kid, "SECRETANSWER")
 	reaches("a thread that goes home")
+}
+
+// ---- What a person missed, and what is locked ----
+
+func heldIn(t *testing.T, code int, raw string) []heldThread {
+	t.Helper()
+	var got struct{ Held []heldThread }
+	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || !strings.Contains(raw, `"held":[`) {
+		t.Fatal(code, raw)
+	}
+	return got.Held
+}
+
+func (q *quiet) held() []heldThread {
+	q.t.Helper()
+	code, raw := q.do("phone", "GET", "/api/sessions/"+q.boss+"/waiting", nil)
+	return heldIn(q.t, code, raw)
+}
+
+// holdsUp compares it: the title, what holds, what was missed, and how many more.
+func (q *quiet) holdsUp(what string, want ...string) {
+	q.t.Helper()
+	got := []string{}
+	for _, x := range q.held() {
+		line := q.name(x.Session)
+		for _, is := range []struct {
+			on   bool
+			word string
+		}{{x.Locked, "locked"}, {x.Alone, "alone"}, {x.Busy, "busy"}, {x.Private, "private"}} {
+			if is.on {
+				line += " " + is.word
+			}
+		}
+		for _, ev := range x.Missed {
+			line += "|" + ev.Text
+		}
+		if x.More > 0 {
+			line += fmt.Sprintf("|and %d", x.More)
+		}
+		if got = append(got, line); x.Mark == "" || x.Since == 0 {
+			q.t.Errorf("%s: %+v", what, x)
+		}
+	}
+	if !slices.Equal(got, want) {
+		q.t.Errorf("%s:\n%q\nnot\n%q", what, got, want)
+	}
+}
+
+// misses lets a session ask something that nobody answers.
+func (q *quiet) misses(id, text string) string {
+	q.t.Helper()
+	ask := q.asks(id, text)
+	q.later(tenMinutes)
+	if !q.s.store.WasLeft(id, ask) {
+		q.t.Fatalf("%s waits on", text)
+	}
+	return ask
+}
+
+// talks gives a session so many messages in a row that none came from a person, and lets it rest.
+func (q *quiet) talks(id, from string) {
+	q.t.Helper()
+	for q.session(id).Alone < maxAlone {
+		if _, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: from, By: "Workmate", Account: "c", Model: "m"}); err != nil {
+			q.t.Fatal(err)
+		}
+	}
+	q.takes(id)
+	for busy(q.session(id)) {
+		q.speaks(id, "it is so")
+	}
+}
+
+func (q *quiet) work(id string) {
+	q.t.Helper()
+	evs, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: q.session(id).Parent, By: wire.Coordinator, Account: "c", Model: "m"})
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	q.s.pushEvents(id, evs)
+	q.takes(id)
+}
+
+func TestWhatWasMissed(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.holdsUp("nothing")
+	ask := q.misses(one, "push")
+	q.holdsUp("at work", "one busy|push")
+	if x := q.held()[0]; !slices.Equal(x.Way, []string{one}) || x.Missed[0].ID != ask || x.Missed[0].Detail != "" || x.Missed[0].Src != "" || x.Missed[0].At == 0 || x.Since < x.Missed[0].At {
+		t.Errorf("%+v", x)
+	}
+	q.speaks(one, strings.Repeat("é", 700)+" the end")
+	q.holdsUp("at rest", "one locked|push")
+	if x := q.held()[0]; !strings.HasSuffix(x.Said, "é the end") || len([]rune(x.Said)) != maxLastSaid || x.Since != q.session(one).At {
+		t.Errorf("%d since %d: %s", len([]rune(x.Said)), x.Since, x.Said)
+	}
+	q.again()
+	q.holdsUp("after a new start", "one locked|push")
+
+	// New work lifts the lock, and what was missed stays.
+	q.work(one)
+	q.holdsUp("new work", "one busy|push")
+	q.speaks(one, "done")
+	q.holdsUp("its end", "one|push")
+
+	// The same step again: open, answered, or missed once more.
+	q.work(one)
+	ask = q.asks(one, "push")
+	q.holdsUp("asked again")
+	q.later(tenMinutes)
+	q.holdsUp("missed once more", "one busy|push")
+	for _, ok := range []bool{true, false} {
+		q.work(one)
+		if q.answer(one, q.asks(one, "push"), ok) != http.StatusNoContent {
+			t.Fatal("no answer")
+		}
+		q.holdsUp("asked again and answered")
+		q.work(one)
+		q.misses(one, "push")
+		q.holdsUp("and missed later", "one busy|push")
+	}
+	q.misses(one, "mail")
+	q.answer(one, q.asks(one, "look"), true)
+	q.ends(one)
+	q.holdsUp("an answer to another question lifts the lock", "one|push|mail")
+	for _, text := range []string{"a", "b", "c"} {
+		q.work(one)
+		q.misses(one, text)
+	}
+	q.ends(one)
+	q.holdsUp("more than a card shows", "one locked|push|mail|a|and 2")
+
+	q.replies(q.boss, one, "leave it")
+	q.holdsUp("a reply")
+	q.takes(one)
+	q.misses(one, "push")
+	q.speaks(one, "x")
+	q.write(one, "leave it")
+	q.holdsUp("a message there")
+}
+
+// What else holds a session, or ends it, is no lock. The questions stay until a person writes there or
+// puts it away.
+func TestWhatIsNotLocked(t *testing.T) {
+	q := newQuiet(t)
+	begin := func(role string) string {
+		id := q.thread(q.boss, role, "one")
+		q.takes(id)
+		q.misses(id, "push")
+		return id
+	}
+	away := func(id string) { q.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true}) }
+	id := begin("")
+	q.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	q.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	q.holdsUp("stopped", "one|push")
+	away(id)
+	q.holdsUp("put away")
+	q.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": false})
+	q.holdsUp("and back")
+
+	id = begin("")
+	q.speaks(id, "x")
+	q.off()
+	q.holdsUp("its computer is off", "one|push")
+	q.on()
+	q.holdsUp("and on", "one locked|push")
+	away(id)
+
+	id = begin("")
+	q.happen(id, wire.Event{Kind: wire.Done, Text: "a limit"})
+	if _, err := q.s.store.Append(id, wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "c", Kind: wire.Claude, At: 1, Goes: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if q.session(id).Limit == nil {
+		t.Fatalf("no limit: %+v", q.session(id))
+	}
+	q.holdsUp("at a limit", "one|push")
+	away(id)
+
+	id = begin(wire.Lead)
+	q.speaks(id, "x")
+	q.holdsUp("a lead", "one locked|push")
+	for _, x := range []struct{ state, want string }{{"busy", "one locked|push"}, {"done", "one|push"}} {
+		if _, err := q.s.store.Append(id, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "a", State: "done"}, {Text: "b", State: x.state}}}); err != nil {
+			t.Fatal(err)
+		}
+		q.holdsUp("a lead of which the last task is "+x.state, x.want)
+	}
+}
+
+// After too many messages without a person who leads is locked, at each depth and the coordinator
+// itself, and only a person lifts that.
+func TestLockedWithoutAPerson(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	deep := q.thread(lead, wire.Lead, "deep")
+	plain := q.thread(q.boss, "", "plain")
+	q.talks(plain, q.boss)
+	q.holdsUp("a session that leads nothing")
+	q.talks(deep, lead)
+	q.holdsUp("two levels down", "deep locked alone")
+	if x := q.held()[0]; !slices.Equal(x.Way, []string{lead, deep}) || x.Said != "it is so" || x.Since != q.session(deep).At {
+		t.Errorf("%+v", x)
+	}
+	q.again()
+	q.holdsUp("after a new start", "deep locked alone")
+	q.work(deep)
+	q.holdsUp("at work")
+	q.speaks(deep, "x")
+	q.holdsUp("new work does not lift it", "deep locked alone")
+	tasks := func(state string) {
+		if _, err := q.s.store.Append(deep, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "a", State: state}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks("done")
+	q.holdsUp("all its tasks are done")
+	tasks("todo")
+	q.replies(q.boss, deep, "go on")
+	q.ends(deep)
+
+	q.takes(lead)
+	q.misses(lead, "push")
+	q.talks(lead, q.boss)
+	q.takes(deep)
+	q.misses(deep, "mail")
+	q.speaks(deep, "x")
+	q.holdsUp("both reasons, and one that missed something", "lead locked alone|push", "deep locked|mail")
+	q.write(lead, "go on")
+	q.write(deep, "go on")
+	q.holdsUp("a message there")
+
+	q.talks(q.boss, lead)
+	q.holdsUp("the coordinator itself", "coordinator in /w locked alone")
+	if x := q.held()[0]; x.Session != q.boss || x.Way == nil || len(x.Way) != 0 {
+		t.Errorf("%+v", x)
+	}
+	q.write(q.boss, "go on")
+	q.holdsUp("a message there")
+}
+
+// Of a private thread comes out that it waits, and nothing else. What an outside thread asked or
+// said when it was at home does not come out either.
+func TestWhatIsHeldInAPrivateSession(t *testing.T) {
+	n, pc := supervisorNet(t)
+	outside, home := n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
+	turn := func(id string, evs ...wire.Event) {
+		t.Helper()
+		for _, p := range n.srv.store.Pending(id) {
+			n.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(p), OK: true})
+		}
+		n.happen(id, evs...)
+	}
+	miss := func(id, name, text string) {
+		t.Helper()
+		ev := question(name, text)
+		ev.Why = "It wants SECRET"
+		turn(id, ev)
+		if _, err := n.srv.store.Append(id, store.Nobody(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(boss string) (string, []heldThread) {
+		t.Helper()
+		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
+		return strings.TrimSpace(raw), heldIn(t, code, raw)
+	}
+	hidden := n.thread(pc, outside, "", "o", "qwen")
+	miss(hidden, "q", "open SECRET")
+	only := `{"asks":[],"held":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true}],"replies":true}`
+	if raw, _ := get(outside); raw != only {
+		t.Errorf("at work: %s", raw)
+	}
+	turn(hidden, wire.Event{Kind: wire.Text, Text: "SECRET"}, wire.Event{Kind: wire.Done})
+	if raw, _ := get(outside); raw != only {
+		t.Errorf("at rest: %s", raw)
+	}
+
+	open := n.thread(pc, home, "", "o", "qwen")
+	miss(open, "q", "open SECRET")
+	turn(open, wire.Event{Kind: wire.Text, Text: "SECRET"}, wire.Event{Kind: wire.Done})
+	if _, list := get(home); len(list) != 1 || list[0].Private || len(list[0].Missed) != 1 || list[0].Missed[0].Detail != "all of open SECRET" || list[0].Said != "SECRET" || !list[0].Locked {
+		t.Errorf("for a coordinator at home: %+v", list)
+	}
+
+	// New work took it outside, and that is no word of a person.
+	if _, err := n.srv.store.Append(hidden, wire.Event{Kind: wire.User, ID: "out", Text: "go on", From: outside, By: wire.Coordinator, Account: "c", Model: "big"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, list := get(outside)
+	if lacks(t, "outside now", raw, "SECRET"); len(list) != 1 || list[0].Private || len(list[0].Missed) != 0 || list[0].More != 1 || list[0].Said != "" || list[0].Mark == "" {
+		t.Errorf("%+v", list)
+	}
+	miss(hidden, "q2", "ls")
+	turn(hidden, wire.Event{Kind: wire.Text, Text: "It is open"}, wire.Event{Kind: wire.Done})
+	raw, list = get(outside)
+	if lacks(t, "with a question from outside", strings.ReplaceAll(raw, "It wants SECRET", ""), "SECRET"); len(list) != 1 || len(list[0].Missed) != 1 || list[0].Missed[0].Text != "ls" || list[0].More != 1 || list[0].Said != "It is open" {
+		t.Errorf("%+v", list)
+	}
 }
