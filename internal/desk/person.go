@@ -30,12 +30,14 @@ type Person struct {
 	missed bool      // Windows knew of input at the last look that did not come by
 	silent bool      // nobody listens
 	over   bool      // Escape was pressed twice
+	marks  bool      // only input with the mark of Hands is of a program
 }
 
 // touch is one input, as far as anybody hears of it.
 type touch struct {
 	at     time.Time
 	made   bool // by a program
+	marked bool // with the mark of Hands
 	moves  bool // the mouse, and nothing else
 	dx, dy int  // how far, and not where
 	escape bool
@@ -60,6 +62,14 @@ func (p *Person) Last() time.Time {
 // Twice is closed once a person pressed Escape twice.
 func (p *Person) Twice() <-chan struct{} { return p.twice }
 
+// Marked says whether Hands does the work. From then on input that a program made without the
+// mark of Hands counts as a person too: it can be somebody who works here from afar.
+func (p *Person) Marked(only bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.marks = only
+}
+
 // Close ends the listening, and waits until Windows calls nobody any more.
 func (p *Person) Close() { p.stop() }
 
@@ -70,7 +80,7 @@ func (p *Person) saw(x touch) {
 	if x.at.After(p.any) {
 		p.any = x.at
 	}
-	if x.made {
+	if x.made && (x.marked || !p.marks) {
 		return
 	}
 	if x.moves {

@@ -72,6 +72,33 @@ func TestPerson(t *testing.T) {
 		}
 	}
 
+	// With Hands at work only what has its mark is of no person.
+	own := func(x touch) touch { x.made, x.marked = true, true; return x }
+	for _, only := range []bool{true, false} {
+		p := newPerson(time.Time{})
+		p.Marked(only)
+		for _, in := range []touch{own(key(0)), own(down(10 * ms)), own(up(20 * ms)), own(down(30 * ms)), own(move(40*ms, 500, 0))} {
+			p.saw(in)
+		}
+		if !p.Last().IsZero() || twice(p) {
+			t.Errorf("its own input is of a person, with the mark needed %v", only)
+		}
+		p.saw(made(key(50 * ms))[0])
+		if got := !p.Last().IsZero(); got != only {
+			t.Errorf("input of another program is of a person: %v, with the mark needed %v", got, only)
+		}
+		p.saw(touch{at: at(60 * ms), marked: true})
+		if !p.Last().Equal(at(60 * ms)) {
+			t.Error("the mark alone makes it input of a program")
+		}
+		for _, in := range made(down(100*ms), up(110*ms), down(200*ms)) {
+			p.saw(in)
+		}
+		if twice(p) != only {
+			t.Errorf("Escape twice from afar: %v, with the mark needed %v", twice(p), only)
+		}
+	}
+
 	p := newPerson(at(0))
 	if !p.Last().Equal(at(0)) {
 		t.Error("what came before it listened is not of a person")

@@ -2535,7 +2535,7 @@ const WIDE = 'Let this session use the computer', WIDENOT = 'This session asks y
 // wideRow says first what that means, and has the button for it once it is open.
 function wideRow(press, menu) {
   const box = el('div', {class: menu ? 'step' : '', hidden: true}, el('p', {}, 'It can send, delete and buy in every program that is open, and nothing asks you first. It stops when you take this back, or when the session ends.'),
-    el('p', {class: menu ? 'dim sm' : 'sm'}, 'For Enter, Delete and the like DeskDive still wants a click at the computer.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: press}, WIDE)));
+    el('div', {class: 'ops'}, el('button', {class: 'b', onclick: press}, WIDE)));
   const open = el('button', {class: 'b', 'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; open.setAttribute('aria-expanded', String(!box.hidden)) }}, WIDE + '…');
   return el('div', {class: menu ? 'widely' : 'later widely'}, el('div', {class: 'ops'}, open), box);
 }

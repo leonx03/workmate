@@ -7,8 +7,6 @@ import (
 	"unsafe"
 )
 
-var sendInput = user32.NewProc("SendInput")
-
 // onlyThere skips a test that uses the mouse, the keyboard or the screen, but not in the step
 // "The desktop" on the build machine of GitHub: nobody works there, and no other test runs then,
 // which could make the machine so slow that Windows calls too late.
@@ -17,12 +15,6 @@ func onlyThere(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") == "" || os.Getenv("WORKMATE_TEST_DESKTOP") != "1" {
 		t.Skip("this uses the real mouse and keyboard, so it runs on the build machine only, in a step of its own")
 	}
-}
-
-// presses is what a program can send. Windows takes a mouse and a key in the same place.
-type presses struct {
-	kind uint32
-	in   [4]uint64 // begins at 8, as in Windows
 }
 
 func sends(t *testing.T, list ...presses) {

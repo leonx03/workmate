@@ -60,6 +60,9 @@ func newGoing(t *testing.T, wide bool, home string) *going {
 	d.mu.Lock()
 	b.task.person = b.who
 	b.task.wide.Store(wide)
+	if b.task.hands = wide; wide {
+		b.task.driver = breakHands{b.task.driver.(breakDriver), func(w desk.Window) error { return a.handsMay(b.task, w) }, b.who, time.Now()}
+	}
 	b.task.marked = home == "" // as a server of now does it
 	d.gives("s", grant{all: wide, account: "c", program: notesOpen.Program})
 	d.mu.Unlock()
@@ -101,6 +104,25 @@ func (g *going) marks(has bool) {
 	g.task.mu.Lock()
 	defer g.task.mu.Unlock()
 	g.task.marked = has
+}
+
+// before is what a driver had when it said that somebody came. Hands looks before it does a step,
+// and DeskDive has it then.
+func (g *going) before() []string {
+	if g.wide {
+		return nil
+	}
+	return []string{desk.Key}
+}
+
+// anew makes that Hands began just now, so what a person did before that is no reason to pause.
+func (g *going) anew() {
+	g.task.mu.Lock()
+	defer g.task.mu.Unlock()
+	if d, ok := g.task.driver.(breakHands); ok {
+		d.from = time.Now()
+		g.task.driver = d
+	}
 }
 
 func (g *going) steps() (n int) { g.set(func() { n = len(g.did) }); return n }
@@ -147,6 +169,9 @@ func TestGoesOnByItself(t *testing.T) {
 		t.Run(x.name, func(t *testing.T) {
 			eachYes(t, true, func(t *testing.T, begins func(t *testing.T) *going) {
 				g := begins(t)
+				if x.card && g.wide {
+					return // Hands has no card, and gives each answer at once
+				}
 				reasons := g.noting(t)
 				g.set(func() { g.card = x.card })
 				if x.first != nil {
@@ -216,7 +241,7 @@ func TestGivesWay(t *testing.T) {
 			}
 		}
 		g.set(func() {
-			if g.runs != 0 || len(g.did) != 1 || len(out) != 0 {
+			if g.runs != 0 || !slices.Equal(g.did, g.before()) || len(out) != 0 {
 				t.Errorf("while somebody uses the mouse: %d DeskDives more, done %v", g.runs, g.did)
 			}
 			g.starts = func() { g.who.touches() }
@@ -226,7 +251,7 @@ func TestGivesWay(t *testing.T) {
 		if d := time.Since(g.who.Last()); d < deskQuiet || !g.who.Last().After(at) {
 			t.Errorf("it went on %v after the last touch", d)
 		}
-		g.only(desk.Key)
+		g.only(g.before()...)
 	})
 }
 
@@ -253,6 +278,9 @@ func TestStopsInAPause(t *testing.T) {
 			t.Run(name+", "+when, func(t *testing.T) {
 				eachYes(t, true, func(t *testing.T, begins func(t *testing.T) *going) {
 					g := begins(t)
+					if g.wide && name == "Escape for DeskDive" {
+						return // there is none
+					}
 					g.set(func() { g.state = desk.Paused })
 					g.who.touches()
 					if when == starts {
@@ -275,7 +303,7 @@ func TestStopsInAPause(t *testing.T) {
 					if r.OK || !strings.Contains(r.Text, x.why) || g.app.desks.of("s") != nil || still != x.keeps {
 						t.Errorf("task %v, the yes is there: %v, the model hears: %s", g.app.desks.of("s"), still, r.Text)
 					}
-					g.only(desk.Key) // the one that DeskDive had when it paused
+					g.only(g.before()...)
 					g.set(func() {
 						if g.ends != g.runs+1 {
 							t.Errorf("%d DeskDives began, and %d ended", g.runs+1, g.ends)
@@ -321,6 +349,9 @@ func TestEscapeTwiceAlwaysCounts(t *testing.T) {
 func TestAStopJustBeforeItGoesOn(t *testing.T) {
 	eachYes(t, true, func(t *testing.T, begins func(t *testing.T) *going) {
 		g := begins(t)
+		if g.wide {
+			return // there is no DeskDive that can hear it
+		}
 		g.set(func() {
 			g.state = desk.Paused
 			g.at = func(do string) {
@@ -346,6 +377,9 @@ func TestAStopJustBeforeItGoesOn(t *testing.T) {
 func TestASilentDriverIsNoStop(t *testing.T) {
 	eachYes(t, false, func(t *testing.T, begins func(t *testing.T) *going) {
 		g := begins(t)
+		if g.wide {
+			return // Hands always answers
+		}
 		g.drive.Kill()
 		if r := g.hears(g.act(aKey)); !r.OK {
 			t.Errorf("%+v", r)
@@ -376,6 +410,9 @@ func TestAStopDoesNotWaitForAnAnswer(t *testing.T) {
 			} {
 				t.Run(x.name+", "+name, func(t *testing.T) {
 					g := begins(t)
+					if g.wide && x.asked {
+						return // nothing asks Hands before it closes
+					}
 					deskPace = time.Second // looksFast puts it back
 					does, asks, free := make(chan bool, 1), make(chan bool, 9), make(chan bool)
 					defer close(free)
@@ -519,12 +556,19 @@ func TestGoesOnAfterABreak(t *testing.T) {
 						g := begins(t)
 						has(g)
 						g.who.touches() // so there is a pause in which the connection can break
+						g.anew()
 						step := aText
 						if why == stuckNow { // DeskDive is there in this one
 							step = aKey
 							g.set(func() { g.state = desk.Stuck })
 						} else {
-							g.set(func() { g.at = func(string) { g.set(func() { g.front = mailOpen }) } })
+							g.set(func() {
+								g.at = func(do string) {
+									if do == step.Do {
+										g.set(func() { g.front = mailOpen })
+									}
+								}
+							})
 						}
 						out := g.act(step)
 						g.paused(out, why)
@@ -570,6 +614,9 @@ func TestThreeInARowEnds(t *testing.T) {
 			eachYes(t, true, func(t *testing.T, begins func(t *testing.T) *going) {
 				quietFor(t, 40*time.Millisecond)
 				g := begins(t)
+				if g.wide && name == "no answer" {
+					return // Hands always gives one
+				}
 				quietFor(t, 40*time.Millisecond)
 				shade := uint8(0)
 				g.set(func() { g.paints = func() []byte { return drawnAs(shade) } })
@@ -603,6 +650,29 @@ func TestThreeInARowEnds(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestAYesWhileACardWaits: a person lets the session use the computer while DeskDive waits for a
+// click. That step is not done by it, and it can be done again without one.
+func TestAYesWhileACardWaits(t *testing.T) {
+	g := newGoing(t, true, "")
+	enter := deskStep{Do: desk.Key, Keys: []string{"enter"}}
+	g.task.mu.Lock()
+	g.task.hands, g.task.driver = false, g.task.driver.(breakHands).breakDriver
+	g.task.mu.Unlock()
+	g.task.wide.Store(false)
+	g.set(func() { g.card = true })
+	out := g.act(enter)
+	soon(t, "it waits for a click", func() bool { return g.shows() == wire.DeskReview })
+	g.task.wide.Store(true)
+	g.carded.over <- true
+	if r := g.hears(out); !r.OK || !strings.Contains(r.Text, noClicks) || strings.Contains(r.Text, leaveIt) {
+		t.Errorf("the model hears %+v", r)
+	}
+	g.set(func() { g.card = false })
+	if r := g.hears(g.act(enter)); !strings.Contains(r.Text, "Did 1 of 1") || g.hands != 1 {
+		t.Errorf("%d Hands: %+v", g.hands, r)
 	}
 }
 

@@ -239,7 +239,7 @@ const VAULT = 'A-vault-with-a-name-that-is-really-too-long-for-a-phone-and-goes-
 const vaultList = [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}, {id: 'v2', name: VAULT, reads: VAULT + '-2', word: true, tried: NOW, problem: '1Password cannot be reached now; look at the connection and try it again'}, {id: 'v3', name: 'Third'}];
 // wide is a session whose commands go on by themselves, on a computer that it can be let to use as a whole.
 const WIDE = 'Let this session use the computer', WIDENOT = 'This session asks you for commands, so it also asks for each program.';
-const WIDESAYS = ['It can send, delete and buy in every program that is open, and nothing asks you first. It stops when you take this back, or when the session ends.', 'For Enter, Delete and the like DeskDive still wants a click at the computer.', WIDE];
+const WIDESAYS = ['It can send, delete and buy in every program that is open, and nothing asks you first. It stops when you take this back, or when the session ends.', WIDE];
 const ruleHere = d => { const c = d.state.computers[0], f = (c.rights = clone(c.rights)).find(f => f.path === shop); f.who = {...f.who, a1: {...f.who.a1}}; return f.who.a1 };
 const wide = more => d => {
   d.app.desk = {here: true, on: true}; d.state.computers[0].wide = true; Object.assign(ruleHere(d), rule('yes', 'yes', 'yes', 'yes'), {desk: 'ask'});
@@ -6268,7 +6268,7 @@ const states = {
   }},
   'desk-wide-open': {at: 's/s3', data: wide(d => { d.state.sessions[2].state = 'asking' }), talk: wideAsk, act: async p => {
     await p.getByRole('button', {name: WIDE + '…'}).click(); await p.evaluate(() => { state.sessions[2].title += ' now'; draw(); redrawAsks() });
-    const b = p.locator('.ask').getByRole('button', {name: WIDE, exact: true}); await says(p, '.ask', ...WIDESAYS); await b.scrollIntoViewIfNeeded();
+    const b = p.locator('.ask').getByRole('button', {name: WIDE, exact: true}); await says(p, '.ask', ...WIDESAYS); if (/DeskDive|click at/.test(await p.locator('.ask .widely').innerText())) throw new Error('it speaks of a click that nobody has to give'); await b.scrollIntoViewIfNeeded();
     const sent = await wideSends(p, b); if (!/\/answer .*"id":"d1".*"ok":true.*"keep":"computer"/.test(sent) || sent.includes('minutes')) throw new Error('sent: ' + sent);
   }},
   'desk-wide-menu': {at: 's/s3', data: wide(), talk: deskTalk.slice(0, 1), act: async p => {

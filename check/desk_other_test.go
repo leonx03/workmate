@@ -9,3 +9,5 @@ import (
 )
 
 func ownCard(*testing.T, *desk.Driver) {} // DeskDive only runs on Windows
+
+func withHands(*testing.T) {}
