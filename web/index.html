@@ -7341,6 +7341,8 @@ const facts = t => [fact('Tokens in', cached(t)), fact('Tokens out', t.out ? K(t
   fact('Tried again', t.retries ? `${many(t.retries, 'time')}${t.retry ? ', last for ' + t.retry : ''}${t.retryWait >= 1000 ? ', waited ' + span(t.retryWait) : ''}` : ''),
   fact('Longest silence', t.silent >= 6e4 ? span(t.silent) : ''),
   fact('Questions', t.asks ? `${t.asks} to you` : ''), fact('By the rules', [t.allowed && `${t.allowed} allowed`, t.denied && `${t.denied} refused`].filter(Boolean).join(', '))];
+// shortened says how often the model made a summary, and whether what was asked went back to it.
+const shortened = x => x?.times ? [fact('Shortened', many(x.times, 'time')), fact('Question back', [x.atOnce && `${x.atOnce} at once`, x.late && `${x.late} late`, x.not && `${x.not} not`].filter(Boolean).join(', ') + (x.chars ? ` · ${K(x.chars)} characters` : ''))] : [];
 function toolRows(list) {
   const all = list.reduce((n, t) => n + t.ms, 0) || 1;
   return list.length ? [el('h2', {}, 'Tools'), ...list.map(t => meter(t.name, t.ms, all, [many(t.n, 'time'), t.bad && `${t.bad} failed`, t.n > 1 && t.max >= 1000 && 'longest ' + span(t.max)].filter(Boolean).join(' · ')))] : [];
@@ -7400,6 +7402,7 @@ async function openDiagnostics(id, again) {
   show(at, title, 's/' + id, el('h1', {}, s?.title || 'Session'),
     el('p', {class: 'dim sm'}, `${many(r.count, 'turn')}${r.bad ? `, ${r.bad} went wrong` : ''}. Only numbers and names are kept, nothing of what was said.`),
     ...(r.count > 1 && own ? [el('div', {}, ...times(r.total)), el('div', {}, ...facts(r.total)), r.tools.length ? el('div', {}, ...toolRows(r.tools)) : ''] : []),
+    r.shortened?.times ? el('div', {}, ...shortened(r.shortened)) : '',
     el('div', {class: 'ops'}, copyButton(r), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'All models')),
     el('h1', {}, 'Turns'), r.count ? el('div', {}, ...r.turns.map(d => turnCard(d, c))) : el('p', {class: 'dim'}, 'None yet. What a message takes shows here.'), r.count > r.turns.length ? el('p', {class: 'dim sm'}, `The last ${r.turns.length} are shown.`) : '');
 }
@@ -7441,7 +7444,7 @@ async function openFleet() {
       return el('div', {class: 'one'}, el('h2', {}, a?.models?.find(m => m.id === f.model)?.name || f.model || 'Usual model'), el('p', {class: 'dim sm'}, `${a?.name || 'an account that is gone'} · ${c.name}`),
         fact('Turns', `${f.turns}, in ${many(f.sessions, 'session')}`),
         bad.length ? el('div', {class: 'tm two bad'}, el('span', {}, 'Went wrong'), el('span', {}, bad.map(([w, n]) => `${n}× ${(WHY[w] || WHY.other)[0]}`).join(', '))) : '',
-        fact('Usual turn', f.median ? span(f.median) : ''), fact('Slow turn', f.slow ? span(f.slow) + ' or more, one in ten' : ''), fact('First sign', f.first ? 'after ' + span(f.first) : ''), ...facts(f.total).slice(0, 4));
+        fact('Usual turn', f.median ? span(f.median) : ''), fact('Slow turn', f.slow ? span(f.slow) + ' or more, one in ten' : ''), fact('First sign', f.first ? 'after ' + span(f.first) : ''), ...facts(f.total).slice(0, 4), ...shortened(f.shortened));
     }) : [el('p', {}, 'No turns yet. Send a message in a session, and what it took shows here.')]),
     list.length ? el('div', {class: 'ops'}, copyButton(list)) : '');
 }
