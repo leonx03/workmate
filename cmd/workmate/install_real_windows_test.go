@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/server"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -217,6 +219,7 @@ func TestRealInstall(t *testing.T) {
 	step(t, "an update in that place", func(t *testing.T) {
 		c.press(t, "Work here")
 		c.title(t, "Where is your work?")
+		c.linked(t)
 		cmd := exec.Command(filepath.Join(c.built, "workmate-update.exe"), "-app", c.program, "-new", filepath.Join(c.next, programFile), "-apart")
 		out, err := c.does(t, cmd)
 		t.Logf("%s", out)
@@ -491,6 +494,16 @@ func (c *computer) worksIn(t *testing.T, folder string) {
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// linked waits until the app is linked to the server that it is itself, as that says to an update.
+// The page is there before, and an update that begins too soon is refused.
+func (c *computer) linked(t *testing.T) {
+	t.Helper()
+	c.until(t, "the app is linked", func() bool {
+		var now server.UpdateState
+		return server.AskAdmin(server.AdminSocket(filepath.Join(c.data, "server")), http.MethodGet, "/update", &now) == nil && len(now.Apps) == 1
+	})
 }
 
 func quoted(text string) []byte { b, _ := json.Marshal(text); return b }
