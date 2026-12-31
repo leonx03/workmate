@@ -32,14 +32,22 @@ func sends(t *testing.T, list ...presses) {
 	}
 }
 
-func mouseBy(dx, dy int32) (out presses) {
+// mouseTo brings the mouse to a pixel of the first screen. How far a move goes that says only
+// how much is up to Windows: a small one can come to nothing.
+func mouseTo(x, y int) presses {
+	wide, _, _ := sizeOf.Call(0)
+	high, _, _ := sizeOf.Call(1)
+	return mouse(int32(x*65536/int(wide)+1), int32(y*65536/int(high)+1), 0x8001)
+}
+
+func mouse(dx, dy int32, how uint32) (out presses) {
 	*(*struct {
 		dx, dy      int32
 		data, flags uint32
 	})(unsafe.Pointer(&out.in)) = struct {
 		dx, dy      int32
 		data, flags uint32
-	}{dx, dy, 0, 1}
+	}{dx, dy, 0, how}
 	return out
 }
 
@@ -70,7 +78,8 @@ func TestWindowsPerson(t *testing.T) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
-				t.Fatal("not in time: " + what)
+				t.Errorf("not in time: %s; Windows knows of input at %v", what, Used())
+				return
 			}
 		}
 	}
@@ -93,7 +102,7 @@ func TestWindowsPerson(t *testing.T) {
 	h := &hooks{}
 	p := listens(h)
 	was, at := p.Last(), time.Now()
-	sends(t, mouseBy(100, 100), keyPress(f24, false), keyPress(f24, true), keyPress(escapeKey, false), keyPress(escapeKey, true), keyPress(escapeKey, false), keyPress(escapeKey, true))
+	sends(t, mouseTo(300, 300), mouseTo(400, 400), keyPress(f24, false), keyPress(f24, true), keyPress(escapeKey, false), keyPress(escapeKey, true), keyPress(escapeKey, false), keyPress(escapeKey, true))
 	in("Windows calls", func() bool { return came(p, at) })
 	time.Sleep(5 * looksEvery) // so it also compared
 	if !p.Last().Equal(was) {
@@ -135,17 +144,22 @@ func TestWindowsPerson(t *testing.T) {
 	}
 	listening.Range(func(any, any) bool { t.Error("a thread still listens"); return false })
 
-	mouse, key := madeMouse, madeKey
+	wasMouse, wasKey := madeMouse, madeKey
 	madeMouse, madeKey = 0, 0
 	p = listens(&hooks{})
-	t.Cleanup(func() { p.Close(); madeMouse, madeKey = mouse, key })
+	t.Cleanup(func() { p.Close(); madeMouse, madeKey = wasMouse, wasKey })
 	was, at = p.Last(), time.Now()
-	sends(t, mouseBy(2, 0))
+	sends(t, mouseTo(402, 400))
 	in("the small move", func() bool { return came(p, at) })
 	if time.Sleep(3 * looksEvery); !p.Last().Equal(was) {
 		t.Error("a mouse that hardly moves counts as a person")
 	}
-	for name, x := range map[string][]presses{"a move": {mouseBy(-100, 0)}, "a key": {keyPress(f24, false), keyPress(f24, true)}} {
+	time.Sleep(moment)
+	was, at = p.Last(), time.Now()
+	sends(t, mouse(1, 0, 1)) // Windows decides what comes of this, so it is only told
+	time.Sleep(5 * looksEvery)
+	t.Logf("less than a pixel: Windows calls %v, knows of input %v later, a person %v", came(p, at), Used().Sub(at), !p.Last().Equal(was))
+	for name, x := range map[string][]presses{"a move": {mouseTo(300, 400)}, "a key": {keyPress(f24, false), keyPress(f24, true)}} {
 		time.Sleep(moment)
 		at = time.Now()
 		sends(t, x...)
