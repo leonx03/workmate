@@ -558,6 +558,139 @@ func TestTheWordsOfAMark(t *testing.T) {
 
 // Nothing that goes to a model tells of a mark. The same conversation with a step in each
 // place that says nothing gives every word the same.
+// asksList asks for the list of what waits, as the app does for the tool of a coordinator.
+func (q *quiet) asksList(id string) (int, string) {
+	q.t.Helper()
+	return q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: id, Do: "waiting"})
+}
+
+func (q *quiet) showed(id string) (list []wire.Event) {
+	q.s.store.Walk(id, func(ev wire.Event) {
+		if ev.Kind == wire.Showed {
+			list = append(list, ev)
+		}
+	})
+	return list
+}
+
+// The answer is the same, letter for letter, whatever waits, also if nothing does or it is private.
+func TestTheAnswerWhenTheListShows(t *testing.T) {
+	want := ""
+	for what, waits := range map[string]func(q *quiet){
+		"nothing": func(q *quiet) {},
+		"much": func(q *quiet) {
+			for _, name := range []string{"SECRETONE", "SECRETTWO"} {
+				one := q.thread(q.boss, "", name)
+				q.takes(one)
+				q.misses(one, "SECRETPUSH")
+				q.speaks(one, "SECRETWORDS?")
+				q.work(one)
+				q.asks(one, "SECRETMAIL")
+			}
+			q.talks(q.thread(q.boss, wire.Lead, "SECRETLEAD"), q.boss)
+		},
+		"something private": func(q *quiet) {
+			q.l.hello.Accounts = append(q.l.hello.Accounts, wire.Account{ID: "o", Kind: wire.Own, SignedIn: true, Models: []wire.Model{{ID: "m"}}})
+			one := q.thread(q.boss, "", "SECRETONE")
+			q.takes(one)
+			q.speaks(one, "x")
+			if _, err := q.s.store.Append(one, wire.Event{Kind: wire.User, ID: "own", Text: "SECRET", From: q.boss, By: wire.Coordinator, Account: "o", Model: "m", Own: true}); err != nil {
+				t.Fatal(err)
+			}
+			q.takes(one)
+			q.misses(one, "SECRETPUSH")
+			if list := q.held(); len(list) != 1 || !list[0].Private {
+				t.Fatalf("%+v", list)
+			}
+		},
+	} {
+		q := newQuiet(t)
+		waits(q)
+		q.ends(q.boss)
+		q.write(q.boss, "how are things?")
+		for busy(q.session(q.boss)) && len(q.s.store.Pending(q.boss)) > 0 {
+			q.takes(q.boss)
+		}
+		code, text := q.asksList(q.boss)
+		if code != http.StatusOK || strings.Contains(text, "SECRET") || !strings.Contains(text, "Workmate shows the user here all that waits for them, with buttons. Do not repeat it, and do not guess what is in it. Say only how the rest is.") {
+			t.Errorf("%s: %d %s", what, code, text)
+		}
+		if want == "" {
+			want = text
+		} else if text != want {
+			t.Errorf("%s: %s\nand not\n%s", what, text, want)
+		}
+		if list := q.showed(q.boss); len(list) != 1 || !reflect.DeepEqual(list[0], wire.Event{Seq: list[0].Seq, At: list[0].At, Kind: wire.Showed}) {
+			t.Errorf("%s: %+v", what, list)
+		}
+	}
+}
+
+// The list only shows in a turn in which a person wrote something, and once in each.
+func TestWhenTheListShows(t *testing.T) {
+	q := newQuiet(t)
+	one := q.thread(q.boss, "", "one")
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	q.write(lead, "how are things?")
+	q.takes(lead)
+	for what, id := range map[string]string{"a lead": lead, "an ordinary session": one, "none": "nothing"} {
+		if code, text := q.asksList(id); code == http.StatusOK || strings.Contains(text, "shows the user") {
+			t.Errorf("%s: %d %s", what, code, text)
+		}
+	}
+	if code, _ := q.do("phone", "POST", "/api/app/lead", wire.SupervisorAsk{Session: q.boss, Do: "waiting"}); code == http.StatusOK {
+		t.Error("a phone may ask it")
+	}
+	is := func(what string, want int, shows bool) {
+		t.Helper()
+		code, text := q.asksList(q.boss)
+		if n := len(q.showed(q.boss)); code != http.StatusOK || n != want || strings.Contains(text, "shows the user here") != shows {
+			t.Errorf("%s: %d steps, %d %s", what, n, code, text)
+		}
+	}
+	is("in the turn of the first message", 1, true)
+	is("twice in a turn", 1, true)
+	q.again()
+	is("and after a new start", 1, true)
+	q.speaks(q.boss, "all is well")
+	if code, text := q.asksList(q.boss); code == http.StatusOK || len(q.showed(q.boss)) != 1 {
+		t.Errorf("at rest: %d %s", code, text)
+	}
+
+	q.takes(one)
+	q.speaks(one, "it is done")
+	q.takes(q.boss)
+	is("in the turn of a report", 1, false)
+	q.speaks(q.boss, "good")
+	q.write(q.boss, "how are things?")
+	q.takes(q.boss)
+	is("asked again", 2, true)
+
+	// With a press a person wrote nothing.
+	q.talks(q.boss, lead)
+	if code, why := q.goOn("phone", q.boss, q.card(q.boss).Mark); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	q.takes(q.boss)
+	is("in the turn of a press", 2, false)
+	if x := q.session(q.boss); !busy(x) {
+		t.Errorf("%+v", x)
+	}
+}
+
+// Only the server makes this step, and only with the tool.
+func TestNobodyElseShowsTheList(t *testing.T) {
+	q := newQuiet(t)
+	was := q.session(q.boss).Last
+	q.happen(q.boss, wire.Event{Kind: wire.Showed}, wire.Event{Kind: wire.Showed, Text: "x"})
+	for _, peer := range []string{"phone", "pc"} {
+		q.do(peer, "POST", "/api/sessions/"+q.boss+"/messages", map[string]any{"kind": wire.Showed})
+	}
+	if x := q.session(q.boss); len(q.showed(q.boss)) != 0 || x.Last != was {
+		t.Errorf("%+v", x)
+	}
+}
+
 func TestTheModelNeverSeesAMark(t *testing.T) {
 	when := regexp.MustCompile(`\d{4}-\d\d-\d\d \d\d:\d\d|\d+ (seconds?|minutes?) ago`)
 	const boss, thread = "bossbossboss", "threadthread"
@@ -572,7 +705,9 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 		add := func(evs ...wire.Event) {
 			for _, ev := range evs {
 				between := wire.Event{Kind: wire.Measured}
-				if n++; marks {
+				if n++; marks && n%5 == 4 {
+					between = wire.Event{Kind: wire.Showed}
+				} else if marks {
 					between = wire.Event{Kind: wire.Asked, Asked: &wire.AskMark{Session: kid, ID: "SECRETASK", Seq: 3, How: []string{"", wire.AskApproved, wire.AskLeft}[n%3], By: "SECRETPHONE"}}
 					if n%2 == 0 {
 						between = wire.Event{Kind: wire.Told, Text: "SECRETASK", Told: &wire.ReplyMark{Session: kid, Seq: 2, End: 4, How: []string{"", wire.ReplyDone, wire.ReplyUndone}[n%3]}}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -498,6 +499,26 @@ func (s *Server) lastSaid(x wire.Session) string {
 		before = evs[0].Seq
 	}
 	return ""
+}
+
+const showWaiting = "show_waiting"
+
+// superviseWaiting shows the user what waits for them, in the conversation of the coordinator that they
+// ask. All that its model hears is whether they wrote something in this turn. It never hears whether
+// something waits: the answer does not hang on that, so this may not look at it.
+func (s *Server) superviseWaiting(me wire.Session) (wire.SupervisorAnswer, error) {
+	if me.Role != wire.Coordinator {
+		return wire.SupervisorAnswer{}, errors.New("only a coordinator shows what waits for the user")
+	}
+	evs, is, err := s.store.Show(me.ID)
+	if err != nil {
+		return wire.SupervisorAnswer{}, errStorage
+	}
+	if !is {
+		return wire.SupervisorAnswer{Text: "Workmate shows nothing now, because the user wrote nothing in this turn. They see it once they ask."}, nil
+	}
+	s.pushEvents(me.ID, evs)
+	return wire.SupervisorAnswer{Text: "Workmate shows the user here all that waits for them, with buttons. Do not repeat it, and do not guess what is in it. Say only how the rest is."}, nil
 }
 
 // waitsUnder tells a page what waits under a coordinator, the oldest first.

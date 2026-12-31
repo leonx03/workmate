@@ -24,7 +24,7 @@ const lookBack = "look_back"
 // ownUse is the use of a tool that is not told: it is a search in the conversation, or
 // what came of it is a step of its own.
 func ownUse(name string) bool {
-	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser
+	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser || name == showWaiting
 }
 
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")

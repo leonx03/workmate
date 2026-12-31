@@ -127,6 +127,8 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		return s.superviseChoice(me, l, q)
 	case "nothing":
 		return s.superviseNothing(me, q)
+	case "waiting":
+		return s.superviseWaiting(me)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)

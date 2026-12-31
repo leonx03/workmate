@@ -341,6 +341,11 @@ type AnswerTo struct {
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
 
+// Showed is the place in the conversation of a Coordinator where a person asked what waits for them: a
+// page draws the list there. It says nothing else, and holds nothing of what waited. Only the server
+// makes this step, and no model gets it.
+const Showed = "showed"
+
 // Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
 // user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
 // and only the server makes this step. No model gets it, and nothing of the turn changes.
@@ -737,7 +742,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), waiting (the user sees what waits for them), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
