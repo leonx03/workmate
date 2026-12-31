@@ -826,11 +826,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
-		later := false  // something stays that another try can remove
-		behind := false // and so does its copy, because of a link
+		later := false // something stays that another try can remove
 		clean := func(err error) {
-			behind = behind || errors.Is(err, git.ErrLink)
-			later = later || behind || errors.Is(err, errLater)
+			later = later || errors.Is(err, errLater)
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
@@ -867,13 +865,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if later {
 			// Without an answer the server asks again, and after a new start of
 			// the app that counts. A copy on this computer had its turn: what
-			// stays of it holds work, but not if a link was in the way.
+			// stays of it holds work.
 			if w.Box == "" {
-				a.works.change(c.Session, func(w *work) {
-					if w.Folder = folder; !behind {
-						w.Dir, w.Copies = "", nil
-					}
-				})
+				a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
 			}
 			return
 		}

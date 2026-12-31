@@ -352,6 +352,9 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	} else if err := errors.Join(a.moves.around(x.Path), a.moves.around(x.Dir)); err != nil {
 		return x, err
 	}
+	if err := git.Plain(x.Dir); err != nil {
+		return x, fmt.Errorf("nothing is put back: %w", err)
+	}
 	if _, err := os.Lstat(x.Path); err == nil {
 		return x, errors.New("there is something else at " + x.Path + " now; rename that first")
 	}

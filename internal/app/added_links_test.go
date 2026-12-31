@@ -349,37 +349,50 @@ func TestDeletingASessionBehindALink(t *testing.T) {
 	}
 }
 
-// A session that is deleted while there is a link in place of the folder of Workmate is not
-// forgotten: once that is a normal folder again, its copy and its branch go too.
-func TestDeletingASessionWaitsForItsFolder(t *testing.T) {
-	name, branch := ownBranch(addedTo)
-	for kind, leads := range links() {
-		t.Run(kind, func(t *testing.T) {
+// Clearing up one session leaves what git knows of another one, also while the folder with
+// their copies is away.
+func TestDeletingASessionLeavesTheCopyOfAnother(t *testing.T) {
+	const second = "secondsession"
+	ways := links()
+	ways["nothing"] = nil
+	for kind, leads := range ways {
+		t.Run(kind+" in its place", func(t *testing.T) {
 			a, repo, other := serving(t, "hello"), repository(t), t.TempDir()
 			a.LinkFolder(repo)
-			dir, err := a.place(t.Context(), wire.Command{Session: addedTo, Folder: repo, Account: "c", Place: wire.Direct})
-			if err != nil {
-				t.Fatal(err)
+			at := map[string]string{}
+			for _, session := range []string{addedTo, second} {
+				a.works.change(session, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
+				dir, err := a.place(t.Context(), wire.Command{Session: session, Folder: repo, Account: "c", Place: wire.Direct})
+				if err != nil {
+					t.Fatal(err)
+				}
+				at[session] = dir
 			}
-			a.works.change(addedTo, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
-			forget := func() { // the second time as after a new start of the app
+			dir := at[second]
+			gitIn(t, dir, "checkout", "-q", "--detach")
+			gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "on no branch")
+			putFile(t, filepath.Join(dir, "staged.txt"))
+			gitIn(t, dir, "add", "staged.txt")
+			holds := func() string {
+				return gitIn(t, dir, "log", "--format=%H %s") + gitIn(t, dir, "status", "--porcelain") + gitIn(t, dir, "ls-files", "--stage")
+			}
+			was := holds()
+
+			forget := func() {
 				a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: addedTo, ID: "f"})
 				a.works.pending.Wait()
 			}
 			mark, moved := filepath.Join(repo, ".workmate"), filepath.Join(other, "moved")
 			ok(t, os.Rename(mark, moved))
-			leads(t, moved, mark)
-			forget()
-			isThere(t, true, filepath.Join(moved, name, ".git"))
-			ok(t, os.Remove(mark))
-			ok(t, os.Rename(moved, mark))
-			forget()
-			isThere(t, false, dir)
-			if left := gitIn(t, repo, "branch", "--list", branch); left != "" {
-				t.Errorf("its branch is still there: %s", left)
+			if leads != nil {
+				leads(t, moved, mark)
+				forget()
+				ok(t, os.Remove(mark))
 			}
-			if w := a.works.get(addedTo); w.Folder != "" {
-				t.Errorf("it is still known: %+v", w)
+			forget() // as at the next start of the app, before the folder is back
+			ok(t, os.Rename(moved, mark))
+			if now := holds(); now != was {
+				t.Errorf("the other copy holds\n%s\nand it was\n%s", now, was)
 			}
 		})
 	}
@@ -407,6 +420,10 @@ func TestDeletingAFolderFollowsNoLink(t *testing.T) {
 				ok(t, os.Rename(at, filepath.Join(other, "in")))
 				leads(t, filepath.Join(other, "in"), at)
 				was := allIn(t, other)
+				if _, err := a.PutBack(gone[0].ID); !errors.Is(err, git.ErrLink) {
+					t.Errorf("put back: %v", err)
+				}
+				isThere(t, false, deep)
 				if err := a.RemoveDeleted(gone[0].ID); !errors.Is(err, git.ErrLink) {
 					t.Errorf("removed for good: %v", err)
 				}
