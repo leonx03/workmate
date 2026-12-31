@@ -371,7 +371,8 @@ type updater struct {
 }
 
 var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute,
-	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond, Tidy: 5 * time.Second, Offer: 20 * time.Millisecond, Start: time.Minute}
+	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond, Tidy: 5 * time.Second, Offer: 20 * time.Millisecond, Start: time.Minute,
+	Mend: usualTimes.Mend} // without it each app looks at that all the time
 
 // looking is quick, with sessions that look at their long work.
 func looking() updateTimes {
