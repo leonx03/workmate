@@ -196,6 +196,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 @media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}.now>i{grid-area:1/3/3;align-self:center}
 .run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
+.belows{list-style:none;margin:0 0 10px;padding:0}.belows li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;align-items:baseline;padding:6px 0;border-top:1px solid var(--line)}.belows b{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.belows small{grid-column:1/-1;color:var(--dim)}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
 .m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px 0 2px var(--bg),0 -8px 0 2px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -4224,7 +4225,7 @@ function headNow(s, h) {
   const key = isOff(next) && runKey(next, true, ' model'); ses.start.hidden = !key; ses.start.replaceChildren(key || '');
   lookUnder(); ses.gauge.fill(s); ses.showFit(); showNow(); drawUp(s);
   mend(h, [el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
-      s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
+      isBusy(s) || s.compacting || leadsWork(s) ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => s.role === LEAD && stopsOf(s.id).length ? askBelow(s.id) : attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     supervisorTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + (s.apart ? nameOf(c) : c.name)), el('span', {}, whereOf(s)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), deskBar(s), unheard(s)]);
@@ -4477,20 +4478,103 @@ const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer
 // linked, and its supervisor is not in the list.
 function putAway(id) {
   const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = astray(s), stuck = away && loose && !supervisorIn(s);
+  const others = () => s.role === LEAD && !away && belowOf(id).some(inLists), asks = others();
   const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
-  const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
+  const archive = el('button', {class: 'b main', disabled: busy && !asks, onclick: () => others() ? (box.close(), askBelow(id, true)) : attempt(async () => {
     await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go(upTo());
   }, archive)}, away ? 'Take back' : 'Archive');
   const files = s.apart ? `If its folder is empty, that goes too${c.online ? '' : ', once that computer is back'}. With something in it, it stays: ${s.folder}. Settings shows which ones stayed.` : !s.branch ? 'The files in the folder stay.' : `Its copy of the folder on ${c.name} goes too${c.online ? '' : ', once that computer is back'}. If work in it is not committed and pushed, the copy stays there, in .workmate/${id.slice(0, 8)}.`;
   const remove = el('button', {class: 'b', disabled: busy || !mayWipe(), onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), wideKey(s, () => box.close()), ...quietKey(() => box.close(), id), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), wideKey(s, () => box.close()), ...quietKey(() => box.close(), id), busy ? el('p', {}, asks ? 'This thread is still at work. Archive asks whether to stop it. To delete it, stop it first.' : s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
     stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (mayWipe() ? files : alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
+}
+// ---- Stop and Archive with the sessions below ----
+// A lead can take the sessions below it along, at every depth. The server does for each what it does when
+// somebody presses it there. Which ones a Stop is about, and which it cannot reach, goes as in its stopBelow.
+const belowOf = id => { const ids = [id]; for (const up of ids) for (const x of state.sessions) if (x.parent === up && !ids.includes(x.id)) ids.push(x.id); return ids.slice(1).map(rowOf) };
+const isBusy = s => s.state === 'running' || s.state === 'asking';
+const inLists = s => !s.archived || isBusy(s);
+const stopsOf = id => belowOf(id).filter(s => isBusy(s) || s.limit || s.landings?.length);
+const stopReaches = s => computer(s.computer).online || !!(s.parked || s.limit || s.landings?.length);
+const leadsWork = s => s.role === LEAD && stopsOf(s.id).some(stopReaches);
+const holdsUp = s => isBusy(s) && (computer(s.computer).online || !!s.parked); // the server archives none of these
+let belowBox = null, restFor = 20000; // an agent gets half of that to end its turn
+// askBelow asks whether Stop or Archive is about all of them or only about this thread. It counts by the rows
+// of now, and says so if anything did not go as asked: in the box, or on top once that was closed.
+function askBelow(id, away) {
+  // since is when the box or an answer in it changed: a press right after that was meant for what stood there before. Cancel and Escape always work.
+  let step = 'ask', title = '', text = '', about = [], says = null, keys = '', since = performance.now();
+  const early = () => performance.now() - since < 500;
+  const head = el('h2', {id: 'belowhead', tabindex: '-1', style: 'outline:none', 'aria-live': 'polite'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), body = el('div'), ops = el('div', {class: 'ops'}), shut = el('button', {class: 'b shut', onclick: () => { if (step === 'ask' || !early()) box.close() }});
+  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'belowhead', onclick: e => e.target === box && !early() && box.close(), onclose: () => {
+    box.remove(); if (belowBox === box) belowBox = null;
+    if (document.activeElement === document.body) $('head')?.querySelector('[aria-label=Stop], [aria-haspopup=dialog]')?.focus({preventScroll: true}); // the one that was pressed was drawn anew
+  }}, head, wrong, body, ops, shut);
+  const why = s => { const c = computer(s.computer); return c.online ? 'It could not be reached.' : `${nameUp(c)} is ${notThere(c)}.` };
+  const line = says => s => el('li', {}, el('b', {}, called(s)), status(s, secret(s)), says ? el('small', {}, says(s)) : null);
+  const list = (all, says, most = 3) => all.length ? el('ul', {class: 'belows'}, ...all.slice(0, most).map(line(says)), all.length > most ? el('li', {class: 'dim'}, `${all.length - most} more`) : null) : null;
+  const names = all => { const l = [...all.slice(0, 3).map(called), ...all.length > 3 ? [`${all.length - 3} more`] : []], end = l.pop(); return l.length ? `${l.join(', ')} and ${end}` : end || 'a session' }; // a title can have a comma of its own
+  const p = (text, dim) => el('p', {class: dim ? 'dim sm' : ''}, text), key = (k, text, main) => el('button', {class: main ? 'b main' : 'b', 'data-k': k, onclick: press(k === 'all')}, text);
+  const people = both => [rowOf(id), ...both ? belowOf(id) : []].filter(Boolean), unseen = both => people(both).filter(s => isBusy(s) && !holdsUp(s)); // nobody knows whether these still work
+  // asks gives what stands in the box as long as nothing was pressed: the title, what is under it, and the buttons.
+  const asks = {
+    stop(self) {
+      const all = stopsOf(id), can = all.filter(stopReaches), off = all.filter(s => !stopReaches(s)), n = can.length, goes = isBusy(self) || self.compacting || self.limit;
+      return [n ? `Stop the ${n > 1 ? n + ' sessions' : 'session'} below too?` : goes ? 'Stop this thread?' : off.length ? 'Nothing can be stopped now' : 'Nothing is at work any more',
+        [list(can), off.length ? p('Stop cannot reach what is below here, so the work there may go on.') : null, list(off, why), n || goes ? p('A thread that you stopped waits for a message of yours. Files, commits and pull requests stay as they are.', true) : null],
+        n ? [key('all', `All ${n + 1}`, true), key('one', 'Only this one')] : goes ? [key('one', 'Stop this thread', true)] : []];
+    },
+    archive(self) {
+      const all = belowOf(id).filter(inLists), n = all.length, off = unseen(true), stops = people(true).some(holdsUp) ? 'Stop and archive all' : 'All', only = holdsUp(self) ? 'Stop and archive only this one' : 'Only this one';
+      return [n ? `Archive the ${n > 1 ? n + ' sessions' : 'session'} below too?` : 'Archive this thread?',
+        [list(all.filter(s => !off.includes(s)).sort((a, b) => holdsUp(b) - holdsUp(a))), off.length ? p('Workmate cannot reach what is below here, so the work there may go on. Then it shows in the lists again.') : null, list(off, why),
+          p((n ? 'With only this one, the others stay as they are, under their own folder. ' : '') + 'Everything stays, and you can take each back in Settings, under Archived sessions.', true)],
+        [n ? key('all', `${stops} ${n + inLists(self)}`, true) : '', key('one', n ? only : holdsUp(self) ? 'Stop and archive' : 'Archive', !n)]];
+    }};
+  box.fill = () => {
+    const self = rowOf(id); if (!self) return box.close(); // it was deleted
+    const [now, kids, all] = step === 'ask' ? asks[away ? 'archive' : 'stop'](self) : step === 'rests' ? [title, [list(people(text).filter(holdsUp)), p('Nothing is archived yet. That comes once all of them are at rest.')], []] : [title, [text ? p(text) : null, list(about.map(id => rowOf(id)).filter(Boolean), says, 99)], []];
+    if (head.textContent !== now) head.textContent = now;
+    body.replaceChildren(...kids.filter(Boolean)); mend(ops, all); ops.hidden = !ops.children.length;
+    shut.textContent = step === 'rests' ? 'Do not archive' : step === 'ask' && ops.children.length ? 'Cancel' : 'Close';
+    const said = ops.textContent; if (keys && said && said !== keys) since = performance.now(); keys = said;
+  };
+  const to = (s, ...more) => { [title = '', text = '', about = [], says = null] = more; step = s; since = performance.now(); if (s !== 'ask') { wrong.hidden = true; keys = '' } if (box.isConnected) { box.fill(); head.focus() } };
+  // What somebody has to know shows on top if the box is gone.
+  const tell = says => { if (!box.isConnected) return note(says); wrong.textContent = says; to('ask'); wrong.hidden = false };
+  const ends = (title, text, left, says) => box.isConnected ? to('end', title, text, left, says) : note(`${title}: ${names(left.map(id => rowOf(id)).filter(Boolean))}. ${text}`);
+  const failed = (e, done) => tell((isLost(e) || e.status >= 500 ? `It is not known whether all of them were ${done}. ` : `Nothing was ${done}. `) + sentence(e.message));
+  const until = async (f, ms, shut) => { for (let n = ms / 100; n > 0 && (shut || box.isConnected) && !f(); n--) await new Promise(r => setTimeout(r, 100)); return f() };
+  const OLDER = 'The server is older than this page, and does this for one session at a time.';
+  const press = both => async () => {
+    if (step !== 'ask' || early()) return;
+    const known = new Set(unseen(true).map(s => s.id)), gone = all => tell(`Nothing was archived. This could not be reached: ${names(all)}.`), post = (what, q) => call('POST', `/api/sessions/${id}/${what}`, q);
+    if (!away || people(both).some(holdsUp)) {
+      to('sends', away ? 'Stopping, then archiving…' : 'Stopping…'); let r;
+      try { r = await post('stop', both ? {below: true} : undefined) } catch (e) { return failed(e, away ? 'archived' : 'stopped') }
+      if (both && !r?.left) return ends('Only this thread was stopped', `${away ? 'The others go on, and nothing was archived. ' : 'The others go on. '}${OLDER} Stop each of them there.`, stopsOf(id).map(s => s.id));
+      const left = r?.left || [], fresh = left.filter(id => !known.has(id));
+      if (!away) return left.length ? ends('Not all of them were stopped', 'The work there may go on.', left, why) : box.close();
+      if (fresh.length) return gone(fresh.map(id => rowOf(id)).filter(Boolean));
+      to('rests', 'Stopping, then archiving…', both); const rest = await until(() => !people(both).some(holdsUp), restFor);
+      if (!box.isConnected) return note('Nothing was archived. What was stopped stays stopped.');
+      const dropped = unseen(both).filter(s => !known.has(s.id)); if (dropped.length) return gone(dropped); // its computer went off meanwhile
+      if (!rest) return tell(`Nothing was archived. This did not come to rest: ${names(people(both).filter(holdsUp))}.`);
+    }
+    to('sends', 'Archiving…'); const all = people(both).map(s => s.id), stay = () => all.filter(id => rowOf(id) && !rowOf(id).archived);
+    try { await post('archive', {ok: true, ...both && {below: true}}) } catch (e) { return failed(e, 'archived') }
+    // An older server only takes the thread itself, and says nothing of the others.
+    if (both && !await until(() => !stay().length, restFor / 4, true)) return stay().includes(id) ? ends('Not known yet', 'The server took it, but this page did not hear yet that these were archived.', stay()) : ends('Only this thread was archived', `${OLDER} Archive each of them there.`, stay());
+    if (box.isConnected) box.close(); else note(both ? 'All of them were archived.' : 'The thread was archived.');
+    if (ses?.id === id) go(upTo());
+  };
+  document.body.append(box); box.fill(); box.showModal(); head.focus();
 }
 // quietKey is the way to the turns that a coordinator found to have nothing for the user.
 function quietKey(shut, id) {
@@ -8374,6 +8458,7 @@ const on = {
     const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow(); lookUnder(true) }
+    belowBox?.fill();
     });
   },
   session(s) {
@@ -8384,7 +8469,7 @@ const on = {
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
     if (went) { forgets(); redrawAsks() } if (went || held) lookBelow();
     needs([s]); learnsJoins(s);
-    drawList(); drawHead(); if (view === 'archived') openPast(); if (naming?.at === view) naming.fill(); keep('state', state);
+    drawList(); drawHead(); belowBox?.fill(); if (view === 'archived') openPast(); if (naming?.at === view) naming.fill(); keep('state', state);
   },
   update(u) { update = u; keeps(drawUpdate) }, // that stands above it
   keys() { readKeys() },
