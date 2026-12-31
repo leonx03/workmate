@@ -676,6 +676,74 @@ func TestAYesWhileACardWaits(t *testing.T) {
 	}
 }
 
+// dives gives a wide task the DeskDive that it had before its yes for the computer.
+func (g *going) dives() {
+	g.task.mu.Lock()
+	defer g.task.mu.Unlock()
+	g.task.hands, g.task.driver = false, g.task.driver.(breakHands).breakDriver
+}
+
+// TestATouchBeforeHandsCounts: Hands takes the place of a DeskDive just after a person used the
+// mouse. It knows nothing of that itself.
+func TestATouchBeforeHandsCounts(t *testing.T) {
+	g := newGoing(t, true, "")
+	g.dives()
+	g.who.touches()
+	out := g.act(aKey)
+	g.paused(out, "")
+	g.goneOn(out, 1)
+	g.only()
+	if d := time.Since(g.who.Last()); d < deskQuiet {
+		t.Errorf("it went on %v after the touch", d)
+	}
+}
+
+// TestHandsLetGoInAPauseAtTheirStart: a person comes just as Hands takes the place of a DeskDive.
+func TestHandsLetGoInAPauseAtTheirStart(t *testing.T) {
+	g := newGoing(t, true, "")
+	g.dives()
+	g.task.wide.Store(false) // that yes comes in the pause
+	g.set(func() { g.state = desk.Paused })
+	out := g.act(aKey)
+	g.paused(out, "")
+	g.task.wide.Store(true)
+	g.set(func() { g.starts = func() { g.who.touches() } })
+	g.task.poke <- wire.DeskResume
+	soon(t, "it pauses anew, without a driver", func() (gone bool) {
+		g.set(func() { gone = g.runs == 1 && g.ends == 2 })
+		return gone && g.now().State == wire.DeskPaused
+	})
+	g.goneOn(out, 2)
+}
+
+// TestNoProgramComesOverAPerson: somebody comes just before the program of a start is brought to
+// the front. It comes there once that one is gone.
+func TestNoProgramComesOverAPerson(t *testing.T) {
+	g := newGoing(t, true, "")
+	g.set(func() {
+		g.at = func(do string) {
+			if do == "state" {
+				g.set(func() { g.at = nil })
+				g.who.touches()
+			}
+		}
+	})
+	out := make(chan agent.Reply, 1)
+	go func() { out <- g.app.turnTo(g.task, mailOpen.Program, "read it") }()
+	g.paused(out, "")
+	if g.set(func() {
+		if g.next != 0 {
+			t.Errorf("the program came to the front %d times", g.next)
+		}
+	}); g.now().Program != "Mail" {
+		t.Errorf("the page has %+v", g.now())
+	}
+	g.goneOn(out, 1)
+	if g.now().Program != "Mail" {
+		t.Errorf("it goes on in %s", g.now().Program)
+	}
+}
+
 // TestWithoutTheHookItWaits: with a yes for one program a person lets it go on, as before.
 func TestWithoutTheHookItWaits(t *testing.T) {
 	b := newBreaks(t)

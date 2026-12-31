@@ -84,13 +84,22 @@ func (d breakHands) State(ctx context.Context) (string, error) {
 	return d.breakDriver.State(ctx)
 }
 
+func (d breakHands) Look(ctx context.Context, part desk.Rect) (desk.Picture, error) {
+	if state, _ := d.State(ctx); state == desk.Paused {
+		return desk.Picture{}, &desk.Halt{State: state}
+	}
+	return d.breakDriver.Look(ctx, part)
+}
+
 func (b *breaking) Programs() ([]desk.Program, error) {
 	return []desk.Program{notesOpen.Program, mailOpen.Program}, nil
 }
 
 func (b *breaking) Raise(p desk.Program) (desk.Window, error) {
 	b.set(func() {
-		if b.raises {
+		if b.raises && p.Same(mailOpen.Program) {
+			b.front = mailOpen
+		} else if b.raises {
 			b.front = notesOpen
 		}
 	})

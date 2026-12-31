@@ -1601,6 +1601,10 @@ func (a *App) drive(t *task) (DeskDriver, context.Context, error) {
 			return nil, nil, a.whyEnded(t)
 		}
 		t.mu.Lock()
+		if t.hands = hands; hands && t.person != nil && time.Since(t.person.Last()) < deskQuiet { // Hands only knows of what comes after its own start
+			t.mu.Unlock()
+			return nil, nil, &desk.Halt{State: desk.Paused}
+		}
 	}
 	if t.driver != nil {
 		defer t.mu.Unlock()
@@ -1692,6 +1696,10 @@ func (a *App) see(ctx context.Context, t *task, x DeskDriver, now string) (desk.
 	if err != nil || !t.fits(w) {
 		if err := a.locked(t); err != nil {
 			return desk.Picture{}, err
+		}
+		if state, _ := x.State(ctx); state == desk.Paused && t.byHands() { // else it comes to the front over what the person does
+			t.raise = raise
+			return desk.Picture{}, &desk.Halt{State: state}
 		}
 		if _, err := a.opt.Desk.Raise(t.program); err != nil {
 			return desk.Picture{}, err
@@ -3000,6 +3008,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		p, err := a.see(ctx, t, x, "")
 		if err != nil && errors.As(err, &h) {
+			if t.byHands() { // that one took the place of DeskDive, and lets go in a pause
+				return a.handsHalted(t, h.State, strings.TrimSpace(before+" "+note), part)
+			}
 			shown = "" // it halted anew
 			continue
 		}
