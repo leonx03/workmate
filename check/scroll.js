@@ -324,6 +324,7 @@ const cases = {
     };
     await t.rest(); if (px) await t.up(px);
     for (const [what, [f, n]] of Object.entries(all)) {
+      if (what === 'one is helped') { await t.rest(); if (px) await t.up(px) } // with all of it open, so that it gets shorter right under who reads
       await t.do(f); await t.settle(what === 'the turn ends' ? 20 : 4); if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what); const now = await shows(); t.must(now === n, `${what}: ${now} sessions show, not ${n}`);
     }
   }, {row}]]))),
