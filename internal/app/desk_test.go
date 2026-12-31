@@ -41,6 +41,8 @@ type madeUp struct {
 	shield bool
 	shots  int
 	fixed  bool                   // no program comes to the front
+	admin  bool                   // Workmate runs as administrator
+	above  int                    // the number of the window of an administrator, from 1
 	class  []string               // of all windows
 	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
 	during func()                 // happens while the next picture is taken
@@ -51,11 +53,14 @@ const screenText = "\xff\xd8\xff what was on the screen"
 var madeUpNames = []string{`C:\Apps\Notes.exe`, `C:\Apps\Mail.exe`, `C:\Apps\Workmate.exe`}
 
 func (m *madeUp) window(i int) desk.Window {
-	return desk.Window{ID: uintptr(i + 1), Program: desk.Program{Path: madeUpNames[i], Name: strings.TrimSuffix(filepath.Base(strings.ReplaceAll(madeUpNames[i], `\`, "/")), ".exe")}, Bounds: desk.Rect{X: i*100 + m.moved, Width: 100, Height: 100}, Classes: m.class}
+	return desk.Window{ID: uintptr(i + 1), Program: desk.Program{Path: madeUpNames[i], Name: strings.TrimSuffix(filepath.Base(strings.ReplaceAll(madeUpNames[i], `\`, "/")), ".exe"), Elevated: m.above == i+1}, Bounds: desk.Rect{X: i*100 + m.moved, Width: 100, Height: 100}, Classes: m.class}
 }
 func (m *madeUp) Here() bool                  { return true }
+func (m *madeUp) Elevated() bool              { return m.admin }
 func (m *madeUp) Fetch(context.Context) error { return nil }
 func (m *madeUp) Programs() ([]desk.Program, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return []desk.Program{m.window(0).Program, m.window(1).Program, m.window(2).Program, {Path: `C:\Windows\System32\cmd.exe`, Name: "Prompt"}}, nil
 }
 func (m *madeUp) Front() (desk.Window, error) {
@@ -822,7 +827,7 @@ func TestHoursForAProgram(t *testing.T) {
 	}
 	asks("after the hours", "notes", answerRefuse())
 	later(0)
-	c.a.desks.forget(c.id)
+	c.a.forgetYes(c.id)
 	r.asked++
 	odd := start("notes")
 	id := c.ask(c.phone, c.id, r.asked).ID

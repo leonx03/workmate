@@ -387,6 +387,8 @@ func backAnswer(ask, ev wire.Event) (who, text string, is bool) {
 		return "the user", "no to " + what, true
 	case ev.Keep == wire.ThisSession:
 		return "the user", "yes, for this whole session, to " + what, true
+	case ev.Keep == wire.ThisComputer:
+		return "the user", "yes, for every program on the computer until the session ends, to " + what, true
 	case ev.Keep == wire.Always:
 		return "the user", "yes, always, to " + what, true
 	}

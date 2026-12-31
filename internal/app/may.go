@@ -121,7 +121,7 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 
 // answeredFor is answered with the time that the person chose.
 func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep string) bool {
-	return a.give(session, id, agent.Said{OK: ok, Minutes: minutes, Rest: ok && keep == wire.ThisSession}, here)
+	return a.give(session, id, agent.Said{OK: ok, Minutes: minutes, Rest: ok && keep == wire.ThisSession, All: ok && keep == wire.ThisComputer}, here)
 }
 
 // leaveOut refuses a question because nobody answered it in time. If a person did
@@ -169,7 +169,7 @@ func (a *App) asksOr(session, use string, ev wire.Event, no string) (got agent.S
 func (a *App) give(session, id string, got agent.Said, here bool) bool {
 	lost := got.OK && a.outbox.broken()
 	if lost {
-		got.OK, got.Rest = false, false
+		got.OK, got.Rest, got.All = false, false, false
 	}
 	a.mu.Lock()
 	q, open := a.asks[id]
@@ -196,7 +196,7 @@ func (a *App) give(session, id string, got agent.Said, here bool) bool {
 	if got.Nobody {
 		return a.opt.Agent.LeaveOut(session, id) || a.answerKept(session, id, got, here, false)
 	}
-	return a.opt.Agent.AnswerFor(session, id, got.OK, here, got.Minutes, got.Rest) || a.answerKept(session, id, got, here, false)
+	return a.opt.Agent.AnswerWith(session, id, got, here) || a.answerKept(session, id, got, here, false)
 }
 
 // ---- Questions that outlive an update ----
@@ -205,6 +205,11 @@ func (a *App) give(session, id string, got agent.Said, here bool) bool {
 type keeps struct{ w *works }
 
 func (k keeps) Keep(session string, q agent.Kept) error {
+	if q.Got != nil && q.Got.All {
+		got := *q.Got
+		got.All = false // see agent.Said
+		q.Got = &got
+	}
 	return k.w.surely(session, func(w *work) {
 		if q.Tool == toLeave && k.w.asked[session] != k.w.offs { // it is from before the switch went off; see unread
 			q.Hash = ""
@@ -260,6 +265,7 @@ func (a *App) keptAsk(session, id string) (agent.Kept, bool) {
 // of the first. A no stays a no. What nobody answered in time stays that, and it takes
 // the place of no answer of a person.
 func (a *App) answerKept(session, id string, got agent.Said, here, first bool) (done bool) {
+	got.All = false // that is only in memory, so what waits here is an ordinary yes
 	may := func(x agent.Kept) bool {
 		return x.ID == id && x.First == first && !(got.OK && x.Here && !here) && (x.Got == nil || !got.Nobody && !x.Got.Nobody && (x.Got.OK || !got.OK))
 	}
@@ -321,8 +327,8 @@ func (a *App) interruptIf(session string, has bool, only ...string) {
 		a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
 		a.admins.stop(session)
 	} else {
-		a.desks.forget(session)
-		if t := a.desks.of(session); t != nil && t.yes > 0 && a.desks.detach(t, stoppedBy) {
+		a.forgetYes(session)
+		if t := a.desks.of(session); t != nil && (t.yes > 0 || t.wide.Load()) && a.desks.detach(t, stoppedBy) {
 			go a.finishTask(t, wire.DeskEnded, "")
 		}
 	}

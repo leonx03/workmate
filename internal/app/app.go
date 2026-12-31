@@ -142,24 +142,26 @@ type App struct {
 	fars    fars
 	files   noteFiles
 	desks   desks
-	aims    aims
-	clicks  clicks
-	halts   halts
-	runs    runs
-	update  updating
-	lands   landings
-	homes   homes
-	tries   tries
-	through through
-	vaults  vaults
-	keys    keychanges
-	orders  privateOrders
-	outs    privateOuts
-	yeses   yeses
-	threads privateThreads
-	ends    privateEnds
-	moves   shifts
-	widths  atomic.Int64 // how often wide looked at the disk, for tests
+
+	wideThere atomic.Bool // the server knows wire.ThisComputer
+	aims      aims
+	clicks    clicks
+	halts     halts
+	runs      runs
+	update    updating
+	lands     landings
+	homes     homes
+	tries     tries
+	through   through
+	vaults    vaults
+	keys      keychanges
+	orders    privateOrders
+	outs      privateOuts
+	yeses     yeses
+	threads   privateThreads
+	ends      privateEnds
+	moves     shifts
+	widths    atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
@@ -576,6 +578,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		Waiting  bool
 		Private  bool
 		Privates bool
+		Wide     bool // it knows wire.ThisComputer
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -587,6 +590,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		a.setLink(Waiting)
 		return errNotApproved
 	}
+	a.wideThere.Store(me.Wide)
 	a.comes.mu.Lock()
 	a.comes.own = me.ID
 	a.comes.mu.Unlock()
@@ -612,7 +616,8 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Takes = hello.Orders
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
-	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
+	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart(), Free: a.apartFree()}
+	hello.Wide = a.opt.Desk.Here() && !a.opt.Desk.Elevated()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}

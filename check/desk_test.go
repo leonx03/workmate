@@ -34,6 +34,7 @@ type oneProgram struct {
 var editor = desk.Window{ID: 1, Program: desk.Program{Path: `C:\Apps\Editor.exe`, Name: "Text Editor"}, Bounds: desk.Rect{Width: 640, Height: 400}}
 
 func (o *oneProgram) Here() bool                              { return true }
+func (o *oneProgram) Elevated() bool                          { return false }
 func (o *oneProgram) Fetch(context.Context) error             { return nil }
 func (o *oneProgram) Programs() ([]desk.Program, error)       { return []desk.Program{editor.Program}, nil }
 func (o *oneProgram) Front() (desk.Window, error)             { return editor, nil }

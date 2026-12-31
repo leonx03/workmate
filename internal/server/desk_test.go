@@ -376,3 +376,168 @@ func TestAddressesThatChange(t *testing.T) {
 		t.Errorf("after the next hello: %q", got)
 	}
 }
+
+// TestWhoGivesTheWideYes: only a device that may approve, away from the computer in use, and only
+// what that computer can take at that moment. It goes out once, and is never sent again.
+func TestWhoGivesTheWideYes(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("laptop", "key2")
+	for _, x := range []string{"browser-on-pc", "phone"} {
+		n.join(x, "")
+	}
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Addrs, hello.Presses, hello.Wide = []string{"addr-of-browser-on-pc"}, true, true
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("stranger", "", "GET", "/api/me", nil)
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop", Account: "a"}, "hi", "me")
+	app, web := "/api/app/sessions/"+id, "/api/sessions/"+id
+	next := func(kinds ...string) (c wire.Command) { // passes over all else
+		t.Helper()
+		for c = command(t, cmds); !slices.Contains(kinds, c.Type); c = command(t, cmds) {
+		}
+		return c
+	}
+	all := map[string]string{"do": wire.DeskAll}
+	number := int64(1)
+	ask := func(name string, wide bool) string {
+		number++
+		n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Ask, ID: name, Tool: wire.DeskTool, Wide: wide, Src: "r", N: number}}})
+		return name
+	}
+	give := func(id string) map[string]any {
+		return map[string]any{"id": id, "ok": true, "keep": wire.ThisComputer}
+	}
+	who := func(when string, inUse int) {
+		t.Helper()
+		q := ask("asked "+when, true)
+		for _, c := range []struct {
+			name, peer, key string
+			want            int
+		}{{"another computer", "laptop", "key2", 403}, {"the computer itself", "pc", "key", 403}, {"a device that waits", "stranger", "", 403}, {"a browser on the computer", "browser-on-pc", "", inUse}} {
+			if c.want == 204 {
+				continue
+			}
+			if got := n.do(c.peer, c.key, "POST", web+"/desk", all); got != c.want {
+				t.Errorf("%s, the menu from %s: %d, want %d", when, c.name, got, c.want)
+			}
+			if got := n.do(c.peer, c.key, "POST", web+"/answer", give(q)); got != c.want {
+				t.Errorf("%s, the answer from %s: %d, want %d", when, c.name, got, c.want)
+			}
+		}
+		if got := n.do("phone", "", "POST", web+"/desk", all); got != 204 {
+			t.Errorf("%s, the menu on a phone: %d", when, got)
+		}
+		if c := next(wire.UseDesk); c.Text != wire.DeskAll || c.Session != id || c.ID != "" {
+			t.Errorf("%s: %+v", when, c)
+		}
+		if got := n.do("phone", "", "POST", web+"/answer", give(q)); got != 204 {
+			t.Errorf("%s, the answer on a phone: %d", when, got)
+		}
+		if c := next(wire.Answer); c.Keep != wire.ThisComputer || !c.OK || c.ID != q {
+			t.Errorf("%s: %+v", when, c)
+		}
+	}
+	who("at first", 204)
+	n.do("pc", "key", "POST", app+"/desk", wire.Desktop{State: wire.DeskPaused, Program: "Notes", Run: 5, Wait: 3}) // a word about a wait can be kept
+	who("in use", 403)
+	if code, text := n.text("browser-on-pc", "POST", web+"/desk", all); code != 403 || strings.TrimSpace(text) != errInUse {
+		t.Errorf("what a browser there hears: %d %s", code, text)
+	}
+
+	// Only a question that offers it, only as a yes, and without a time.
+	plain, open := ask("plain", false), ask("open", true)
+	for _, c := range []struct {
+		name string
+		body map[string]any
+	}{{"a question that does not offer it", give(plain)},
+		{"a no", map[string]any{"id": open, "ok": false, "keep": wire.ThisComputer}},
+		{"with a time", map[string]any{"id": open, "ok": true, "keep": wire.ThisComputer, "minutes": 60}}} {
+		if got := n.do("phone", "", "POST", web+"/answer", c.body); got != 400 {
+			t.Errorf("%s: %d", c.name, got)
+		}
+	}
+
+	// At rest it does not count as in use, and the page knows it.
+	rest := wire.Desktop{State: wire.DeskRest, Run: 7, Wide: true}
+	if got := n.do("pc", "key", "POST", app+"/desk", rest); got != 200 {
+		t.Fatalf("at rest: %d", got)
+	}
+	if d := n.srv.desks.list()[id]; d.State != wire.DeskRest || !d.Wide || n.srv.desks.usedOn(pc) {
+		t.Errorf("at rest: %+v", d)
+	}
+	if got := n.do("browser-on-pc", "", "POST", web+"/desk", map[string]string{"do": wire.DeskStop}); got != 204 {
+		t.Errorf("taking it back there: %d", got)
+	}
+	if c := next(wire.UseDesk); c.Text != wire.DeskStop || c.About != 7 {
+		t.Errorf("taking it back: %+v", c)
+	}
+
+	// Nothing of it waits for a new connection. The app did not confirm any of it.
+	n.srv.desks.mu.Lock()
+	for _, x := range n.srv.desks.pressed {
+		if x.Text == wire.DeskAll {
+			t.Error("it is kept to be sent again")
+		}
+	}
+	n.srv.desks.mu.Unlock()
+	if b, _ := os.ReadFile(filepath.Join(n.srv.opt.Dir, "stops.json")); strings.Contains(string(b), wire.DeskAll) {
+		t.Errorf("it is on disk: %s", b)
+	}
+	cut()
+	for i := 0; n.srv.linkOf(pc) != nil; i++ {
+		if i > 200 {
+			t.Fatal("the computer stays")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := n.do("phone", "", "POST", web+"/desk", all); got != 409 {
+		t.Errorf("while the computer is away: %d", got)
+	}
+	if got := n.do("phone", "", "POST", web+"/answer", give(open)); got != 409 {
+		t.Errorf("an answer while the computer is away: %d", got)
+	}
+	hello.Live = []string{id}
+	cmds, cut = n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", web+"/desk", map[string]string{"do": wire.DeskTake}) // the last of what comes
+	for answers, last := 0, false; answers < 2 || !last; {                         // the answers of before come as a yes for one program
+		c := next(wire.UseDesk, wire.Answer)
+		if c.Text == wire.DeskAll || c.Keep == wire.ThisComputer {
+			t.Errorf("sent again: %+v", c)
+		}
+		if last = last || c.Text == wire.DeskTake; c.Type == wire.Answer {
+			answers++
+		}
+	}
+
+	// Putting it away takes it back, also from a computer that is away.
+	n.do("pc", "key", "POST", app+"/desk", wire.Desktop{State: wire.DeskRest, Run: 9, Wide: true})
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Done, Src: "r", N: number + 1}}})
+	cut()
+	for i := 0; n.srv.linkOf(pc) != nil; i++ {
+		if i > 200 {
+			t.Fatal("the computer stays")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := n.do("phone", "", "POST", web+"/archive", map[string]any{"ok": true}); got != 204 {
+		t.Fatalf("putting it away: %d", got)
+	}
+	hello.Live = []string{}
+	cmds, _ = n.connect("pc", "key", hello)
+	if c := next(wire.UseDesk); c.Text != wire.DeskStop || c.About != 9 {
+		t.Errorf("after it was put away: %+v", c)
+	}
+	if got := n.do("phone", "", "POST", web+"/desk", all); got != 409 {
+		t.Errorf("a session that is put away: %d", got)
+	}
+
+	// An app that does not know it, or cannot, is not asked.
+	n.do("phone", "", "POST", web+"/archive", map[string]any{"ok": false})
+	hello.Wide = false
+	n.connect("pc", "key", hello)
+	if got := n.do("phone", "", "POST", web+"/desk", all); got != 409 {
+		t.Errorf("an app that does not know it: %d", got)
+	}
+}

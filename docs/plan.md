@@ -776,15 +776,25 @@ In a session you can say "look on the laptop", "get that file", "run this there"
 
 ## The desktop
 
-A model that reads pictures can see the screen of a Windows computer and use its mouse and keyboard, in one program and for a short time. You watch it live on another device. [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) does the work on the screen; Workmate decides what it may do.
+A model that reads pictures can see the screen of a Windows computer and use its mouse and keyboard: in one program and for a short time, or in each program that Workmate allows if you let the session use the computer. You watch it live on another device. [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) does the work on the screen; Workmate decides what it may do.
 
 **Three times yes.** It takes all of these:
 
 1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. As long as it is off nothing is fetched or started, no agent gets the tool and nothing asks. With it on, every account may ask in every folder where it works directly on the computer, also one that comes later. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
 2. The right of an account in a folder: **Never** or **Ask first**. It follows the switch, unless a person set Never; that stays when the switch goes off and on. There is no yes without a question, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it. The one yes to [leave the sandbox](#another-computer-from-a-session) is no yes for the desktop, and the other way round.
-3. The question for each task, also where agents go on by themselves. It names the program with its file, the task in the words of the agent, and who gets to see the screen. A yes is for that one program, for 10 or 30 minutes, and never longer than the turn that asked.
+3. The question for each task, also where agents go on by themselves. It names the program with its file, the task in the words of the agent, and who gets to see the screen. A yes is for that one program, for 10 or 30 minutes, and never longer than the turn that asked. Two other answers count for longer.
 
 **For some hours, or for the rest of the session,** are buttons of their own under that question, and never what you get by itself. You say how many hours, from 1 to 24; after that it asks again. That program then starts without a question in that session, also in a later turn; each task is still within the turn and at most 30 minutes, and another program asks. So a message that was kept, or a coordinator, can begin work in that program while nobody looks. This yes is only in memory, and for the account that asked. It is gone after Stop, Escape twice, another session that you let take over, the switch, Never, another account or a restart.
+
+**For the whole computer.** With **Let this session use the computer**, under the question or in the menu of the session, a session uses each program that Workmate allows, in each next turn, without another question. You can give it on a phone too.
+
+- It is only there where the commands of a session [go on by themselves](#who-goes-on-by-themselves) directly on the computer, and not while Workmate runs as administrator. Elsewhere the page says why it is not there. Workmate looks at this again before each step.
+- A task on it has no time of its own, and still ends with the turn. The model goes to another program with `start`, or by what a click brings up; a click or a key in a program that is not in front is refused as always. A program that does not come to the front calls nobody: the model hears it and can try another one.
+- What can never be used stays closed, at each change of program. A program that runs as administrator is not used either.
+- For Enter, Delete and the like DeskDive still wants a click at the computer.
+- While it counts, the page has a line with **Take back**, also when the agent rests. It ends with that, and with Stop, Escape twice, another session that you let take over, putting the session away or deleting it, the switch, Never, another account, and rules under which the session has to ask for its commands, also when its folder moves there.
+- It is only in memory. After a restart or an update Workmate asks once again. An answer that has to wait for the end of an update, or for a computer that was away, counts for one program.
+- It is given by a device that may approve, never from a browser on a computer in use, nor in the window there meanwhile. The server passes it on once and does not send it again.
 
 For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
 
@@ -802,7 +812,7 @@ For own models you say which ones read images. If the server of a model says tha
 
 **Why a task waited or stopped** is counted beside it, in `halts.jsonl`, for as long and in the same place. One line for each time has the reason in one of a few words, when it was, how long the wait took, and whether the task ended by it. There is no name of a program, window, model or session in it, and no text or picture. Settings adds them up for each reason, and clears them. A break that is over before anybody has to do something is not in it, and neither is a task that ended because the agent was ready or its turn was over.
 
-**After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for some hours or for the rest of the session. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
+**After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for some hours or for the rest of the session, or let the session use the computer. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
 - The computer can still write down what the agent does.

@@ -1,0 +1,498 @@
+//go:build !windows
+
+package app
+
+import (
+	"cmp"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func answerAll() map[string]any { return map[string]any{"ok": true, "keep": wire.ThisComputer} }
+
+// newWide is a session whose commands go on by themselves, so that a person can let it use
+// the computer.
+func newWide(t *testing.T) *deskRuns {
+	c := newDesk(t)
+	c.goOn()
+	eventually(t, "it is linked again", func() bool { return c.a.LinkState() == Linked })
+	return &deskRuns{deskCase: c}
+}
+
+// may reports whether the session may use the computer, and that the page says the same.
+func (r *deskRuns) may(when string, want bool) {
+	r.t.Helper()
+	if want { // what a phone says takes a moment
+		eventually(r.t, when+": it may", func() bool { return r.a.desks.hasAll(r.id) })
+	}
+	if got := r.a.desks.hasAll(r.id); got != want {
+		r.t.Fatalf("%s: it may use the computer: %v, want %v", when, got, want)
+	}
+	eventually(r.t, when+": the page knows", func() bool { return r.state(r.id).Wide == want })
+}
+
+func (r *deskRuns) window(path string, body map[string]any) int {
+	return atHandler(r.win, "POST", "/api/sessions/"+r.id+path, body)
+}
+
+func (r *deskRuns) front(i int) { r.m.set(func() { r.m.front = i }) }
+
+func (r *deskRuns) later(d time.Duration) { r.m.set(func() { r.m.later = d }) }
+
+// TestWideAsksOnce: one question, and then each program in each next turn, for as long as it
+// takes.
+func TestWideAsksOnce(t *testing.T) {
+	r := newWide(t)
+	r.asks("at first", "notes", answerAll())
+	r.may("after the yes", true)
+	eventually(t, "the page has no time", func() bool {
+		d := r.state(r.id)
+		return d.State == wire.DeskLive && d.Until == 0 && d.Program == "Notes"
+	})
+	if got := r.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1") || strings.Contains(got.text, "minutes") {
+		t.Errorf("in the first program: %+v", got)
+	}
+	r.goesOn("another program in the same turn", "mail")
+	if got := r.act(click(150, 5)); !got.ok || !strings.Contains(got.text, "Did 1") || !strings.Contains(got.text, "Mail") {
+		t.Errorf("there: %+v", got)
+	}
+	eventually(t, "the page has the other program", func() bool { return r.state(r.id).Program == "Mail" })
+	r.later(40 * time.Minute)
+	if got := r.act(click(180, 5)); !got.ok || !strings.Contains(got.text, "Did 1") {
+		t.Errorf("after 40 minutes: %+v", got)
+	}
+	if r.m.most != 1 {
+		t.Errorf("%d drivers at once", r.m.most)
+	}
+	for turn, program := range []string{"notes", "mail"} {
+		r.ends()
+		eventually(t, "the page says that it still may", func() bool { d := r.state(r.id); return d.State == wire.DeskRest && d.Wide })
+		if got := r.act(click(5, 5)); got.ok {
+			t.Errorf("a step without start: %+v", got)
+		}
+		r.goesOn("in a later turn", program)
+		if got := r.act(click(5+turn*100, 5)); !got.ok || !strings.Contains(got.text, "Did 1") {
+			t.Errorf("a step in turn %d: %+v", turn+2, got)
+		}
+	}
+	r.front(0) // a click there brought up another program
+	if got := get(t, r.use(r.id, map[string]any{"do": "look"})); !got.ok || !strings.Contains(got.text, "This is Notes") {
+		t.Errorf("another program in front: %+v", got)
+	}
+	if n := r.count(wire.Ask); n != 1 {
+		t.Errorf("%d questions", n)
+	}
+	if n := r.m.done(); len(n) != 5 {
+		t.Errorf("%d steps: %+v", len(n), n)
+	}
+}
+
+// TestWideBeforeAQuestion: a person can say it in the menu of the session too, and also of one
+// that already uses a program.
+func TestWideBeforeAQuestion(t *testing.T) {
+	r := newWide(t)
+	r.press(r.id, wire.DeskAll)
+	eventually(t, "it may", func() bool { return r.state(r.id).State == wire.DeskRest })
+	r.goesOn("without a question", "notes")
+	r.ends()
+	r.press(r.id, wire.DeskStop)
+	eventually(t, "it is taken back", func() bool { return r.state(r.id).State == "" })
+	r.may("taken back", false)
+
+	r.asks("again", "notes", answerRun())
+	eventually(t, "the yes for one program has a time", func() bool { d := r.state(r.id); return d.Until > 0 && !d.Wide })
+	if code := r.window("/desk", map[string]any{"do": wire.DeskAll}); code != 403 {
+		t.Errorf("in the window of a computer in use: %d", code)
+	}
+	r.may("from that window", false)
+	r.press(r.id, wire.DeskAll)
+	eventually(t, "it has no time any more", func() bool { d := r.state(r.id); return d.Wide && d.Until == 0 && d.State == wire.DeskLive })
+	r.later(31 * time.Minute)
+	if got := r.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1") {
+		t.Errorf("after the time of before: %+v", got)
+	}
+	r.goesOn("another program", "mail")
+	if code := r.window("/desk", map[string]any{"do": wire.DeskStop}); code != 204 {
+		t.Errorf("Stop in the window: %d", code)
+	}
+	r.over()
+	r.may("after Stop in the window", false)
+	if code := r.window("/desk", map[string]any{"do": wire.DeskAll}); code != 204 {
+		t.Errorf("in the window: %d", code)
+	}
+	r.may("from the window", true)
+}
+
+// TestWideEnds: each way in which it ends. After that the session asks again.
+func TestWideEnds(t *testing.T) {
+	r := newWide(t)
+	c := r.deskCase
+	other := c.session(c.phone, c.a, c.dir, "c")
+	asksFirst := func(to string) {
+		t.Helper()
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Run, To: to}); err != nil {
+			t.Fatal(err)
+		}
+		if c.a.free(c.a.works.get(c.id)) != (to == wire.Yes) {
+			t.Fatalf("with %s for commands", to)
+		}
+	}
+	for _, x := range []struct {
+		name string
+		rest bool // nothing happens on the desktop at that moment
+		do   func()
+	}{
+		{"Take back", true, func() { c.press(c.id, wire.DeskStop) }},
+		{"Take back in the window", true, func() { r.window("/desk", map[string]any{"do": wire.DeskStop}) }},
+		{"Stop on the picture", false, func() { c.press(c.id, wire.DeskStop) }},
+		{"Stop of the turn", false, func() { c.a.deskTurn(c.id, true) }},
+		{"Stop of a turn at rest", true, func() { c.a.interruptIf(c.id, false, "nothing") }},
+		{"a late Stop while it is at work", false, func() { c.a.interruptIf(c.id, false, "nothing") }},
+		{"Escape twice", false, func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
+		}},
+		{"the switch", true, func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
+		{"the switch while it is at work", false, func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
+		{"never", true, func() { c.right("c", wire.No); c.right("c", wire.Asks) }},
+		{"commands that ask", true, func() { asksFirst(wire.Asks); asksFirst(wire.Yes) }},
+		{"commands that ask while it is at work", false, func() { asksFirst(wire.Asks); asksFirst(wire.Yes) }},
+		{"another session that takes over", false, func() {
+			out := c.use(other, map[string]any{"do": "start", "program": "mail", "task": "x"})
+			eventually(t, "the other one waits", func() bool { return c.state(other).State == wire.DeskTaken })
+			c.press(other, wire.DeskTake)
+			q := c.ask(c.phone, other, 1)
+			c.answer(c.phone, other, q.ID, false)
+			get(t, out)
+		}},
+	} {
+		r.asks("before "+x.name, "notes", answerAll())
+		if r.may("before "+x.name, true); x.rest {
+			r.ends()
+			eventually(t, "it rests", func() bool { return c.state(c.id).State == wire.DeskRest })
+		}
+		x.do()
+		r.over()
+		eventually(t, "it is linked", func() bool { return c.a.LinkState() == Linked })
+		eventually(t, x.name+" takes it away", func() bool { return !c.a.desks.hasAll(c.id) })
+		r.may("after "+x.name, false)
+		if got := r.act(click(5, 5)); got.ok {
+			t.Errorf("a step after %s: %+v", x.name, got)
+		}
+	}
+
+	r.asks("before a rule that changes at once", "notes", answerAll())
+	c.a.mu.Lock()
+	c.a.cfg.Mode = wire.ModeAsk // so that nothing looks at it but the step itself
+	c.a.cfg.Folders = append([]wire.Folder{}, c.a.cfg.Folders...)
+	for i := range c.a.cfg.Folders {
+		who := map[string]wire.Rule{}
+		for id, x := range c.a.cfg.Folders[i].Who {
+			x.Run = wire.Asks
+			who[id] = x
+		}
+		c.a.cfg.Folders[i].Who = who
+	}
+	c.a.mu.Unlock()
+	if c.a.free(c.a.works.get(c.id)) {
+		t.Fatal("its commands still go on by themselves")
+	}
+	before := len(c.m.done())
+	if got := r.act(click(5, 5)); got.ok || len(c.m.done()) != before {
+		t.Errorf("a step without the right: %+v", got)
+	}
+	r.may("without the right", false)
+	r.over()
+	c.goOn()
+	r.may("with the right back", false)
+
+	c.a.opt.Agent.Stop(c.id)
+	eventually(t, "its turn ended", func() bool { return !c.a.atWork(c.id) })
+	c.press(c.id, wire.DeskAll)
+	r.may("before it is put away", true)
+	eventually(t, "it is put away", func() bool {
+		code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/archive", map[string]any{"ok": true}, nil)
+		return code == 204
+	})
+	eventually(t, "that takes it away", func() bool { return !c.a.desks.hasAll(c.id) })
+
+	c.do(c.phone, "POST", "/api/sessions/"+c.id+"/archive", map[string]any{"ok": false}, nil)
+	c.press(c.id, wire.DeskAll)
+	r.may("again", true)
+	if code, text := c.do(c.phone, "DELETE", "/api/sessions/"+c.id, nil, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	eventually(t, "deleting takes it away", func() bool { return !c.a.desks.hasAll(c.id) })
+}
+
+// TestWideEndsWithTheAccount: the yes is about who does the work.
+func TestWideEndsWithTheAccount(t *testing.T) {
+	r := newWide(t)
+	r.a.keep(func(x *Config) {
+		x.Accounts = append(x.Accounts, agent.Account{ID: "d", Name: "Seat 2", Kind: wire.Claude, Dir: t.TempDir()})
+	})
+	for _, what := range []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Desk} {
+		to := map[string]string{wire.Desk: wire.Asks}[what]
+		if err := r.a.Change("me", true, true, wire.Change{Folder: r.dir, Account: "d", What: what, To: cmp.Or(to, wire.Yes)}); err != nil {
+			t.Fatal(what, err)
+		}
+	}
+	r.goOn()
+	eventually(t, "it is linked again", func() bool { return r.a.LinkState() == Linked })
+	if w := r.a.works.get(r.id); !r.a.mayWide(work{Folder: w.Folder, Account: "d", Real: "m", Place: wire.Direct}) {
+		t.Fatal("the other account may not")
+	}
+	r.press(r.id, wire.DeskAll)
+	r.may("at first", true)
+	notes := r.m.window(0).Program
+	if !r.let(r.id, "c", notes) || r.let(r.id, "d", notes) || r.let(r.id, "", notes) {
+		t.Error("it counts for another account")
+	}
+	r.a.notice(r.id, wire.Event{Kind: wire.Done})
+	r.a.opt.Agent.Stop(r.id)
+	r.a.do(t.Context(), wire.Command{Type: wire.User, Session: r.id, ID: "x", Folder: r.dir, Place: wire.Direct, Account: "d", Model: "m", Text: "go on"})
+	eventually(t, "it is gone", func() bool { return !r.a.desks.hasAll(r.id) })
+}
+
+// TestWideEndsWithAMove: a folder that moves can come under other rules.
+func TestWideEndsWithAMove(t *testing.T) {
+	x := newRenaming(t)
+	d := &x.app.desks
+	d.mu.Lock()
+	d.gives(x.id, grant{all: true, run: 1, account: "c"})
+	d.mu.Unlock()
+	if _, err := x.app.MoveFolder(t.Context(), x.from, "", filepath.Base(x.to), false, ToMove{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it is gone after the move", func() bool { return !d.hasAll(x.id) })
+}
+
+// TestWideOnlyWhereCommandsGoOn: else the yes for one program is all that there is.
+func TestWideOnlyWhereCommandsGoOn(t *testing.T) {
+	c := newDesk(t)
+	r := &deskRuns{deskCase: c}
+	r.asked++
+	out := r.start("notes")
+	q := c.ask(c.phone, c.id, 1)
+	if q.Wide {
+		t.Error("a session that asks for its commands can get it")
+	}
+	answer := func(where string, want int, code int) {
+		t.Helper()
+		if code != want {
+			t.Errorf("%s: %d, want %d", where, code, want)
+		}
+	}
+	yes := map[string]any{"id": q.ID, "ok": true, "keep": wire.ThisComputer}
+	code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", yes, nil)
+	answer("on the phone", 400, code)
+	answer("in the window", 409, r.window("/answer", yes))
+	answer("the menu in the window", 409, r.window("/desk", map[string]any{"do": wire.DeskAll}))
+	c.press(c.id, wire.DeskAll) // the computer decides
+	c.a.answeredFor(c.id, q.ID, true, false, 0, wire.ThisComputer)
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "for 10 minutes") {
+		t.Errorf("an answer that was not offered: %+v", got)
+	}
+	r.may("without the right", false)
+	r.ends()
+
+	c.goOn()
+	eventually(t, "it is linked again", func() bool { return c.a.LinkState() == Linked })
+	free := c.a.works.get(c.id)
+	if !c.a.mayWide(free) {
+		t.Fatal("it may not where its commands go on")
+	}
+	guest, boxed := free, free
+	guest.list, boxed.Place = c.a.Config().Folders, wire.Sandbox
+	if c.a.mayWide(guest) || c.a.mayWide(boxed) {
+		t.Error("a session of another computer, or one in the sandbox")
+	}
+	c.m.set(func() { c.m.admin = true })
+	if c.a.mayWide(free) {
+		t.Error("while Workmate runs as administrator")
+	}
+	r.asked++
+	out = r.start("notes")
+	if q = c.ask(c.phone, c.id, r.asked); q.Wide {
+		t.Error("the question offers it then")
+	}
+	c.answer(c.phone, c.id, q.ID, false)
+	get(t, out)
+	c.m.set(func() { c.m.admin = false })
+
+	// What a person saw can be old by the time that they answer.
+	r.asked++
+	out = r.start("notes")
+	if q = c.ask(c.phone, c.id, r.asked); !q.Wide {
+		t.Fatalf("it is not offered: %+v", q)
+	}
+	c.a.SetMode(wire.ModeAsk, nil)
+	eventually(t, "it is linked again", func() bool { return c.a.LinkState() == Linked })
+	c.a.answeredFor(c.id, q.ID, true, false, 0, wire.ThisComputer)
+	if got := get(t, out); got.ok {
+		t.Errorf("after the rules changed: %+v", got)
+	}
+	r.may("after the rules changed", false)
+}
+
+// TestWideStaysInItsSession: no other session gets anything of it, whatever it has to do
+// with this one.
+func TestWideStaysInItsSession(t *testing.T) {
+	r := newWide(t)
+	c := r.deskCase
+	r.asks("at first", "notes", answerAll())
+	out := c.use(c.id, map[string]any{"do": "stop"})
+	get(t, out)
+	r.over()
+	other := c.session(c.phone, c.a, c.dir, "c")
+	for _, role := range []string{"", wire.Coordinator, wire.Lead} {
+		c.a.works.change(other, func(w *work) { w.Role = role })
+		if c.a.desks.hasAll(other) || r.let(other, "c", c.m.window(0).Program) {
+			t.Errorf("a session %q has it too", role)
+		}
+	}
+	got := c.use(other, map[string]any{"do": "start", "program": "notes", "task": "x"})
+	c.answer(c.phone, other, c.ask(c.phone, other, 1).ID, false)
+	if x := get(t, got); x.ok {
+		t.Errorf("another session: %+v", x)
+	}
+	// One that waits gets the desktop when it is free, and calls no person.
+	c.press(other, wire.DeskAll)
+	r.goesOn("the first one", "notes")
+	got = c.use(other, map[string]any{"do": "start", "program": "mail", "task": "x"})
+	eventually(t, "the other one waits", func() bool { d := c.state(other); return d.State == wire.DeskTaken && d.Wide && !d.Asks })
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	if x := get(t, got); !x.ok || !c.a.desks.hasAll(c.id) || !c.a.desks.hasAll(other) {
+		t.Errorf("after that: %+v", x)
+	}
+}
+
+// TestWideNeverUses tries each kind of window that is never used, by its name, in front and
+// under a click.
+func TestWideNeverUses(t *testing.T) {
+	r := newWide(t)
+	c := r.deskCase
+	r.asks("at first", "notes", answerAll())
+	c.m.set(func() { c.m.above = 2 })
+	for _, name := range []string{"Workmate", "cmd", "Prompt", "Mail", "Calculator"} {
+		if got := get(t, r.start(name)); got.ok {
+			t.Errorf("%s was started", name)
+		}
+	}
+	none := func(name string, steps ...map[string]any) {
+		t.Helper()
+		before := len(c.m.done())
+		if got := c.act(steps...); strings.Contains(got.text, "Did 1") || len(c.m.done()) != before {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	for i, name := range map[int]string{1: "a program of an administrator", 2: "Workmate itself"} {
+		none("a click on "+name, click(i*100+50, 5))
+		r.front(i)
+		none("typing in "+name, map[string]any{"do": "type", "text": "x"})
+		r.front(i)
+		if got := get(t, r.use(c.id, map[string]any{"do": "look"})); !got.ok || !strings.Contains(got.text, "This is Notes") {
+			t.Errorf("with %s in front: %+v", name, got)
+		}
+		c.m.set(func() { c.m.front, c.m.fixed = i, true })
+		if got := get(t, r.use(c.id, map[string]any{"do": "look"})); got.ok || !strings.Contains(got.text, "does not come to the front") {
+			t.Errorf("with %s that stays in front: %+v", name, got)
+		}
+		c.m.set(func() { c.m.fixed = false })
+	}
+	r.front(0)
+	c.m.set(func() { c.m.class = []string{"ConsoleWindowClass"} })
+	none("a click in a terminal", click(5, 5))
+	none("typing in a terminal", map[string]any{"do": "type", "text": "x"})
+	c.m.set(func() { c.m.class = nil })
+	if n := r.count(wire.Ask); n != 1 {
+		t.Errorf("%d questions", n)
+	}
+
+	// The program of the question can change too.
+	c.m.set(func() { c.m.above = 1 })
+	before := len(c.m.done())
+	if got := c.act(click(5, 5)); strings.Contains(got.text, "Did 1") || len(c.m.done()) != before {
+		t.Errorf("once that runs as administrator: %+v", got)
+	}
+	c.press(c.id, wire.DeskStop)
+	r.over()
+	r.may("after Stop", false)
+	r.asked++
+	out := r.start("notes")
+	q := c.ask(c.phone, c.id, r.asked)
+	if q.Wide {
+		t.Error("the question about such a program offers it")
+	}
+	c.answer(c.phone, c.id, q.ID, false)
+	get(t, out)
+}
+
+// TestWideIsNotKept: it is in no file as something that counts, and gone after a new start.
+func TestWideIsNotKept(t *testing.T) {
+	r := newWide(t)
+	c := r.deskCase
+	r.asks("at first", "notes", answerAll())
+	r.ends()
+	r.may("at rest", true)
+	nowhere := func(when string) {
+		t.Helper()
+		filepath.WalkDir(c.a.opt.Dir, func(path string, _ fs.DirEntry, _ error) error {
+			if b, _ := os.ReadFile(path); strings.Contains(string(b), `"computer"`) || strings.Contains(string(b), `"all":`) {
+				t.Errorf("%s it is in %s", when, filepath.Base(path))
+			}
+			return nil
+		})
+	}
+	nowhere("at rest")
+
+	// During an update an answer is written down. It counts as a yes for one program then.
+	c.a.deskTurn(c.id, true)
+	c.a.update.mu.Lock()
+	c.a.update.shut = make(chan struct{})
+	c.a.update.mu.Unlock()
+	kept := keeps{&c.a.works}
+	if err := kept.Keep(c.id, agent.Kept{ID: "q", Hash: "h", First: true, Got: &agent.Said{OK: true, All: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.Keep(c.id, agent.Kept{ID: "p", Hash: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.a.answeredFor(c.id, "p", true, false, 0, wire.ThisComputer) {
+		t.Fatal("the answer is not taken")
+	}
+	for _, hash := range []string{"h", "g"} {
+		if got, there := kept.Answer(c.id, hash, nil); !there || !got.OK || got.All || got.Rest {
+			t.Errorf("a kept answer: %+v %v", got, there)
+		}
+	}
+	if c.a.letAll(c.id) == nil || c.a.desks.hasAll(c.id) {
+		t.Error("it can be given during an update")
+	}
+	nowhere("during an update")
+	c.a.update.mu.Lock()
+	close(c.a.update.shut)
+	c.a.update.shut = nil
+	c.a.update.mu.Unlock()
+
+	c.press(c.id, wire.DeskAll)
+	r.may("before a restart", true)
+	c.again()
+	eventually(t, "the page has it no more", func() bool { d := c.state(c.id); return !d.Wide && d.State == "" })
+	if c.a.desks.hasAll(c.id) {
+		t.Error("it counts after a new start")
+	}
+	if code, text := c.do(c.phone, http.MethodPost, "/api/sessions/"+c.id+"/messages", map[string]string{"text": "and the next field"}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	c.needsYes(r.asked + 1)
+}

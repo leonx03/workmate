@@ -321,6 +321,11 @@ func full(h *Host, kind string) *run {
 	for id, x := range r.pause.tasks {
 		x.id = id
 	}
+	for _, q := range r.asks {
+		if q.got != nil {
+			q.got.All = false // this one is only in memory, so it never comes back; see TestAYesForAllIsNotStored
+		}
+	}
 	r.feed.in, r.feed.out = 7, 7
 	return r
 }
@@ -334,6 +339,31 @@ func both(t *testing.T, test func(t *testing.T, kind string)) {
 	for _, kind := range bothKinds {
 		t.Run(kind, func(t *testing.T) { test(t, kind) })
 	}
+}
+
+// TestAYesForAllIsNotStored: an update gives the next app the question and its answer, without that.
+func TestAYesForAllIsNotStored(t *testing.T) {
+	both(t, func(t *testing.T, kind string) {
+		r, some := full(&Host{}, kind), false
+		for _, q := range r.asks {
+			if q.got != nil {
+				q.got.All, some = true, true
+			}
+		}
+		p, _, err := r.pack()
+		if err != nil || !some {
+			t.Fatal(err, some)
+		}
+		n, err := new(Host).unpack(p, ownAccount, []Tool{{Name: "push"}}, &view{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, q := range n.asks {
+			if q.got != nil && q.got.All {
+				t.Errorf("%s has it", id)
+			}
+		}
+	})
 }
 
 func TestWhatIsStoredComesBack(t *testing.T) { both(t, comesBack) }

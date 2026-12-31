@@ -48,6 +48,7 @@ const cardProcess = 400
 
 func (c *carded) set(f func())   { c.mu.Lock(); defer c.mu.Unlock(); f() }
 func (c *carded) Here() bool     { return true }
+func (c *carded) Elevated() bool { return false }
 func (c *carded) Now() time.Time { return time.Now() }
 func (c *carded) Used() (at time.Time) {
 	c.set(func() { at = c.used })

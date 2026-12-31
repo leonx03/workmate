@@ -591,6 +591,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 			return unsaved{err}
 		}
 	}
+	wasFree := a.apartFree()
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
 	}); err != nil {
@@ -609,6 +610,8 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		a.mu.Lock()
 		a.relink()
 		a.mu.Unlock()
+	} else {
+		a.apartNews(wasFree)
 	}
 	go func() {
 		a.tellFolders(context.Background())

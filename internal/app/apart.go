@@ -231,6 +231,34 @@ func (a *App) apartHow() map[string]string {
 	return out
 }
 
+// apartFree gives the accounts whose commands go on by themselves in a session without a
+// linked folder, and that may ask for the desktop there.
+func (a *App) apartFree() (list []string) {
+	cfg, in := a.Config(), apartIn()
+	if in == "" || !cfg.Desk || len(cfg.apart()) == 0 {
+		return nil
+	}
+	w := work{Folder: filepath.Join(in, "new"), Place: wire.Direct, Apart: true}
+	w.now = a.ownBy(cfg, cfg.Folders, w)
+	f := rights.Around(w.now, w.Folder)
+	for _, id := range cfg.apart() {
+		if w.Account = id; a.free(w) && rights.Of(f, id).Desk == wire.Asks {
+			list = append(list, id)
+		}
+	}
+	return list
+}
+
+// apartNews connects again if that list is another one by now: the server hears it with a hello.
+func (a *App) apartNews(was []string) {
+	if slices.Equal(was, a.apartFree()) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.relink()
+}
+
 // staysHere reports whether something that a session works on stays away from GitHub.
 func (a *App) staysHere(w work) bool { return stays(a.rules(w), w) }
 

@@ -533,9 +533,12 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				return false
 			}
 			if w.Account != c.Account {
-				a.desks.forget(c.Session)
+				a.forgetYes(c.Session)
 			}
 			a.works.change(c.Session, turn)
+			if a.desks.hasAll(c.Session) && !a.mayWide(a.works.get(c.Session)) {
+				a.forgetYes(c.Session)
+			}
 			return true
 		}
 		begins := func() bool {
@@ -802,6 +805,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.leaves(c.Session, true)
 	a.works.inOrder(c.Session, func() {
 		defer a.works.leaves(c.Session, false)
+		a.forgetYes(c.Session)
 		a.endDesk(c.Session, "", closedNow)
 		a.SetAdmin(wire.AdminWord{Session: c.Session, Do: wire.AdminDrop}, "", false)
 		a.opt.Agent.Stop(c.Session)
