@@ -108,14 +108,29 @@ func talksHere(t *testing.T, a *App) string {
 	return made.ID
 }
 
+// untilState is a page that leaves once it has a whole state. What it reads goes on without
+// an end, and the state of now comes first.
+type untilState struct {
+	*httptest.ResponseRecorder
+	leave func()
+}
+
+func (p *untilState) Write(b []byte) (int, error) {
+	n, err := p.ResponseRecorder.Write(b)
+	if _, state, ok := strings.Cut(p.Body.String(), "event: state\n"); ok && strings.Contains(state, "\n\n") {
+		p.leave()
+	}
+	return n, err
+}
+
 // live gives the sessions and the desktops as a page in the window sees them.
 func live(t *testing.T, a *App) ([]wire.Session, map[string]wire.Desktop) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // it goes on without an end
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // only for when no state comes
 	defer cancel()
 	r := httptest.NewRequestWithContext(ctx, "GET", "/api/live", nil)
 	r.Header.Set("X-Workmate", "1")
-	page := httptest.NewRecorder()
+	page := &untilState{ResponseRecorder: httptest.NewRecorder(), leave: cancel}
 	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(page, r)
 	var got struct {
 		Sessions []wire.Session
