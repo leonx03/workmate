@@ -2564,9 +2564,9 @@ const states = {
     await rowIn(p, 4).getByRole('button', {name: 'Approve'}).click(); await rowIn(p, 4).getByText('You approved').waitFor(); await sentAnswers(p, 's3 {"id":"w0","ok":true}', 's2 {"id":"n2","ok":true}'); await heldNow(p, []);
     await listSays(p, 'Nothing waits any more · 11:59', [SITE, '✓ You approved'], '✓ You let it go on', '✓ You let it ask again', '○ Went on in another way', [PAY, '✓ You approved']); await wantsSay(p, '');
   }},
-  // An answer of the server from before the press does not bring the card back, and the same thread can wait again.
+  // A list from before the press does not bring the card back, and the same thread can wait again.
   'waiting-list-again': {...showsAll([], [missedIn('s2', [merges])]), act: async p => {
-    await listOf(p).waitFor(); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click(); await rowIn(p, 0).getByText('You let it ask again').waitFor(); await p.evaluate(h => { ses.below.held = h; drawBelow() }, [{...missedIn('s2', [merges]), way: ['s2']}]); await listSays(p, 'Nothing waits any more · 11:59', 'You let it ask again');
+    await listOf(p).waitFor(); await rests(p); await p.evaluate(() => { window.stillHeld = true; window.was = window.looked }); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click(); await rowIn(p, 0).getByText('You let it ask again').waitFor(); await p.waitForFunction(() => window.looked > window.was); await listSays(p, 'Nothing waits any more · 11:59', 'You let it ask again');
     await heldNow(p, [missedIn('s2', [{...merges, id: 'q9', at: NOW - 5 * MIN}], {mark: 'next'})]); await listSays(p, 'Waits for you · 11:59', '✓ You let it ask again · 12:00', ['You missed this at 11:55', 'Ask again']);
   }},
   'waiting-list-elsewhere': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4'), missedIn('s3', [pushes])]), act: async p => {
@@ -6960,7 +6960,7 @@ function stand({waits, held = [], choices, replies = true, starts, update, here,
     if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/messages$/.test(at)) {
       (window.wrote ||= []).push({to: at.split('/')[3], ...JSON.parse(opts.body)}); const says = window.sendsNow;
       if (says === 'wait') await new Promise(r => { window.letGo = r }); if (says === 'lost') throw new TypeError('no connection'); else if (says && says !== 'wait') return new Response(says[1], {status: says[0]});
-      const {answers, text, goOn, to} = wrote.at(-1); if (goOn) window.heldNow = (window.heldNow ?? held).filter(h => h.session !== to); const c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
+      const {answers, text, goOn, to} = wrote.at(-1); if (goOn && !window.stillHeld) window.heldNow = (window.heldNow ?? held).filter(h => h.session !== to); const c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
       if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
       return new Response(null, {status: 204});
     }
