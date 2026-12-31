@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,6 +206,7 @@ func TestCardIsForOneStep(t *testing.T) {
 	c.yes(second.Wait)
 	c.did(out, "Did 2 of 2", 2)
 	c.a.deskWord(c.id, wire.DeskApprove, second.Wait) // late
+	eventually(t, "the server hears that the step is over", func() bool { return c.state(c.id).State != wire.DeskReview })
 	if code := c.yes(second.Wait); code != 409 {
 		t.Errorf("a late yes: %d", code)
 	}
@@ -297,8 +299,13 @@ func glass(wide int, number string) *image.RGBA {
 
 func bar(m *image.RGBA, r image.Rectangle) { draw.Draw(m, r, image.Black, image.Point{}, draw.Src) }
 
-// shrunk is the picture of such a screen, as Hands makes it.
+var shrinks sync.Map // the pictures that were made, by their screen, because each takes long
+
+// shrunk is the picture of such a screen, as Hands makes it. Nobody draws on that screen after it.
 func shrunk(m *image.RGBA) desk.Picture {
+	if p, ok := shrinks.Load(m); ok {
+		return p.(desk.Picture)
+	}
 	w, h := 1280, 720
 	out, by := image.NewRGBA(image.Rect(0, 0, w, h)), float64(m.Rect.Dx())/float64(w)
 	at := func(v float64) (int, float64) { return int(v), v - float64(int(v)) }
@@ -314,7 +321,9 @@ func shrunk(m *image.RGBA) desk.Picture {
 	}
 	var b bytes.Buffer
 	jpeg.Encode(&b, out, &jpeg.Options{Quality: 85})
-	return desk.Picture{JPEG: b.Bytes(), Width: w, Height: h, Bounds: desk.Rect{Width: m.Rect.Dx(), Height: m.Rect.Dy()}}
+	p := desk.Picture{JPEG: b.Bytes(), Width: w, Height: h, Bounds: desk.Rect{Width: m.Rect.Dx(), Height: m.Rect.Dy()}}
+	shrinks.Store(m, p)
+	return p
 }
 
 // TestCardSeesEachPixel: one small digit that changes while the card is open is enough, on a large
@@ -322,6 +331,7 @@ func shrunk(m *image.RGBA) desk.Picture {
 // count for it.
 func TestCardSeesEachPixel(t *testing.T) {
 	const blink = 50 * time.Millisecond
+	c := newDeskCards(t, 30) // for all of them, because each takes long to begin
 	for _, wide := range []int{1920, 2560} {
 		plain := func(number string) func() *image.RGBA {
 			m := glass(wide, number)
@@ -359,25 +369,28 @@ func TestCardSeesEachPixel(t *testing.T) {
 			"a line that nobody saw blink":   {plain("1031"), drawn("1031", image.Rect(50, 38, 51, 50)), false},
 			"nothing":                        {plain("1031"), plain("1031"), true},
 		} {
-			t.Run(fmt.Sprintf("%d wide, %s", wide, name), func(t *testing.T) {
-				c := newDeskCards(t, 10)
-				c.m.set(func() { c.m.glass = x.was })
-				get(t, c.use(c.id, map[string]any{"do": "look"}))
-				out := c.does(pressEnter)
-				now := c.waits(out)
-				c.m.set(func() { c.m.glass = x.is })
-				c.yes(now.Wait)
-				if x.done {
-					c.did(out, "Did 1 of 1", 1)
-				} else if got := get(t, out); !strings.Contains(got.text, "Step 1 was not done: the window, or what it shows") || !strings.Contains(got.text, "such as a clock or a video") || len(c.m.done()) != 0 {
-					t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
+			c.m.set(func() { c.m.glass = x.was })
+			get(t, c.use(c.id, map[string]any{"do": "look"}))
+			out, had := c.does(pressEnter), len(c.m.done())
+			now := c.waits(out)
+			c.m.set(func() { c.m.glass = x.is })
+			c.yes(now.Wait)
+			got, want := get(t, out), []string{"Step 1 was not done: the window, or what it shows", "such as a clock or a video"}
+			if x.done {
+				want = []string{"Did 1 of 1"}
+			}
+			for _, w := range want {
+				if !strings.Contains(got.text, w) {
+					t.Errorf("%d wide, %s: the model hears %+v", wide, name, got)
 				}
-			})
+			}
+			if n := len(c.m.done()) - had; (n == 1) != x.done || n > 1 {
+				t.Errorf("%d wide, %s: %d steps", wide, name, n)
+			}
 		}
 	}
 	t.Run("what never rests", func(t *testing.T) {
-		c := newDeskCards(t, 10)
-		n := 0
+		n, had := 0, len(c.m.done())
 		c.m.set(func() {
 			c.m.glass = func() *image.RGBA {
 				n++
@@ -388,11 +401,11 @@ func TestCardSeesEachPixel(t *testing.T) {
 		})
 		get(t, c.use(c.id, map[string]any{"do": "look"}))
 		out := c.does(pressEnter)
-		eventually(t, "an answer", func() bool { return len(out) > 0 || c.state(c.id).State == wire.DeskReview })
-		if now := c.state(c.id); now.State == wire.DeskReview {
+		eventually(t, "an answer", func() bool { return len(out) > 0 || c.state(c.id).Wait > c.last })
+		if len(out) == 0 {
 			t.Fatal("it asks for a yes that cannot count")
 		}
-		if got := get(t, out); !strings.Contains(got.text, "Step 1 was not done: what this window shows keeps changing by itself") || len(c.m.done()) != 0 {
+		if got := get(t, out); !strings.Contains(got.text, "Step 1 was not done: what this window shows keeps changing by itself") || len(c.m.done()) != had {
 			t.Errorf("%d steps, and the model hears %+v", len(c.m.done()), got)
 		}
 	})
