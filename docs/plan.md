@@ -137,7 +137,7 @@ A computer that uses a server already sees none of this, and nothing else on its
 
 There are no passwords or codes to copy. Workmate carries its own connection through Tailscale's library, so a computer does not need Tailscale installed. A phone does need the Tailscale app, switched on. That connection starts with the first request to a server, so an app that uses none does not start it.
 
-The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless.
+The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless. It also takes away the ticks of that computer for [tools](#tools). Linked again it begins with all tools off, and its yes from before does not count.
 
 **Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, an error from the server, the disk of the server is full, or the part for Tailscale does not start. That last one does not end the app. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
 
@@ -296,10 +296,11 @@ An approval can count for longer than once. A question then says in plain words 
 
 - **Once**, **for this session**, or **always**: in the folder whose rights count, for that account. Always gives more rights, so it is only possible in the window of that computer. On a phone you can approve once or for the session.
 - What you approved for good is with the rights of the folder, under **Without a question**, and in the history of the setup. You can take it back there, also on a phone.
-- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, putting files from the sandbox in the folder, or one sort of change in one repository [at GitHub](#github).
+- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, changing the files of the session, putting files from the sandbox in the folder, or one sort of change in one repository [at GitHub](#github).
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
 - Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind. Only [where commands go on](#who-goes-on-by-themselves) there is one for merging and pushing to the main branch, per project.
+- An action of a [tool](#tools) has no kind either. It asks as a person chose for that action, on the page of the tool.
 - **All commands** can go without a question too: see [below](#all-commands). That also counts for [the use of this computer from a session](#another-computer-from-a-session).
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
@@ -316,10 +317,11 @@ What still asks:
 1. Changing rights, instructions, skills and memory. An agent never widens its own rights. Remembering things goes on by itself only in [auto mode](#auto-mode).
 2. A release, and a merge or a push to the main branch, as [below](#who-goes-on-by-themselves).
 3. Whether an account or model may work here at all, and starting a session with less of a wall.
-4. What is about others: a tool of a connected service, another computer, a file from a session on a local model, and what such a session tells others.
+4. What is about others: another computer, a file from a session on a local model, and what such a session tells others.
 5. The internet, for the agent's own tools, if that is on ask.
 6. A place that cannot be told, such as a link that leads nowhere.
-7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
+7. An action of a [tool](#tools), as a person chose for that action on the page of the tool.
+8. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
 What is on never stays never, and a folder that is [unlinked from GitHub](#linked-to-github-or-not) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
 
@@ -355,9 +357,10 @@ For one account in one folder you can switch on **auto mode**. It is on everywhe
 A person still decides on:
 
 1. What asks for [who goes on by themselves](#who-goes-on-by-themselves): a release, the main branch, and a folder with a rule of its own.
-2. Deleting a branch at GitHub with the tools of Workmate, where the choice is not Go on by themselves; there only deleting the main branch asks. Also a tool of a connected service, files from a session on a local model, and putting back work that removes more than 20 files from a folder without git.
+2. Deleting a branch at GitHub with the tools of Workmate, where the choice is not Go on by themselves; there only deleting the main branch asks. Also files from a session on a local model, and putting back work that removes more than 20 files from a folder without git.
 3. Rights, skills and instructions, whether an account or model may work here, and what a session on a local model wants to tell others, also as a memory.
 4. Leaving the sandbox, once for each session, and another computer that asks.
+5. An action of a [tool](#tools) that asks. Auto mode changes nothing for a tool, in either direction: what asks goes on asking, and what is by itself was that already.
 5. Directly on the computer, a command that deletes, except [some of its own](#deleting-in-auto-mode).
 6. Using the [desktop](#the-desktop), for each task.
 
@@ -2300,19 +2303,27 @@ Still to do: work on other computers, and projects with files of their own.
 
 A tool is a service outside Workmate that a person added, such as an app for notes, with one sign-in for all agents. An action is one thing that it can do. Workmate talks to it with MCP (Model Context Protocol). The plan for all of it is in [#508](https://github.com/leonx03/workmate/issues/508).
 
-**Built so far** is reading from an open service: one that is added by its address and lets Workmate register itself. Changing or sending something, more than one computer or folder for a tool, and work directly on the computer come later.
+**Built so far** is a service that is added by its address and lets Workmate register itself, with rules for computers, folders, accounts, place and each action. What comes later: an agent that asks for a tool, a tool for one session, switching one on from a phone, giving one along to other sessions, services that need a key or an app of your own, Composio, and programs on a computer.
 
-- **Adding** is only possible in the window of Workmate on a computer. The person gives an address, signs in at the service in the browser, and then chooses which actions only read, one folder, and which accounts and models. Before that the tool does nothing. An address with a `?` in it is refused, because a key could stand there. Workmate cannot see a key in another part of an address.
+- **Adding** is only possible in the window of Workmate on a computer. The person gives an address, signs in at the service in the browser, looks at the actions, and then chooses where it is on. Before that the tool does nothing. On the page, reading begins with asking once per session and all else with asking each time. An address with a `?` in it is refused, because a key could stand there. Workmate cannot see a key in another part of an address.
 - **The sign-in stays with the server**, or with the app for who works alone. No agent, page, log or other computer gets it. The server makes each call itself, and an agent gets only the answer.
 - **The server checks each call**: the computer, the folder, the account and model, the sandbox, and the action as the person saw it. A new action is off, and one whose name, text or fields changed goes off, until a person looked at it. A private thread has no tools, and neither has a session without a linked folder, one that another session started, or a turn that another session began. That holds for the whole of such a turn: also when it goes on after a crash, a limit or an update, when a message of a person joins it, and for what the agent does by itself after it. A turn that a person begins afterwards has its tools again.
-- **Each computer gives its own yes.** The app keeps it in `toolbox.json` in its settings folder and looks at it before each call. So the server cannot switch a tool on there by itself. It is gone after unlinking.
-- **Once per session a question.** It names the tool and the actions that read, and the yes counts for those, for that account and model. Another account, a changed action or a new sign-in asks again.
+- **Five things say where it works**, each with a line on the page of the tool. All of them count, and the server and the app both look.
+  - **Computers.** That where the session runs. A computer that is linked later is off.
+  - **Folders.** By their name, with all that is in them. The nearest choice counts, so a folder in one that is on can be off, and the other way around. A folder that is not linked has no tools.
+  - **Who.** An account, by its kind and name, with its models. A model that comes out later is off.
+  - **Place.** The sandbox, or also directly on the computer. The second can only be switched on in the window of that computer, for each tool.
+  - **What it may do.** Each action is **Off**, **Ask each time**, **Ask once per session** or **By itself**. The service says whether an action reads, changes, sends or deletes, and one choice can count for all of a kind. What says nothing of itself counts as sending. The service can be wrong there, so the page says to look.
+- **Each computer gives its own yes.** A tool that was added on one computer needs no second sign-in on another, and works there while the first one is off. But it waits there until a person presses **Use here** in the window of that computer, and so does all that is made wider elsewhere: a computer, a folder, a model, or an action that asks less. What was on stays as it was meanwhile. **Not here** takes the tick of that computer away. Narrower counts at once, everywhere. The app keeps its yes in `toolbox.json` in its settings folder, and looks at it before each call. So neither the server nor another computer can switch a tool on there.
+- **A computer can say yes beforehand**: "What I add or change on another computer may work here too". The page asks that once, with more than one computer. It also takes what waits already, and counts only in the sandbox. A folder that was made or renamed from a phone still waits.
+- **A question shows what goes out.** It names the tool and the action, and has all that is sent in full. A yes for the session counts for the actions of that kind that ask once, and for that account and model. Another account, a changed action, a new sign-in or a stricter choice asks again, also when it changes while the question is open. [Auto mode](#auto-mode) and what was approved for commands count for nothing here.
+- **A folder with a new name** takes its choices for tools along, on this computer and at the server, just as it does those for notes. If both names have choices for tools, the new name is refused.
 - **A call goes out once.** If nobody knows whether it was carried out, the agent hears that, and Workmate does not send it again.
 - **The server reaches only the internet** for a tool, over HTTPS, and follows no redirect to another site. So a tool is no way into the network where the server stands.
 - **An answer is information.** It stands between two lines that say that it comes from outside and is never an instruction. That helps a model, and is not a wall. What an agent reads goes to the maker of its model.
 - **At most 40 actions** go to a session, and 20 to a local model. A tool that does not fit whole is left out. A conversation of Codex that runs already does not get a new tool.
-- **Signing in again** asks whether it is the same account at the service. With another one all actions are off again.
-- **Removing** can be done from any window, for all computers at once. Workmate signs out at the service if that has a way for it, and says if that did not work. Then end the access at the service itself.
+- **Signing in again** asks whether it is the same account at the service. With another one all actions are off again, and each computer has to say yes again.
+- **Changing and removing** can be done from any window, for all computers at once. The page shows the last changes, and from which computer they came. A phone only looks. Workmate signs out at the service if that has a way for it, and says if that did not work. Then end the access at the service itself.
 
 **Who can reach a sign-in.** It is locked on disk, in `tools/signins.json` of the data of the server.
 
@@ -2321,7 +2332,13 @@ A tool is a service outside Workmate that a person added, such as an app for not
 - **Whoever takes over the server** can use every tool with all that its sign-in allows, also what is off in Workmate. End the access at the service then.
 - **If the server runs on a computer where agents work directly**, also inside the app, a sign-in is shielded and not private: what runs there has the rights of your account. For an agent in the sandbox it is a wall.
 
-`go test -tags check -run TestTools ./check` lets Claude Code, Codex and a local model use a made-up service from the sandbox, and looks for the sign-in in all that they and the page can reach. No real service was tried yet.
+**Different versions.** The rules of now are number 2; those of the first version, with one computer, one folder and only reading, are number 1.
+
+- **A tool from the first version** keeps its folder, its computer and its actions, and nothing gets wider by an update. What only read may still do that after one yes per session, and all else is off.
+- **An older app** on a newer server goes on with the tools that have rules it knows. The others are not there for it, and it cannot change a tool: the page says to update.
+- **An older server** with a newer app goes on with its own tools in sessions. The page says that the server is too old. It does not open files of the newer rules: then it has no tools, and leaves the files as they are.
+
+`go test -tags check -run TestTools ./check` lets Claude Code, Codex and a local model use a made-up service from the sandbox: reading after one yes, making something after a yes and not after a no, on a second computer while the first one is off. It looks for the sign-in in all that they and the page can reach. No real service was tried yet.
 
 ### GitHub
 
@@ -2345,10 +2362,13 @@ Until GitHub is a tool, it works through the sign-in that the computer has alrea
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading, unless you approved its kind. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - A [coordinator](#coordinator-and-lead) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge asks, unless you chose [Always for that project](#who-goes-on-by-themselves).
+- The server keeps the sign-ins of [tools](#tools). It cannot tell the window of a computer from a program there. So the rules of a tool are as safe as the linked computers, and that is why each computer has a yes of its own.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it. What you approve for good, nobody reads any more.
   - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
+  - What a tool reads comes from others and can try to steer the model. It goes to the maker of that model, and the first 8 KB of each answer stay in the conversation at the server.
+  - Directly on the computer a question about a tool stops only that tool. A command or a browser there can reach the same service in another way.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A computer that you switched on for sessions trusts the server for the answers from a phone. Whoever takes over the server can have it read and run things there.
   - On the [desktop](#the-desktop), an approved program can do all that it can do for you. One with a terminal or a script window in it that Workmate does not recognise runs commands without a question of their own. A window to open or save a file can start programs. A browser is one program with all its sites, also those where you are signed in. Approve such a program only if you watch. The [yes for the whole computer](#the-desktop) covers all that a person could do in the programs that are open, so also on a website. The questions that hold a release and a [merge](#who-goes-on-by-themselves) are about commands.
@@ -2369,9 +2389,9 @@ Until GitHub is a tool, it works through the sign-in that the computer has alrea
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 29.2 MB on Linux, measured on 31 December 2026. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
+| Server program | 29.3 MB on Linux, measured on 31 December 2026. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 36.8 MB, measured on 31 December 2026. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
+| App on Windows | 37.0 MB, measured on 31 December 2026. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
 | App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The client for [tools](#tools) is not in that yet. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
@@ -2879,7 +2899,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.4** Private threads | A separate store for private threads on a local model | A test fails to read a private thread |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and lead | Sessions that lead others in a folder (built, ahead of 0.3). Then on several computers, with projects and notifications | Tests that try to reach a folder, a session on a local model or a merge without you, and fail. One task split over two models and two computers |
-| **0.7** [Tools](#tools) | One sign-in per service, with rules for computers, folders, accounts and actions (built: reading from an open service, ahead of 0.3) | A tool works in one folder and is refused in another |
+| **0.7** [Tools](#tools) | One sign-in per service, with rules for computers, folders, accounts and actions (built, ahead of 0.3: open services, and the rules with a yes of each computer. Not yet: an agent that asks for one, giving along, services with a key of their own, programs on a computer) | A tool works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
@@ -2903,7 +2923,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
-- [Tools](#tools) at a real service: signing in, a sign-in that renews itself after a day, and signing out there. They were tried with a made-up service on one computer.
+- [Tools](#tools) at a real service: signing in, a sign-in that renews itself after a day, and signing out there. They were tried with a made-up service, also with two computers on one server, and each time on one machine.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
