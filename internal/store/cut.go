@@ -234,7 +234,7 @@ func (s *session) end(ev wire.Event, beside bool) {
 		w.Seq = s.waitSeq(ev, w)
 		s.wait = &w
 	}
-	stopped := s.alone != nil && s.alone.stop != ""
+	stopped := s.alone != nil && s.alone.stop != "" || s.stoppedLead()
 	s.alone = nil
 	if s.now != nil && s.now.halt {
 		s.stopped(s.now)
@@ -292,7 +292,7 @@ func (s *session) leaves(ev wire.Event) {
 		s.cut = list[n-1]
 		s.cut.prior = list[:n-1]
 		s.behindIt = true
-	} else if s.later != nil {
+	} else if s.later != nil && !s.stoppedLead() {
 		s.cut, s.later, s.behindIt = s.later, nil, true
 	}
 }
@@ -707,7 +707,7 @@ func (s *session) overLimit(problem string) *begun {
 	if b == nil {
 		b = s.alone
 	}
-	if b == nil || b.msg.Kind != wire.User || b.halt || s.sum.Parked || s.turned != nil && s.turned.Halted {
+	if b == nil || b.msg.Kind != wire.User || b.halt || s.stoppedLead() || s.sum.Parked || s.turned != nil && s.turned.Halted {
 		return nil
 	}
 	over := *b
@@ -1025,7 +1025,7 @@ func (s *Store) GoOnParked(id string, full ...wire.AtLimit) ([]wire.Event, error
 
 // AfterUpdate tells the agent of a session without a turn what was ended for an
 // update. A turn that goes on heard it already. If its account is used up, that waits:
-// full says how.
+// full says how. A lead that was stopped does not hear it, because it would go on with that.
 func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -1033,7 +1033,7 @@ func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if ses.last == nil || ses.sum.Archived || ses.sum.Parked {
+	if ses.last == nil || ses.sum.Archived || ses.sum.Parked || ses.stoppedLead() {
 		return nil, nil
 	}
 	if len(full) > 0 {

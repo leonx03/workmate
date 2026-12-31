@@ -462,3 +462,98 @@ func TestAStoppedLeadHearsOfAPrivateTaskLater(t *testing.T) {
 		t.Error("it does not hear it after a message")
 	}
 }
+
+// stoppedAtRest is a lead that a person stopped while it only waited, and a session below it that ended
+// since. So it has something to hear.
+func stoppedAtRest(t *testing.T) (p *tide, boss, lead, kid string) {
+	t.Helper()
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "d")
+	lead = p.gives(boss, wire.Lead, "d")
+	kid = p.gives(lead, "", "d")
+	p.ends(lead)
+	p.ends(boss)
+	p.must("phone", "POST", "/api/sessions/"+lead+"/stop", nil)
+	p.ends(kid)
+	p.ends(boss)
+	return p, boss, lead, kid
+}
+
+// stays holds a lead to being at rest, stopped, and without the report. After a message it gets that, once.
+func (p *tide) stays(what, lead, kid string) {
+	p.t.Helper()
+	for _, when := range []string{"at once", "after a new start"} {
+		if x := p.session(lead); busy(x) || x.Limit != nil || !stoppedLead(x) || len(p.reports(lead, kid)) != 0 {
+			p.t.Errorf("%s, %s: %s, waits %+v, stopped by %q, %d reports", what, when, x.State, x.Limit, x.Halter, len(p.reports(lead, kid)))
+		}
+		p.pier.again()
+	}
+	p.write(lead, "how is it?")
+	for range 2 {
+		p.ends(lead)
+		p.pier.again()
+	}
+	if n := len(p.reports(lead, kid)); n != 1 {
+		p.t.Errorf("%s: after a message it heard %d times", what, n)
+	}
+}
+
+// Workmate itself lets nothing go on in a lead that was stopped: not after an update, and not after a
+// usage limit.
+func TestWorkmateLetsNoStoppedLeadGoOn(t *testing.T) {
+	full := func(p *tide) { p.s.hitLimit(seat{p.pc, "d"}, "m", hitLimit, p.at) }
+	own := wire.Event{Kind: wire.Text, Text: "My command has ended."}
+	for what, does := range map[string]func(p *tide, lead string){
+		"an update ended its command": func(p *tide, lead string) {
+			p.updating(map[string][]string{lead: {"npm run dev"}})
+			p.updated()
+		},
+		"the same, and its account is used up": func(p *tide, lead string) {
+			full(p)
+			p.updating(map[string][]string{lead: {"npm run dev"}})
+			p.updated()
+			p.later(51 * time.Hour)
+		},
+		"an update in a turn of its own": func(p *tide, lead string) {
+			p.happen(lead, own)
+			p.updating(nil)
+			p.happen(lead, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "These did not run: x"})
+			p.updated()
+		},
+		"a limit in a turn of its own": func(p *tide, lead string) {
+			p.happen(lead, own, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
+			p.later(51 * time.Hour)
+		},
+	} {
+		p, _, lead, kid := stoppedAtRest(t)
+		does(p, lead)
+		p.stays(what, lead, kid)
+	}
+}
+
+// A summary is no message: the lead stays stopped after it.
+func TestASummaryDoesNotWakeAStoppedLead(t *testing.T) {
+	p, _, lead, kid := stoppedAtRest(t)
+	p.happen(lead, wire.Event{Kind: wire.Agent, ID: "talk", Account: "d"}, wire.Event{Kind: wire.Measured, Context: &wire.Context{Used: 5, Size: 10}})
+	p.must("phone", "POST", "/api/sessions/"+lead+"/compact", map[string]string{})
+	p.takes(lead)
+	p.happen(lead, wire.Event{Kind: wire.Compacted}, wire.Event{Kind: wire.Done})
+	p.stays("a summary", lead, kid)
+}
+
+// A message of its coordinator is one.
+func TestAStoppedLeadGoesOnForItsCoordinator(t *testing.T) {
+	p, boss, lead, kid := stoppedAtRest(t)
+	p.write(boss, "let it go on")
+	p.takes(boss)
+	if code, text := p.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: boss, Do: "send", To: lead, Text: "go on"}); code != http.StatusOK {
+		t.Fatal(code, text)
+	}
+	if x := p.session(lead); !busy(x) || x.Halter != "" {
+		t.Errorf("%s, stopped by %q", x.State, x.Halter)
+	}
+	p.ends(lead)
+	if n := len(p.reports(lead, kid)); n != 1 {
+		t.Errorf("it heard %d times", n)
+	}
+}

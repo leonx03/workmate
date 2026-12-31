@@ -144,3 +144,79 @@ func TestALeadGoesOnWithWhatWaited(t *testing.T) {
 		t.Errorf("at work with it: stopped by %q, %s", x.Halter, x.State)
 	}
 }
+
+// What Workmate let wait behind the turn that is stopped begins no turn after it either: here what
+// was ended for an update.
+func TestAStopTakesBackANoteToALead(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Role: wire.Lead}, "one", "phone")
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		note, err := s.AfterUpdate(id, "This was ended: serve")
+		if err != nil || len(note) != 1 {
+			t.Fatal(note, err)
+		}
+		halt := s.Halt
+		if all {
+			halt = s.HaltAll
+		}
+		if got, err := halt(id, "phone"); err != nil || len(got) != 1 || !slices.Contains(got[0].Names, CommandID(note[0])) {
+			t.Fatalf("%+v %v", got, err)
+		}
+		if _, err := s.SettleHere(id); err != nil {
+			t.Fatal(err)
+		}
+		add(t, s, id, turned(true), wire.Event{Kind: wire.Done})
+		for _, s := range []*Store{s, open(t, dir)} {
+			if x, _ := s.Session(id); x.State != wire.Idle || x.Halter != "phone" || s.Leaves(id, CommandID(note[0])) {
+				t.Errorf("all %v: %s, stopped by %q", all, x.State, x.Halter)
+			}
+		}
+	}
+}
+
+// What waits for a limit until the turn before it has ended, waits on while a lead is stopped, also
+// after a summary.
+func TestANoteBehindALimitWaitsForAMessage(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Role: wire.Lead, Account: "a", Model: "m"}, "one", "phone")
+	add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	if got, err := s.AfterUpdate(id, "This was ended: serve", wire.AtLimit{Account: "a", Model: "m", Goes: 1}); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	if _, err := s.Halt(id, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, id, turned(true), wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Compact, ID: "c"},
+		wire.Event{Kind: wire.Got, ID: "compact:c", OK: true}, wire.Event{Kind: wire.Compacted}, wire.Event{Kind: wire.Done})
+	if x, _ := s.Session(id); x.Limit != nil || x.Halter != "phone" || x.State != wire.Idle {
+		t.Errorf("%s, waits %+v, stopped by %q", x.State, x.Limit, x.Halter)
+	}
+	add(t, s, id, wrote("two"), wire.Event{Kind: wire.Got, ID: ofUser + "two", OK: true}, wire.Event{Kind: wire.Done})
+	if x, _ := s.Session(id); x.Limit == nil {
+		t.Error("after a message it does not hear it")
+	}
+}
+
+// A turn that ended on a limit while a message waited behind it does not wait again once a Stop took
+// that message back.
+func TestAStopOfWhatWaitedBehindALimit(t *testing.T) {
+	for role, waits := range map[string]bool{wire.Lead: false, "": true} {
+		s := open(t, t.TempDir())
+		id, evs, _ := s.Create(wire.Session{Role: role, Account: "a", Model: "m"}, "one", "phone")
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "I begin."}, wrote("two"))
+		if _, err := s.EndAtLimit(id, wire.Event{Kind: wire.Done, Text: "limit"}, wire.AtLimit{Account: "a", Model: "m", Goes: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.HaltAll(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		add(t, s, id, wire.Event{Kind: wire.TakeBack, ID: ofUser + "two", OK: true, Why: wire.OrderStopped, Src: "app", N: nextN()})
+		if x, _ := s.Session(id); busyNow(x) || (x.Limit != nil) != waits || x.Halter != "phone" {
+			t.Errorf("%q: %s, waits %+v, stopped by %q", role, x.State, x.Limit, x.Halter)
+		}
+	}
+}
+
+func busyNow(x wire.Session) bool { return x.State == wire.Running || x.State == wire.Asking }
