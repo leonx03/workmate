@@ -111,7 +111,7 @@ func TestAddingAToolInTheWindow(t *testing.T) {
 		t.Fatalf("%+v", got.Tools)
 	}
 	v := got.Tools[0].View
-	r := toolbox.Rules{Seen: v.Seq, Name: v.Name, Folders: []string{"work"}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Seat", Models: []string{"big-1"}}}, Reads: []string{v.Actions[0].Sum}}
+	r := rulesOf(v)
 	if code, text := p.does("POST", "/app/tools/"+v.ID, r, &v); code != 200 || v.State != toolbox.Works {
 		t.Fatal(code, text)
 	}
@@ -327,7 +327,7 @@ func TestAYesIsForWhatWasChosenHere(t *testing.T) {
 	}
 	wide := v
 	wide.Folders, wide.Who = []string{"work", "everything"}, append(slices.Clone(v.Who), toolbox.Who{Kind: wire.Claude, Name: "Second", Models: []string{"big-1"}})
-	if err := p.app.sayYes(wide, toolbox.Rules{Folders: v.Folders, Who: v.Who, Reads: []string{v.Actions[0].Sum}}); err != nil {
+	if err := p.app.sayYes(wide, rulesOf(v)); err != nil {
 		t.Fatal(err)
 	}
 	link := p.app.toolLink()

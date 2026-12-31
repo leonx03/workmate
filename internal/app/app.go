@@ -598,7 +598,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 	a.wideThere.Store(me.Wide)
-	a.toolsThere.Store(me.Tools >= wire.ToolRules)
+	a.toolsThere.Store(me.Tools > 0)
 	a.comes.mu.Lock()
 	a.comes.own = me.ID
 	a.comes.mu.Unlock()

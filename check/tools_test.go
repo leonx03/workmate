@@ -260,6 +260,7 @@ func (r *room) addsTool(m *made.Service) (models map[string]string) {
 	resp.Body.Close()
 	var page struct {
 		Tools []toolbox.View
+		Me    string
 		Names map[string]string
 		Sign  *struct{ Is, Why string }
 	}
@@ -274,7 +275,7 @@ func (r *room) addsTool(m *made.Service) (models map[string]string) {
 	}
 
 	models = map[string]string{}
-	rules := toolbox.Rules{Seen: page.Tools[0].Seq, Name: "Notes", Folders: []string{page.Names[r.folder]}}
+	rules := toolbox.Rules{Seen: page.Tools[0].Seq, Knows: toolbox.Version, Name: "Notes", Computers: []string{page.Me}, Actions: map[string]toolbox.Choice{}, Folders: []string{page.Names[r.folder]}}
 	r.until("the models of all accounts are known", func() bool {
 		rules.Who = nil
 		for _, c := range r.seen().Computers {
@@ -293,8 +294,8 @@ func (r *room) addsTool(m *made.Service) (models map[string]string) {
 		return len(rules.Who) == 3
 	})
 	for _, a := range page.Tools[0].Actions {
-		if a.Reads {
-			rules.Reads = append(rules.Reads, a.Sum)
+		if rules.Actions[a.Sum] = toolbox.Off; a.Reads {
+			rules.Actions[a.Sum] = toolbox.Once
 		}
 	}
 	var now toolbox.View

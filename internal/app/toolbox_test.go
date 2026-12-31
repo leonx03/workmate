@@ -123,14 +123,20 @@ func (x *tooled) adds(name string) (v toolbox.View, r toolbox.Rules) {
 	return x.sets(v)
 }
 
-func (x *tooled) sets(v toolbox.View) (toolbox.View, toolbox.Rules) {
-	x.t.Helper()
-	r := toolbox.Rules{Seen: v.Seq, Name: v.Name, Folders: []string{"work"}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Seat", Models: []string{"big-1"}}}}
+// rulesOf puts a tool on for the folder work and the account Seat, as the window proposes it.
+func rulesOf(v toolbox.View) toolbox.Rules {
+	r := toolbox.Rules{Seen: v.Seq, Knows: wire.ToolRules, Name: v.Name, Computers: v.Computers, Actions: map[string]toolbox.Choice{}, Folders: []string{"work"}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Seat", Models: []string{"big-1"}}}}
 	for _, a := range v.Actions {
-		if a.Reads {
-			r.Reads = append(r.Reads, a.Sum)
+		if r.Actions[a.Sum] = toolbox.Off; a.Reads {
+			r.Actions[a.Sum] = toolbox.Once
 		}
 	}
+	return r
+}
+
+func (x *tooled) sets(v toolbox.View) (toolbox.View, toolbox.Rules) {
+	x.t.Helper()
+	r := rulesOf(v)
 	x.window("POST", "/api/tools/"+v.ID, r, &v)
 	if err := x.app.sayYes(v, r); err != nil {
 		x.t.Fatal(err)

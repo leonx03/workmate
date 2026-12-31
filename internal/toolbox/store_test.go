@@ -2,6 +2,7 @@ package toolbox
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/gob"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,11 +97,25 @@ func (k *kit) agree(id, back string) Answer {
 	return Answer{q.Get("state"), Code{secret(q.Get("code"))}, q.Get("iss")}
 }
 
+// once are rules with which these actions ask once per session, and all others are off.
+func once(v View, folder string, sums ...string) Rules {
+	r := Rules{Seen: v.Seq, Knows: Version, Name: v.Name, Computers: v.Computers, Folders: []string{folder}, Who: v.Who, Actions: map[string]Choice{}}
+	for _, a := range v.Actions {
+		if r.Actions[a.Sum] = Off; slices.Contains(sums, a.Sum) {
+			r.Actions[a.Sum] = Once
+		}
+	}
+	if len(r.Who) == 0 {
+		r.Who = []Who{{"claude", "Work", []string{"claude-opus"}}}
+	}
+	return r
+}
+
 // ready is a tool that reads in the folder shop, for one account and model.
 func (k *kit) ready(name string) View {
 	k.Helper()
 	v := k.signIn(k.add(name).ID)
-	v, err := k.b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: name, Folders: []string{"shop"}, Who: []Who{{"claude", "Work", []string{"claude-opus"}}}, Reads: []string{v.Actions[0].Sum}})
+	v, err := k.b.Set(v.ID, pc, once(v, "shop", v.Actions[0].Sum))
 	if err != nil {
 		k.Fatal(err)
 	}
@@ -187,7 +203,7 @@ func TestTheFiles(t *testing.T) {
 		}
 	}
 	b, _ := os.ReadFile(k.file(changesName))
-	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 3 || !strings.Contains(lines[2], `"computer":"Desk"`) || !strings.Contains(lines[2], `"what":"changed"`) {
+	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 3 || !strings.Contains(lines[2], `"computer":"Desk"`) || !strings.Contains(lines[2], `"what":"changed folders, accounts and models, what it may do"`) {
 		t.Errorf("%s", b)
 	}
 	b, _ = os.ReadFile(k.file(rulesName))
@@ -346,7 +362,7 @@ func TestStoppedWhileWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: "Other", Folders: v.Folders, Who: v.Who, Reads: []string{v.Actions[0].Sum}}); err == nil {
+	if _, err := k.b.Set(v.ID, pc, once(v, "other", v.Actions[0].Sum)); err == nil {
 		t.Error("it says that this was kept")
 	}
 	if now, _ := k.b.View(v.ID); now.Name != "Notes" || now.Seq != v.Seq {
@@ -362,26 +378,45 @@ func TestStoppedWhileWriting(t *testing.T) {
 func TestTwoWindows(t *testing.T) {
 	k := newKit(t)
 	v := k.ready("Notes")
-	r := Rules{Seen: v.Seq, Name: "Notes", Folders: []string{"shop"}, Who: v.Who, Reads: []string{v.Actions[0].Sum}}
-	if _, err := k.b.Set(v.ID, pc, r); err != nil {
+	r := once(v, "shop", v.Actions[0].Sum)
+	r.Name = "Papers"
+	v, err := k.b.Set(v.ID, pc, r)
+	if err != nil || v.Name != "Papers" {
 		t.Fatal(err)
 	}
 	if _, err := k.b.Set(v.ID, By{"laptop", "Laptop"}, r); !errors.Is(err, ErrOld) {
 		t.Error(err)
 	}
-	for name, r := range map[string]Rules{
-		"no folder":   {Seen: 2, Name: "a", Who: v.Who, Reads: r.Reads},
-		"two folders": {Seen: 2, Name: "a", Folders: []string{"a", "b"}, Who: v.Who, Reads: r.Reads},
-		"nobody":      {Seen: 2, Name: "a", Folders: []string{"a"}, Reads: r.Reads},
-		"no models":   {Seen: 2, Name: "a", Folders: []string{"a"}, Who: []Who{{"claude", "Work", nil}}, Reads: r.Reads},
-		"no actions":  {Seen: 2, Name: "a", Folders: []string{"a"}, Who: v.Who},
+	for name, x := range map[string]struct {
+		change func(*Rules)
+		want   error
+	}{
+		"no name":               {func(r *Rules) { r.Name = " " }, ErrName},
+		"an older page":         {func(r *Rules) { r.Knows = 0 }, ErrOldApp},
+		"a folder without name": {func(r *Rules) { r.Folders = []string{" "} }, ErrRules},
+		"on and off":            {func(r *Rules) { r.Not = []string{"shop"} }, ErrRules},
+		"no computer":           {func(r *Rules) { r.Computers = []string{""} }, ErrRules},
+		"nobody":                {func(r *Rules) { r.Who = []Who{{"claude", "", []string{"x"}}} }, ErrRules},
+		"an unknown choice":     {func(r *Rules) { r.Actions[v.Actions[0].Sum] = "always" }, ErrRules},
+		"another list":          {func(r *Rules) { r.Actions["another"] = Off }, ErrOld},
+		"direct elsewhere":      {func(r *Rules) { r.Computers, r.Direct = []string{"pc", "laptop"}, []string{"laptop"} }, ErrDirect},
 	} {
-		if _, err := k.b.Set(v.ID, pc, r); err != ErrRules {
+		r := once(v, "shop", v.Actions[0].Sum)
+		x.change(&r)
+		if _, err := k.b.Set(v.ID, pc, r); err != x.want {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := k.b.Set(v.ID, pc, Rules{Seen: v.Seq + 1, Name: "a", Folders: []string{"a"}, Who: v.Who, Reads: []string{"another list"}}); err != ErrOld {
-		t.Error(err)
+	if now, _ := k.b.View(v.ID); now.Seq != v.Seq {
+		t.Error("something that was refused changed it")
+	}
+	// Two at the same moment: one of them counts, and the other hears it.
+	got := make(chan error, 2)
+	for _, who := range []By{pc, {"laptop", "Laptop"}} {
+		go func() { r := once(v, "shop"); r.Name = who.Name; _, err := k.b.Set(v.ID, who, r); got <- err }()
+	}
+	if a, b := <-got, <-got; (a == nil) == (b == nil) || cmp.Or(a, b) != ErrOld {
+		t.Error(a, b)
 	}
 }
 
@@ -413,6 +448,10 @@ func TestNotes(t *testing.T) {
 	if k.b.Note("4", a, false) != ErrDoubt { // the second one has no outcome either
 		t.Error("the doubt went away")
 	}
+	k.b.Ended("3", Done)
+	if k.b.Note("4", a, false) != ErrDoubt { // that the service answered is not yet that the app has it
+		t.Error("the doubt went away before the app has the outcome")
+	}
 	k.b.Told("3")
 	k.again()
 	if err := k.b.Note("5", a, false); err != nil {
@@ -422,7 +461,52 @@ func TestNotes(t *testing.T) {
 		t.Error("a call that counts as never sent still goes")
 	}
 	k.at.goes(25 * time.Hour)
+	k.b.Told("5")
 	if err := k.b.Note("6", a, false); err != nil || len(k.b.sent.Calls) != 1 {
 		t.Error("notes stay for ever", err, len(k.b.sent.Calls))
+	}
+}
+
+// A yes for "once more" counts for one call that goes. If that one never went, the doubt about the
+// first stays, so a third one asks too.
+func TestADoubtStaysUntilTheNextOneWent(t *testing.T) {
+	a := Ask{Tool: "t", Action: "x", Sum: "s", Session: "one", Input: []byte(`{"a":1}`)}
+	for _, x := range []struct {
+		end  string
+		told bool
+		want error
+	}{{NotSent, false, ErrDoubt}, {NotDone, false, ErrDoubt}, {Unsure, false, ErrDoubt}, {Done, false, ErrDoubt}, {Done, true, nil}} {
+		k := newKit(t)
+		k.b.Note("1", a, false)
+		k.b.Ended("1", Unsure)
+		if err := k.b.Note("2", a, true); err != nil {
+			t.Fatal(err)
+		}
+		k.b.Ended("2", x.end)
+		if x.told {
+			k.b.Told("2")
+		}
+		k.again()
+		if err := k.b.Note("3", a, false); err != x.want {
+			t.Errorf("after one that ended as %s, told %v: %v", x.end, x.told, err)
+		}
+	}
+	// Two at once. The one that ends first says nothing of the one that still goes on.
+	k := newKit(t)
+	k.b.Note("1", a, false)
+	k.b.Note("2", a, true)
+	k.b.Ended("2", Done)
+	k.b.Told("2")
+	k.b.Ended("1", Unsure)
+	if err := k.b.Note("3", a, false); err != ErrDoubt {
+		t.Error("a call that went on lost its doubt:", err)
+	}
+	// Stopped before anybody knew how the second one ended: both stay in doubt.
+	k = newKit(t)
+	k.b.Note("1", a, false)
+	k.b.Note("2", a, true)
+	k.again()
+	if err := k.b.Note("3", a, false); err != ErrDoubt {
+		t.Error(err)
 	}
 }

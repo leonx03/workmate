@@ -598,7 +598,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "since": s.devices.since(c.id), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----

@@ -70,7 +70,7 @@ func TestAnswers(t *testing.T) {
 	if v, err = b.Again(t.Context(), v.ID); err != nil {
 		t.Fatal(err)
 	}
-	if v, err = b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: "Notes", Folders: v.Folders, Who: v.Who, Reads: []string{v.Actions[0].Sum}}); err != nil {
+	if v, err = b.Set(v.ID, pc, once(v, "shop", v.Actions[0].Sum)); err != nil {
 		t.Fatal(err)
 	}
 

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/toolbox"
@@ -37,7 +39,7 @@ func toolFail(w http.ResponseWriter, err error) {
 	for _, x := range []struct {
 		err  error
 		code int
-	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}} {
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}} {
 		if errors.Is(err, x.err) {
 			http.Error(w, x.err.Error(), x.code)
 			return
@@ -59,11 +61,43 @@ type toolList struct {
 	Broken string         `json:"broken,omitempty"`
 	Rules  int            `json:"rules"` // the number of the rules that this server knows
 	May    bool           `json:"may"`   // this device may change them, as far as the server can tell
+	Places []toolPlace    `json:"places"`
+}
+
+// toolPlace is a linked folder by the name that the rules of a tool have for it. The same name on
+// two computers is one choice.
+type toolPlace struct {
+	Name      string   `json:"name"`
+	Computers []string `json:"computers"`
+}
+
+func (s *Server) toolPlaces() []toolPlace {
+	on := map[string][]string{}
+	for _, d := range s.devices.list() {
+		if !d.Computer || d.Waiting {
+			continue
+		}
+		linked, _, _ := s.devices.places(d.ID)
+		list := []wire.Folder{}
+		for _, p := range linked {
+			list = append(list, wire.Folder{Path: p})
+		}
+		for _, p := range linked {
+			if name := rights.Name(list, p); name != "" && !slices.Contains(on[name], d.ID) {
+				on[name] = append(on[name], d.ID)
+			}
+		}
+	}
+	out := []toolPlace{}
+	for _, name := range slices.Sorted(maps.Keys(on)) {
+		out = append(out, toolPlace{name, on[name]})
+	}
+	return out
 }
 
 // listTools is for every linked device. There is no sign-in and no whole address in it.
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request, c caller) {
-	out := toolList{Tools: s.tools.Views(), Rules: wire.ToolRules, May: s.maySetTools(c)}
+	out := toolList{Tools: s.tools.Views(), Rules: wire.ToolRules, May: s.maySetTools(c), Places: s.toolPlaces()}
 	if err := s.tools.Broken(); err != nil {
 		out.Broken = err.Error()
 	}
@@ -105,7 +139,28 @@ func (s *Server) changeTool(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.setsTools(w, c) || !read(w, r, 256<<10, &q) {
 		return
 	}
-	v, err := s.tools.Set(r.PathValue("id"), by(c), q)
+	id := r.PathValue("id")
+	was, err := s.tools.View(id)
+	if err != nil {
+		toolFail(w, err)
+		return
+	}
+	// A computer or a folder that is new in it has to be there now.
+	for _, x := range q.Computers {
+		if !slices.Contains(was.Computers, x) && !s.devices.isComputer(x) {
+			http.Error(w, "one of these computers is not linked any more", http.StatusConflict)
+			return
+		}
+	}
+	for _, f := range slices.Concat(q.Folders, q.Not) {
+		if !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
+			if err := s.moves.named(f); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+	}
+	v, err := s.tools.Set(id, by(c), q)
 	s.toolSays(w, v, err)
 }
 
@@ -190,7 +245,7 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 	s.mu.Lock()
 	list, accounts, knows := l.hello.Rights, l.hello.Accounts, l.hello.Tools
 	s.mu.Unlock()
-	if knows < wire.ToolRules {
+	if x.Knows = knows; knows < 1 {
 		return x, errors.New("the app on this computer is too old for tools")
 	}
 	own := rights.Around(list, sum.Folder)

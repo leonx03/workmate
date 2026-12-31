@@ -139,7 +139,7 @@ const (
 )
 
 var wayOrder = []string{wayWindow, wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayLink, wayNew, wayKept, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
-	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart}
+	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart, wire.WayTool}
 
 // Where it looks.
 const (
@@ -1203,6 +1203,8 @@ func hurdlesOf(in []wire.InWay) (list []Hurdle) {
 			h.Text = what + " for " + x.Folder + " already, from another computer or from before. Make the texts the same, or remove one of them."
 		case wire.WayStart:
 			h.Text = "New sessions begin with something else in " + x.Folder + " already, on another computer or from before. Make that the same first."
+		case wire.WayTool:
+			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already, and for the present name too. Take one of them away first."
 		case wire.WayName:
 			h.Text = "The present name and " + x.Folder + " are in each other, because two linked folders have one name. Choose another name or place."
 		default:

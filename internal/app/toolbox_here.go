@@ -117,14 +117,20 @@ func (a *App) toolLink() string {
 // sayYes keeps that a person said yes here to a tool as it is now, with what they chose in the
 // window of this computer. It does not take that from the answer of the server.
 func (a *App) sayYes(v toolbox.View, r toolbox.Rules) error {
-	return a.yesHere.set(a.toolLink(), v.ID, &toolYes{At: v.At, Round: v.Round, Folders: r.Folders, Who: r.Who, Sums: r.Reads})
+	on := []string{}
+	for sum, c := range r.Actions {
+		if c != toolbox.Off {
+			on = append(on, sum)
+		}
+	}
+	return a.yesHere.set(a.toolLink(), v.ID, &toolYes{At: v.At, Round: v.Round, Folders: r.Folders, Who: r.Who, Sums: on})
 }
 
 // mayHere is the half of this computer: whether a person said yes here to this action, for this
 // folder, account and model, and in the sandbox. The other half is toolbox.May, at the server.
 func (a *App) mayHere(w work, o toolbox.Offer) bool {
 	return a.saysHere(w, func(id string, y toolYes) bool {
-		return id == o.Tool && y.At == o.At && y.Round == o.Round && slices.Contains(y.Sums, o.Action.Sum)
+		return o.Use == toolbox.Once && id == o.Tool && y.At == o.At && y.Round == o.Round && slices.Contains(y.Sums, o.Action.Sum)
 	})
 }
 

@@ -6787,7 +6787,7 @@ function mayName(id, path) {
   if (!inWindow(c) && !byPhone()) return [says(movesThere(c, c.moves ? 'rename and move' : 'rename'))];
   return [el('div', {class: 'ops'}, button('rn', 'rename', 'Rename'), inWindow(c) && c.moves ? button('mv', 'move', 'Move') : ''), !inWindow(c) && c.moves ? says(movesThere(c)) : ''];
 }
-const alongSays = a => andSo([a.instructions && 'instructions', a.skills && many(a.skills, 'skill'), a.memory && many(a.memory, 'memory', 'memories'), a.files && many(a.files, 'shared file'), a.starts && 'what new sessions begin with'].filter(Boolean));
+const alongSays = a => andSo([a.instructions && 'instructions', a.skills && many(a.skills, 'skill'), a.memory && many(a.memory, 'memory', 'memories'), a.files && many(a.files, 'shared file'), a.starts && 'what new sessions begin with', a.tools && 'where tools are on'].filter(Boolean));
 // wentAlong says on the page of the same folder elsewhere what it lost, until a person closes it.
 function wentAlong(id, path) {
   const all = renames(), read = load('movesRead', []);
@@ -6946,9 +6946,9 @@ function openName() {
     return el('div', {class: 'lost'}, i ? '' : el('b', {class: 'bad'}, list.length > 1 ? 'These are in the way' : 'This is in the way'), el('div', {}, s ? el('b', {}, called(s)) : '', s ? el('br') : '', h.text, h.path && !h.text.includes(h.path) ? el('div', {class: 'dim sm'}, h.path) : ''),
       last && list.length > MOST ? el('div', {}, `And ${list.length - MOST} more.`) : '', out.length ? el('div', {class: 'ops'}, ...out) : '');
   }));
-  const h2 = (k, text) => el('h2', {'data-k': k}, text), p = (k, text, dim) => el('p', {'data-k': k, class: dim ? 'dim sm' : ''}, text), KEPT = 'instructions, skills, memory and shared files';
+  const h2 = (k, text) => el('h2', {'data-k': k}, text), p = (k, text, dim) => el('p', {'data-k': k, class: dim ? 'dim sm' : ''}, text), KEPT = 'instructions, skills, memory, shared files and choices for tools';
   const rows = (k, list) => el('div', {'data-k': k}, el('ul', {class: 'what'}, ...list.map(([a, b]) => el('li', {}, el('span', {}, a), el('span', {}, String(b))))));
-  const goesWith = a => [[a.folders, 'Folders in it with rules of their own'], [a.sessions, 'Sessions, also archived ones'], [a.copies, 'Copies of repositories, of those sessions'], [a.deleted, 'Deleted folders that you can put back'], [a.instructions, 'Instructions'], [a.skills, 'Skills'], [a.memory, 'Memory'], [a.files, 'Shared files'], [a.starts, 'Choices for new sessions']].filter(x => x[0]).map(([a, b]) => [b, a]);
+  const goesWith = a => [[a.folders, 'Folders in it with rules of their own'], [a.sessions, 'Sessions, also archived ones'], [a.copies, 'Copies of repositories, of those sessions'], [a.deleted, 'Deleted folders that you can put back'], [a.instructions, 'Instructions'], [a.skills, 'Skills'], [a.memory, 'Memory'], [a.files, 'Shared files'], [a.starts, 'Choices for new sessions'], [a.tools, 'Choices for tools']].filter(x => x[0]).map(([a, b]) => [b, a]);
   // The same folder on another computer goes by the same name, and loses what goes along.
   const loses = x => {
     const what = alongSays(x.along || {}), who = o => o.computer === id ? o.path : computer(o.computer).name, kinds = [x.others?.filter(o => o.sure), x.others?.filter(o => !o.sure && o.off), x.others?.filter(o => !o.sure && !o.off)].map(l => [...new Set((l || []).map(who))]), [sure, off, may] = kinds;
@@ -6965,7 +6965,7 @@ function openName() {
     return el('div', {class: 'step', 'data-k': 'joins'}, el('b', {}, who.length ? `${andSo(who)} ${who.length > 1 ? 'have' : 'has'} a folder with that name` : 'Workmate knows that name already'),
       el('div', {}, `They share their ${KEPT} from then on.${what ? ` What is there already counts here too: ${what}.` : ''}`));
   };
-  const KIND = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory', start: 'Choice for new sessions', file: 'Shared file'};
+  const KIND = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory', start: 'Choice for new sessions', file: 'Shared file', tool: 'Choice for the tool'};
   const tells = x => {
     const goes = goesWith(x.along || {}), un = x.unseen || [], repos = abouts.get(aboutKey(c, path))?.repos || [];
     return [far && x.to ? thereRules(x) : '', h2('along', 'Goes along'), p('files', goes.length ? 'All files in it, and:' : 'All files in it.'), goes.length ? rows('goes', goes) : '',

@@ -23,6 +23,7 @@ type Session struct {
 	Private  bool
 	Led      bool // another session started it, or began this turn
 	Lets     bool // the folder lets this account and model work at all
+	Knows    int  // the number of the rules that its app knows
 }
 
 // Reason is why a session may not do something.
@@ -33,6 +34,7 @@ const (
 	NotSignedIn Reason = "signed-out"
 	NotSame     Reason = "same"
 	NotLooked   Reason = "look"
+	NotKnown    Reason = "old" // its app does not know a rule of this tool
 	ForPrivate  Reason = "thread"
 	NotComputer Reason = "computer"
 	NotFolder   Reason = "folder"
@@ -98,35 +100,26 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 	no(!in, NotSignedIn)
 	no(t.Again, NotSame)
 	no(!t.Looked, NotLooked)
+	no(s.Knows < t.needs(), NotKnown)
 	no(s.Private, ForPrivate)
 	no(s.Computer == "" || !slices.Contains(t.Computers, s.Computer), NotComputer)
-	no(!within(s.Folder, t.Folders), NotFolder)
-	no(!t.has(s), NotWho)
+	_, in = Nearest(s.Folder, t.Folders, t.Not)
+	no(!in, NotFolder)
+	no(!Has(t.Who, s.Kind, s.Account, s.Model), NotWho)
 	no(!s.Lets, NotLet)
-	no(!s.Sandbox, NotPlace)
+	no(!s.Sandbox && (s.Computer == "" || !slices.Contains(t.Direct, s.Computer)), NotPlace)
 	no(s.Led || s.ID == "" || a.Session != s.ID, NotGiven)
 	r := t.rule(a.Action)
 	switch {
 	case r == nil || r.Fresh || r.Sum != a.Sum:
 		no(true, NotChanged)
 	default:
-		no(r.Use != Once, NotOn)
+		no(r.Use == Off || !r.Use.known(), NotOn)
 	}
 	if len(why) > 0 {
 		return Off, why
 	}
 	return r.Use, nil
-}
-
-// within says whether a folder is one of these, or in one of them.
-func within(name string, folders []string) bool {
-	return name != "" && slices.ContainsFunc(folders, func(f string) bool { return f != "" && (name == f || strings.HasPrefix(name, f+"/")) })
-}
-
-func (t *Tool) has(s Session) bool {
-	return s.Kind != "" && s.Account != "" && s.Model != "" && slices.ContainsFunc(t.Who, func(w Who) bool {
-		return w.Kind == s.Kind && w.Name == s.Account && slices.Contains(w.Models, s.Model)
-	})
 }
 
 // Offer is an action that a session may use, with all that the app needs to look for itself.
@@ -135,8 +128,11 @@ type Offer struct {
 	Name   string   `json:"name"` // of the tool
 	At     string   `json:"at"`   // a hash of its address
 	Round  int      `json:"round"`
+	Since  int      `json:"since"`
 	Folder []string `json:"folders"`
+	Not    []string `json:"not,omitempty"`
 	As     string   `json:"as"` // the name for the agent
+	Group  Group    `json:"group"`
 	Use    Choice   `json:"use"`
 	Action Action   `json:"action"`
 }
@@ -167,7 +163,7 @@ func (b *Box) For(s Session) (out []Offer, left []string) {
 		as, mine := t.names(), []Offer{}
 		for _, r := range t.Actions {
 			if c, why := b.may(Ask{Tool: t.ID, Action: r.Name, Sum: r.Sum, Session: s.ID}, s); len(why) == 0 {
-				mine = append(mine, Offer{t.ID, t.Name, t.at(), t.Round, slices.Clone(t.Folders), as[r.Name], c, r.Action.shown()})
+				mine = append(mine, Offer{t.ID, t.Name, t.at(), t.Round, t.Since, slices.Clone(t.Folders), slices.Clone(t.Not), as[r.Name], r.Group, c, r.Action.shown()})
 			}
 		}
 		if len(out)+len(mine) > most {
@@ -179,79 +175,177 @@ func (b *Box) For(s Session) (out []Offer, left []string) {
 	return out, left
 }
 
-// Rules is what a person chooses for a tool.
+// Rules is what a person chooses for a tool, all of it.
 type Rules struct {
-	Seen    int      `json:"seen"` // the number of the tool as the person saw it
-	Name    string   `json:"name"`
-	Folders []string `json:"folders"`
-	Who     []Who    `json:"who"`
-	// Reads are the sums of the actions that the person marked as reading. All else is off.
-	Reads []string `json:"reads"`
+	Seen      int      `json:"seen"`  // the number of the tool as the person saw it
+	Knows     int      `json:"knows"` // the number of the rules that the page knows
+	Name      string   `json:"name"`
+	Computers []string `json:"computers"`
+	Direct    []string `json:"direct"`
+	Folders   []string `json:"folders"`
+	Not       []string `json:"not"`
+	Who       []Who    `json:"who"`
+	// Actions are the choices by the sum of each action that the page showed. What is not in it
+	// stays as it was, so also off if it is new.
+	Actions map[string]Choice `json:"actions"`
 }
 
-var ErrRules = errors.New("choose one folder, at least one model, and at least one action that only reads")
+var (
+	ErrRules  = errors.New("Workmate does not know such a choice for a tool")
+	ErrOldApp = errors.New("Workmate on this computer is too old to change this tool. Update it there")
+	ErrDirect = errors.New("a tool is only switched on directly on a computer in the Workmate window of that computer")
+)
+
+// valid looks at it without the tool that it is for.
+func (r *Rules) valid() error {
+	r.Name = strings.Join(strings.Fields(clean(r.Name)), " ")
+	if r.Name == "" || utf8.RuneCountInString(r.Name) > 60 {
+		return ErrName
+	}
+	if r.Knows < Version { // it would take away what it does not show, or call it reading
+		return ErrOldApp
+	}
+	bad := slices.ContainsFunc(slices.Concat(r.Computers, r.Direct), func(c string) bool { return c == "" }) ||
+		slices.ContainsFunc(slices.Concat(r.Folders, r.Not), func(f string) bool { return strings.TrimSpace(f) == "" }) ||
+		slices.ContainsFunc(r.Folders, func(f string) bool { return slices.Contains(r.Not, f) })
+	for _, w := range r.Who {
+		bad = bad || w.Kind == "" || w.Name == "" || slices.Contains(w.Models, "")
+	}
+	for _, c := range r.Actions {
+		bad = bad || !c.known()
+	}
+	if bad {
+		return ErrRules
+	}
+	r.Who = slices.DeleteFunc(slices.Clone(r.Who), func(w Who) bool { return len(w.Models) == 0 })
+	return nil
+}
 
 // Set takes over what a person chose, after a look at the list of actions as it is now.
 func (b *Box) Set(id string, by By, r Rules) (View, error) {
-	name := strings.Join(strings.Fields(clean(r.Name)), " ")
-	if name == "" || utf8.RuneCountInString(name) > 60 {
-		return View{}, ErrName
-	}
-	// One folder for now. More of them, and actions that change something, need more rules.
-	bad := len(r.Folders) != 1 || strings.TrimSpace(r.Folders[0]) == "" || len(r.Who) == 0 || len(r.Reads) == 0
-	for _, w := range r.Who {
-		bad = bad || w.Kind == "" || w.Name == "" || len(w.Models) == 0 || slices.Contains(w.Models, "")
-	}
-	if bad {
-		return View{}, ErrRules
-	}
-	err := b.change(id, r.Seen, func(t *Tool) error {
-		if t.SignedOut || t.Again {
-			return ErrOld
-		}
-		for _, sum := range r.Reads {
-			if !slices.ContainsFunc(t.Actions, func(x Rule) bool { return x.Sum == sum }) {
-				return ErrOld // it is another list than the person saw
-			}
-		}
-		t.Name, t.Folders, t.Who, t.Looked = name, slices.Clone(r.Folders), slices.Clone(r.Who), true
-		for i := range t.Actions {
-			x := &t.Actions[i]
-			if x.Use, x.Fresh = Off, false; slices.Contains(r.Reads, x.Sum) {
-				x.Use = Once
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := r.valid(); err != nil {
 		return View{}, err
 	}
-	v, err := b.View(id)
-	if err == nil {
-		b.tell(by, &Tool{ID: id, Name: v.Name}, "changed")
-	}
-	return v, err
+	return b.changedBy(id, by, r.Seen, func(t *Tool) (string, error) {
+		for sum := range r.Actions {
+			if !slices.ContainsFunc(t.Actions, func(x Rule) bool { return x.Sum == sum }) {
+				return "", ErrOld // it is another list than the person saw
+			}
+		}
+		// The first time a person looks at all of them, and before that at the service itself.
+		if !t.Looked && (t.SignedOut || slices.ContainsFunc(t.Actions, func(x Rule) bool { _, is := r.Actions[x.Sum]; return !is })) {
+			return "", ErrOld
+		}
+		for _, c := range r.Direct {
+			if c != by.ID && !slices.Contains(t.Direct, c) {
+				return "", ErrDirect
+			}
+		}
+		direct := slices.DeleteFunc(list(r.Direct), func(c string) bool { return !slices.Contains(r.Computers, c) })
+		what := []string{}
+		sets := func(name string, other bool) {
+			if other {
+				what = append(what, name)
+			}
+		}
+		sets("the name", t.Name != r.Name)
+		sets("computers", !slices.Equal(t.Computers, r.Computers))
+		sets("directly on a computer", !slices.Equal(t.Direct, direct))
+		sets("folders", !slices.Equal(t.Folders, r.Folders) || !slices.Equal(t.Not, r.Not))
+		sets("accounts and models", !slices.EqualFunc(t.Who, r.Who, func(a, b Who) bool { return a.Kind == b.Kind && a.Name == b.Name && slices.Equal(a.Models, b.Models) }))
+		t.Name, t.Looked, t.Computers, t.Direct, t.Folders, t.Not, t.Who = r.Name, true, list(r.Computers), direct, list(r.Folders), list(r.Not), r.Who
+		other := false
+		for i := range t.Actions {
+			x := &t.Actions[i]
+			if c, is := r.Actions[x.Sum]; is {
+				other = other || x.Use != c || x.Fresh
+				x.Use, x.Fresh, x.Was = c, false, nil
+			}
+		}
+		sets("what it may do", other)
+		if len(what) == 0 {
+			return "", nil
+		}
+		return "changed " + strings.Join(what, ", "), nil
+	})
 }
 
 // Unlinked takes a computer away from all tools. What it still wanted to send is dropped by who
 // asked for it. The tools stay, for the other computers.
 func (b *Box) Unlinked(computer string) error {
+	return b.changeAll(func(t *Tool) bool {
+		if !slices.Contains(t.Computers, computer) && !slices.Contains(t.Direct, computer) {
+			return false
+		}
+		not := func(c string) bool { return c == computer }
+		t.Computers, t.Direct = slices.DeleteFunc(t.Computers, not), slices.DeleteFunc(t.Direct, not)
+		return true
+	})
+}
+
+// changeAll changes the tools for which f says yes, with one write. A page that shows them as they
+// were has to look again.
+func (b *Box) changeAll(f func(*Tool) bool) error {
 	b.mu.Lock()
-	ids := []string{}
-	for _, t := range b.rules.Tools {
-		if slices.Contains(t.Computers, computer) {
-			ids = append(ids, t.ID)
+	defer b.mu.Unlock()
+	if b.broken != nil {
+		return b.broken
+	}
+	next, any := slices.Clone(b.rules.Tools), false
+	for i := range next {
+		if t := next[i].clone(); f(t) {
+			t.Seq++
+			next[i], any = t, true
 		}
 	}
-	b.mu.Unlock()
-	var err error
-	for _, id := range ids {
-		err = errors.Join(err, b.change(id, -1, func(t *Tool) error {
-			t.Computers = slices.DeleteFunc(t.Computers, func(c string) bool { return c == computer })
-			return nil
-		}))
+	if !any {
+		return nil
 	}
-	return err
+	return b.keep(next)
+}
+
+// FolderChoice is a choice for one folder and what is in it, of one tool.
+type FolderChoice struct{ Tool, Name, Folder string }
+
+// Folders gives the choices of all tools for folders.
+func (b *Box) Folders() (out []FolderChoice) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, t := range b.rules.Tools {
+		for _, f := range slices.Concat(t.Folders, t.Not) {
+			out = append(out, FolderChoice{t.ID, t.Name, f})
+		}
+	}
+	return out
+}
+
+// Renamed gives the choices for a folder, and for those in it, its new name, but for those that
+// stay. Done twice it is the same as once.
+func (b *Box) Renamed(from, to string, stays func(FolderChoice) bool) error {
+	return b.changeAll(func(t *Tool) bool {
+		all := func(names []string) (out []string) {
+			for _, f := range names {
+				if rest, in := inName(from, f); in && !stays(FolderChoice{t.ID, t.Name, f}) {
+					f = to + rest
+				}
+				if !slices.Contains(out, f) {
+					out = append(out, f)
+				}
+			}
+			return out
+		}
+		on, not := all(t.Folders), all(t.Not)
+		if slices.Equal(on, t.Folders) && slices.Equal(not, t.Not) {
+			return false
+		}
+		t.Folders, t.Not = slices.DeleteFunc(on, func(f string) bool { return slices.Contains(not, f) }), not
+		return true
+	})
+}
+
+func inName(folder, name string) (rest string, in bool) {
+	rest, in = strings.CutPrefix(name, folder)
+	return rest, in && folder != "" && (rest == "" || rest[0] == '/')
 }
 
 // ---- A call ----
@@ -366,7 +460,8 @@ var (
 
 // Note writes a call down before it is sent, by the ID that the app made. The same ID never goes
 // twice, also after a restart. If the same action with the same input was sent before in this
-// session and nobody knows how that ended, a person has to say yes to it once more.
+// session and nobody knows how that ended, a person has to say yes to it once more. That doubt
+// stays until this call really went: see Ended.
 func (b *Box) Note(id string, a Ask, yes bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -383,25 +478,44 @@ func (b *Box) Note(id string, a Ask, yes bool) error {
 	if m, err := fields(a.Input); err == nil { // the same, in whatever order it was written
 		input = sumOf(written(m))
 	}
-	next, now := sentFile{Version, map[string]sent{}}, b.opt.Now()
-	for k, x := range b.sent.Calls {
-		if now.Sub(time.UnixMilli(x.At)) >= keepSent {
+	now := b.opt.Now()
+	x := sent{a.Tool, a.Sum, input, a.Session, now.UnixMilli(), false}
+	next := sentFile{Version, map[string]sent{}}
+	for k, y := range b.sent.Calls {
+		if now.Sub(time.UnixMilli(y.At)) >= keepSent {
 			continue
 		}
-		if !x.Known && x.Tool == a.Tool && x.Sum == a.Sum && x.Session == a.Session && x.Input == input {
-			if !yes {
-				return ErrDoubt
-			}
-			x.Known = true // that doubt is answered, and this call has its own
+		if !y.Known && y.same(x) && !yes {
+			return ErrDoubt
 		}
-		next.Calls[k] = x
+		next.Calls[k] = y
 	}
-	next.Calls[id] = sent{a.Tool, a.Sum, input, a.Session, now.UnixMilli(), false}
+	next.Calls[id] = x
 	if err := b.write(sentName, next); err != nil {
 		return err
 	}
-	b.sent = next
+	b.sent, b.going[id] = next, true
 	return nil
+}
+
+// same says whether two calls would do the same for the same session.
+func (x sent) same(y sent) bool {
+	return x.Tool == y.Tool && x.Sum == y.Sum && x.Session == y.Session && x.Input == y.Input
+}
+
+// Ended takes over how a call went. One that surely was not carried out leaves no doubt of its own,
+// and takes none away. One that went answers the doubt about the same call before it, because a
+// person said yes to that. A call that still goes on keeps its own.
+func (b *Box) Ended(id, end string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.going, id)
+	return b.know(func(k string, x sent) bool {
+		if end == NotSent || end == NotDone {
+			return k == id
+		}
+		return k != id && !b.going[k] && x.same(b.sent.Calls[id])
+	})
 }
 
 // Noted says whether a call was written down. One that was not is refused if it still comes, so
@@ -423,16 +537,21 @@ func (b *Box) Noted(id string) bool {
 func (b *Box) Told(id string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	x, ok := b.sent.Calls[id]
-	if !ok || x.Known {
+	return b.know(func(k string, _ sent) bool { return k == id })
+}
+
+// know writes that there is no doubt about these calls any more.
+func (b *Box) know(which func(id string, x sent) bool) error { // with b.mu
+	next, any := sentFile{Version, map[string]sent{}}, false
+	for k, x := range b.sent.Calls {
+		if !x.Known && which(k, x) {
+			x.Known, any = true, true
+		}
+		next.Calls[k] = x
+	}
+	if !any {
 		return nil
 	}
-	next := sentFile{Version, map[string]sent{}}
-	for k, v := range b.sent.Calls {
-		next.Calls[k] = v
-	}
-	x.Known = true
-	next.Calls[id] = x
 	if err := b.write(sentName, next); err != nil {
 		return err
 	}

@@ -2180,6 +2180,7 @@ type Along struct {
 	Memory       int `json:"memory,omitempty"`
 	Files        int `json:"files,omitempty"`  // shared ones
 	Starts       int `json:"starts,omitempty"` // what new sessions begin with
+	Tools        int `json:"tools,omitempty"`  // choices whether a tool is on there
 }
 
 // HasToo is a folder with the same name elsewhere, that loses what goes along.
@@ -2198,6 +2199,7 @@ const (
 	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
+	WayTool    = "tool"    // both names have choices for tools
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
 )
 
@@ -2232,8 +2234,8 @@ type Moving struct {
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
 // there if the folder gets its old name back, also if somebody changed it since.
 type Stays struct {
-	Kind   string `json:"kind"`           // of a note, or "start" or "file"
-	Name   string `json:"name,omitempty"` // of a note or file
+	Kind   string `json:"kind"`           // of a note, or "start", "file" or "tool"
+	Name   string `json:"name,omitempty"` // of a note, file or tool
 	Folder string `json:"folder"`         // the name that it stays under
 }
 
@@ -2379,7 +2381,7 @@ type State struct {
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
 // that adds a rule for tools. A tool with a rule that one of them does not know is off there.
-const ToolRules = 1
+const ToolRules = 2
 
 // ToolCall is one action of a tool that a session wants. The app makes the ID, sends this once,
 // and then only asks how it ended.

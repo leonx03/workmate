@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -70,6 +71,7 @@ type had struct {
 func noteKey(n wire.Note, rest string) string { return n.Kind + "\n" + rest + "\n" + n.Name }
 func startKey(rest string) string             { return "start\n" + rest }
 func fileKey(id string) string                { return "file\n" + id }
+func toolKey(tool, rest string) string        { return "tool\n" + rest + "\n" + tool }
 
 // has reports whether something was there already, and whether the other name had it too.
 func (h *had) has(key string) (is, both bool) {
@@ -549,6 +551,12 @@ func (s *Server) hadThere(x move) *had {
 			out.Keys[fileKey(f.ID)] = false
 		}
 	}
+	for _, c := range s.tools.Folders() {
+		if rest, in := inName(x.As, c.Folder); in {
+			_, there := s.toolGoes(x.Name, nil, c.Tool, rest)
+			out.Keys[toolKey(c.Tool, rest)] = there
+		}
+	}
 	if len(out.Keys) == 0 {
 		return nil
 	}
@@ -590,7 +598,25 @@ func (s *Server) along(x move) (out wire.Along) {
 			out.Starts++
 		}
 	}
+	out.Tools, _ = s.toolGoes(x.Name, x.Stay, "", "")
 	return out
+}
+
+// toolGoes counts the choices of tools that go along with a folder, and reports whether this one
+// is among them.
+func (s *Server) toolGoes(name string, stay *had, tool, rest string) (n int, is bool) {
+	for _, c := range s.tools.Folders() {
+		if at, in := inName(name, c.Folder); in && !toolStays(stay, c.Tool, at) {
+			n++
+			is = is || c.Tool == tool && at == rest
+		}
+	}
+	return n, is
+}
+
+func toolStays(stay *had, tool, rest string) bool {
+	is, both := stay.has(toolKey(tool, rest))
+	return is && !both
 }
 
 // stays lists what does not go back with a folder that gets its old name again: it was under the other
@@ -614,6 +640,11 @@ func (s *Server) stays(x move) (out []wire.Stays) {
 	for _, f := range s.files.all() {
 		if isIn(x.Name, f.Folder) {
 			add("file", f.Name, f.Folder, fileKey(f.ID))
+		}
+	}
+	for _, c := range s.tools.Folders() {
+		if rest, in := inName(x.Name, c.Folder); in {
+			add("tool", c.Name, c.Folder, toolKey(c.Tool, rest))
 		}
 	}
 	return out
@@ -716,6 +747,10 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 		out = append(out, wire.InWay{What: wire.WayName, Folder: x.As})
 	default:
 		out = append(append(out, s.notes.clash(x.Name, x.As, x.Stay)...), s.starts.clash(x.Name, x.As, x.Stay)...)
+		along, _ := s.toolGoes(x.Name, x.Stay, "", "")
+		if there, _ := s.toolGoes(x.As, nil, "", ""); along > 0 && there > 0 {
+			out = append(out, wire.InWay{What: wire.WayTool, Folder: x.As})
+		}
 	}
 	return out
 }
@@ -735,6 +770,16 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		{"notes", func() error { return s.notes.move(x.Name, x.As, x.Stay, x.By, x.At) }},
 		{"starts", func() error { return s.starts.move(x.Name, x.As, x.Stay) }},
 		{"files", func() error { return s.files.move(x.Name, x.As, x.Stay) }},
+		{"tools", func() error {
+			err := s.tools.Renamed(x.Name, x.As, func(c toolbox.FolderChoice) bool {
+				rest, _ := inName(x.Name, c.Folder)
+				return toolStays(x.Stay, c.Tool, rest)
+			})
+			if errors.Is(err, toolbox.ErrBroken) { // then there are none, and the folder does not wait for that
+				err = nil
+			}
+			return err
+		}},
 		{"cuts", func() error {
 			if list := s.cuts.forFolder(x.Move, x.Cut); len(list) > 0 {
 				return s.cut(list...)
@@ -770,7 +815,7 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		}},
 	}
 	for i, step := range steps {
-		if i < 4 && !x.renames() { // these go by name
+		if i < 5 && !x.renames() { // these go by name
 			continue
 		}
 		err := step.do()
