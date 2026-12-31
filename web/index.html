@@ -46,17 +46,26 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 /* A pull request that goes in by itself, with the button that stops it. */
 .land{display:flex;align-items:center;gap:12px;flex:none}.land>:first-child{flex:1 1 0;min-width:0}.land .b{flex:none;padding:0 10px;font-size:13px}@media(pointer:fine){.land .b{min-height:28px}}.pc>.land{padding:4px var(--edge) 4px 0}.pc>.land .runs{padding-right:0}.runs>.whole:last-child{white-space:normal}
 #head .land{padding-block:3px}#head .land .pr{flex:1 1 0}#head .land .pr span{white-space:normal;flex:0 1 auto}#head .land .pr b{flex:1 1 0}
-#head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:6px 0;flex-wrap:wrap}#head .tasks summary>b{flex:none;font-weight:650}.tasks summary>span{flex:1;width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks time{flex:none;white-space:nowrap}
-/* One part for each task. What is done is full, what is to do is open, and the one of now is higher. */
-.parts{flex:1 0 100%;display:flex;align-items:center;gap:3px;height:12px}.parts i{flex:1;max-width:64px;height:6px;border:1px solid var(--dim)}.parts .done{background:var(--dim)}.parts .busy{height:12px;background:var(--z);border-color:var(--ink)}.parts .stuck{height:12px;background:var(--hot);border-color:var(--ink)}.tasks .busy>div{font-weight:650}.tasks .busy .dim{font-weight:400}
-.tasks ol{list-style:none;margin:0 0 10px;padding:0;max-height:38vh;overflow-y:auto;font-size:13px;max-width:var(--w)}.tasks li{display:flex;gap:1ch;padding:4px 0;overflow-wrap:anywhere}.tasks li .g{width:1ch;flex:none}.tasks .stuck .g{color:var(--hott);font-weight:700}
+/* The steps of a session, as one block under its newest answer. */
+.block{background:var(--side);border:1px solid var(--line);padding:6px 12px;outline-offset:-2px}.block ul{list-style:none;margin:0;padding:0}.subs>ul{padding-top:2px}
+.s{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:0 10px;padding:4px 0;align-items:baseline;font-size:14px;line-height:1.45;overflow-wrap:anywhere}.s time{font-size:13px;color:var(--dim);white-space:nowrap}
+.s .ring{width:17px;height:17px;border:1.5px solid var(--dim);border-radius:50%;display:grid;place-items:center;font-size:11px;line-height:1;font-weight:700;align-self:start;margin-top:2px}
+.s.done>.ring{background:var(--dim);color:var(--bg)}.s.done>.t{text-decoration:line-through;color:var(--dim)}.s.busy>.t,.s.needs>.t{font-weight:650}
+.s.busy>.ring{border-color:var(--ink);border-right-color:#0000;animation:turn 1.4s linear infinite}.s.still>.ring{animation:none}@keyframes turn{to{transform:rotate(360deg)}}
+.s.stuck>.ring{background:var(--hott);border-color:var(--hott);color:var(--bg)}.s.needs>.ring{background:var(--hot);border-color:var(--hot);color:var(--on)}.s.stop>.ring{border-color:var(--hott);color:var(--hott)}
+.s .why{grid-column:2/-1;font-size:13px;color:var(--hott)}.s .subs{grid-column:2/-1}.subs .s{font-size:13px}
+.block .unfold{display:flex;gap:10px;width:100%;min-height:32px;align-items:center;font-size:13px;color:var(--dim)}.block .unfold::before{content:"▸";width:18px;text-align:center;flex:none}.block .unfold[aria-expanded=true]::before{content:"▾"}.block .unfold:hover{color:var(--ink)}.block .unfold.hot{color:var(--hott);font-weight:650}.block .unfold>span{min-width:0;overflow-wrap:anywhere}
+.s>button.t{text-align:start;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;min-height:28px}.s.done>button.t{text-decoration:line-through underline}.s>button.t:hover{text-decoration-color:currentcolor}.s:has(>button.t){align-items:center}.block li:has(>.unfold)+.s:has(>button.t){margin-top:4px}.s:has(>button.t)>.ring{align-self:center;margin:0}
+/* What stays of it above the message that came after it: one line. */
+.old{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.old::before{content:"▸"}.old[aria-expanded=true]::before{content:"▾"}.old::after{content:"";flex:1;border-top:1px solid var(--line)}.old:hover{color:var(--ink)}
+@media(pointer:coarse),(max-width:700px){.block .unfold,.s>button.t,.old{min-height:44px}}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
 .st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
 .st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
 @keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
-@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+@media(prefers-reduced-motion:reduce){.s.busy>.ring,.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
 /* What the session does now, above the message box: at work, waiting for you, or done. */
 .now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
 .how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
@@ -73,7 +82,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
 .seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
 .seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
-#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) calc(8px + var(--room,0px));overscroll-behavior:contain;overflow-anchor:none}
 /* The scrollbar stands in the margin, so the text ends where the message box does. */
 @media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
 #log>*{margin:0 0 14px;overflow-wrap:anywhere}
@@ -140,7 +149,6 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 .job{grid-template-columns:24px minmax(0,1fr) auto;gap:0;padding-block:7px;min-height:44px}.job>.st{justify-self:start}.job>.st::before{margin:0}.job>.st.asking{padding:0 4px}.job>time{font-size:13px;color:var(--dim);white-space:nowrap;padding-left:10px}
 .job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
 .job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
-.subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
 .row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
 /* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
 .pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
@@ -213,7 +221,8 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 #newer{display:flex;align-items:center;gap:10px;flex:none;min-height:48px;padding:2px var(--edge);font-size:13px;line-height:1.35;background:var(--up);border-bottom:1px solid var(--line)}#newer span{flex:0 1 auto}#newer .b{flex:none}
 .chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
 .chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
-.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}/* Each picture has a box of one size, there before it is and after it failed, so nothing moves when it comes. */
+.pic{display:grid;place-items:center;width:240px;max-width:100%;height:160px;background:var(--side)}.pic>img{display:block;width:100%;height:160px;object-fit:scale-down}
 /* The first start asks one thing at a time, in the middle. What stands beside it is not there yet. */
 body.first :is(#side,#sub,#threads,#pre,#upd,#newer){display:none!important}body.first main{display:flex!important}
 .pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.pg.first>.dim:first-child{margin-bottom:0}.pg.first>.dim+h1{margin-top:4px}.pg.first h1{outline:0}
@@ -306,7 +315,7 @@ button.now{width:auto;text-align:start}.now>i{margin-left:auto;padding-left:1.2c
 @media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl+.asked{margin-top:0}.asked .ops .b{flex:1 1 0}}
 /* The desktop: a line in the head, and the live picture at the end of the conversation. */
 .uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}.uses>.br{flex:1 0 100%;height:0}.widely>div+div{margin:10px 0 14px}
-.desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
+.desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;margin-top:10px;background:#000;border:1px solid var(--line)}
 /* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
 body.desk #upd,body.desk #newer,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
 body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
@@ -941,7 +950,7 @@ function mend(box, kids) {
     if (!o || o.tagName !== k.tagName || o.isEqualNode(k)) return k;
     for (const {name} of [...o.attributes]) if (name !== 'open' && !k.hasAttribute(name)) o.removeAttribute(name);
     for (const {name, value} of k.attributes) if (name !== 'open') o.setAttribute(name, value);
-    if (o.matches('details, .pc')) mend(o, [...k.children]); else o.replaceChildren(...k.childNodes);
+    if (o.matches('details, .pc, .block :is(ul, li, .subs)')) mend(o, [...k.children]); else o.replaceChildren(...k.childNodes);
     return o;
   }));
   // A row that went to another group is made anew there, and the focus goes along.
@@ -1247,7 +1256,9 @@ const whole = text => el('small', {class: 'whole'}, el('span', {}, text));
 // begins says that the computer has the next message, but waits with it, for
 // memory or its sandbox for example. What the server knows is of the turn before.
 const begins = s => s.state === 'running' && !s.queued && !s.compacting && !!s.now?.ended;
-const stepOf = s => s.now?.tool ? said(s.now).filter(Boolean).join(': ') : '';
+// keepsList says whether a step is the call with which an agent keeps its steps. The block shows those.
+const keepsList = e => /^(mcp__workmate__)?keep_tasks$/.test(e.tool) || e.tool === 'workmate' && e.text === 'keep_tasks';
+const stepOf = s => s.now?.tool && !keepsList(s.now) ? said(s.now).filter(Boolean).join(': ') : '';
 // nowOf is what a running session does, and since when if that is a step.
 function nowOf(s) {
   const c = computer(s.computer), step = stepOf(s), n = subsAt(s);
@@ -1364,7 +1375,7 @@ function pieceRow(p, supervisor) {
   const to = p.who[0].s, list = p.who.find(w => w.s.role === LEAD && w.s.tasks?.length && !secret(w.s))?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
   return el('div', {class: 'pc', 'data-k': 'piece/' + p.id},
     // Its key says what it opens: another session, once the first one is archived.
-    el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
+    el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Steps ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
     el('div', {class: 'track', 'data-k': 'track', role: 'img', 'aria-label': p.track.map(t => t.name + (t.is ? ' ' + WAY[t.is] : '') + (t.said ? ', as the coordinator said' : '')).join('; ')},
       ...p.track.map(t => el('span', {class: [t.is === 'now' ? 'at ' + p.group : t.is === 'done' ? 'done' : '', t.said && 'said'].filter(Boolean).join(' '), ...(t.said && {title: by})}, t.name + (BOX[t.is] || '')))),
     ...p.prs.slice(0, 3).map(x => prLine(x, p.word)), p.prs.length > 3 ? el('div', {class: 'runs', 'data-k': 'more-prs'}, el('span', {}, `and ${many(p.prs.length - 3, 'more pull request')}`)) : '',
@@ -1384,7 +1395,7 @@ function jobRow(s, supervisor, piece) {
   // Of a piece the pull requests stand with the piece, so who made them is just ready.
   const g = piece && s.state === 'idle' && !toChoose(s) ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
-  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] || 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
+  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] || 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `steps ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
     reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', hid ? 'waits' : 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
@@ -1413,24 +1424,122 @@ function threadList(supervisor) {
     d.dataset.k = at; return d;
   }), moreSubs(supervisor)];
 }
-// workers draws the end of a conversation, as long as its last turn has
-// subagents. A supervisor has them in the column, so there it is one line.
+// workers draws the end of a conversation: the steps of the session, and who works in its turn. A
+// coordinator has no steps, and its subagents are in the column, so there it is one line.
 function workers(id) {
-  const rows = el('div', {class: 'rows'}), head = el('b'), text = el('span', {class: 'o'}), d = fold('subs', true, '', [head], rows);
-  const b = el('div', {class: 'ln'}, el('button', {onclick: () => {
+  const text = el('span', {class: 'o'}), box = el('div', {class: 'ln'}, el('button', {onclick: () => {
     if (PHONE.matches) return go('t/' + id);
     if (!isOpen('c')) turn('c', true);
     $('crew').querySelector('[data-k^="sub/"]')?.scrollIntoView({block: 'nearest'});
   }}, el('span', {class: 'g'}), el('span', {}, 'Subagents'), text, el('span', {class: 'sm'}, 'Show')));
-  const box = el('div', {class: 'subs'});
+  const line = el('div', {class: 'subs'}, box);
   return s => {
-    const all = subsOf(s);
-    if (!all.length) return box.remove();
-    const now = ROLES[s.role] ? b : d; if (box.firstChild !== now) box.replaceChildren(now);
-    if (!box.isConnected) ses.partial.after(box);
-    head.textContent = 'Subagents: ' + sumOf(s); text.textContent = sumOf(s);
-    if (now === d) mend(rows, [...all.map(x => subRow(s, x)), moreSubs(s)]);
+    if (s.role !== 'coordinator' || !subsOf(s).length) line.remove();
+    if (s.role !== 'coordinator') return drawSteps(s);
+    ses.block?.remove(); if (!subsOf(s).length) return;
+    if (!line.isConnected) ses.partial.after(line);
+    text.textContent = sumOf(s);
   };
+}
+// ---- The steps of a session ----
+// What a session says that it does stands as one block under its newest answer: the list that it keeps
+// with keep_tasks, and the subagents of its turn. Session.Tasks is the only source: the page makes up no
+// step, and ticks none off.
+const STEP = {todo: ['', 'to do'], busy: ['', 'busy'], done: ['✓', 'done'], stuck: ['✕', 'stuck'], needs: ['!', 'waits for you'], stop: ['■', 'stopped']};
+// stepRow draws one step: its state, its text, why it is stuck, and what more stands under it. still is a
+// ring that does not turn, since is when it began, and opens makes the text a button.
+function stepRow({text, state, note, still, since, opens, key = text}, ...more) {
+  const [mark, says] = STEP[state] || STEP.todo, why = state === 'stop' ? note || 'Stopped' : state === 'stuck' ? note : '';
+  return el('li', {class: `s ${state}${state === 'busy' && still ? ' still' : ''}`, 'data-k': 'step/' + key, ...(state === 'busy' && {'aria-current': 'step'}), ...(state === 'done' && note && {title: note})},
+    el('span', {class: 'ring', role: 'img', 'aria-label': says, title: says, 'data-k': 'm'}, mark),
+    opens ? el('button', {class: 't', 'data-k': key, onclick: opens}, ...honest(text)) : el('span', {class: 't'}, ...honest(text)),
+    since ? clock(since) : '', why ? el('div', {class: 'why'}, ...honest(why)) : '', ...more);
+}
+// unfolded keeps for each session what somebody opened in its block: all of a long list, the one line
+// while it asks something, and subagents. Another list begins folded.
+const openedIn = new Map;
+function openIn(s) { const x = openedIn.get(s.id); if (x && x.list === s.list?.id) return x; const y = {list: s.list?.id, subs: new Set}; openedIn.set(s.id, y); return y }
+// listNowOf gives the steps in the block, and the place of the one that is busy. The message that makes a
+// list one line comes right before the row that says so, and the block goes with the first of the two.
+const isShut = s => !!s.list && (s.list.shut || ses.olds.get(s.list.id)?.row === s.list);
+function listNowOf(s) { const list = s.role === 'coordinator' || isShut(s) ? [] : s.tasks || []; return [list, list.findIndex(t => t.state === 'busy')] }
+// stepSays is what the bar says of the steps while something goes on.
+function stepSays(s) { const [list, at] = listNowOf(s); return list.length > 1 && at >= 0 ? `step ${at + 1} of ${list.length}` : '' }
+// wasCut says whether the last turn was cut off or stopped. What was busy then does not go on by itself.
+const wasCut = s => { const end = ses.flow.reduce((a, x) => x.end && !(a?.seq > x.seq) ? x.end : a, null); // older ends come in behind it
+  return !atWork(s) && s.state !== 'running' && !s.limit && (s.state === 'failed' || !!end && wasStopped(end)) };
+// helpersIn gives the subagents under each step, and the rest, which stands under the list.
+function helpersIn(s) {
+  const [list] = listNowOf(s), under = list.map(() => []), rest = [];
+  for (const x of subsOf(s)) { const i = x.for ? list.findIndex(t => t.text === x.for) : -1; (under[i] || rest).push(x) }
+  return {under, rest};
+}
+function drawSteps(s) {
+  drawOlds(s);
+  const box = ses.block ||= el('section', {class: 'block', tabindex: '-1', 'aria-label': 'Steps'}), [list, at] = listNowOf(s), subs = subsOf(s), open = openIn(s), id = s.id;
+  if (list.length < 2 && !subs.length) return box.remove();
+  const cut = wasCut(s), asks = s.state === 'asking', turns = !cut && (inTurn(s) || threadsOf(s).filter(supervisorIn).some(atWork));
+  if (!asks) open.wide = false;
+  const {under, rest} = helpersIn(s);
+  const hot = asks ? Math.max(under.findIndex(l => l.some(x => x.state === 'asking')), -1) : -1, waits = asks ? hot < 0 ? at : hot : -1;
+  let asked = '';
+  const act = f => () => { const now = rowOf(id); f(openIn(now)); keeps(() => drawSteps(now)); const to = asked; asked = ''; if (to && toAsk(to)) return; if (document.activeElement === document.body) (box.querySelector('[data-k="all/0"]') || box).focus({preventScroll: true}) };
+  const more = (key, text, on, f, cls = '') => el('button', {class: 'unfold' + cls, 'data-k': key, 'aria-expanded': String(!!on), onclick: act(f)}, el('span', {}, text));
+  const subOf = x => stepRow({text: x.name || 'Subagent', state: {running: 'busy', asking: 'needs', failed: 'stuck', stopped: 'stop'}[x.state] || 'done', note: x.state === 'done' ? '' : x.said, still: !turns, since: turns && /^(running|asking)$/.test(x.state) && x.since, key: 'sub/' + x.id, opens: () => go(subAt(id, x.id))});
+  // Of subagents under a step, or under the list, one line. Of one that asks something that line is hot and leads to the question.
+  // A press can come after what was drawn, so it looks who asks at that moment.
+  const helpers = (all, key) => {
+    if (!all.length) return '';
+    const n = k => all.filter(x => k.includes(x.state)).length, ask = all.find(x => x.state === 'asking'), on = open.subs.has(key);
+    const says = n(['done']) === all.length ? 'all done' : [[n(['asking']), n(['asking']) > 1 ? 'ask you' : 'asks you'], [n(['running']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done']].filter(([n]) => n).map(x => x.join(' ')).join(', ');
+    return el('div', {class: 'subs', 'data-k': 'in/' + key}, more('subs/' + key, `${many(all.length, 'subagent')}: ${says}`, on, o => { if (!o.subs.delete(key)) o.subs.add(key); const {under, rest} = helpersIn(rowOf(id)), x = (key === 'rest' ? rest : under[key])?.find(x => x.state === 'asking'); if (x) asked = x.id }, ask ? ' hot' : ''), on ? el('ul', {'data-k': 'who/' + key}, ...all.map(subOf)) : '');
+  };
+  // Of a long list four show, from the first one that is not finished. What is before and after that is one line.
+  const some = (all, over, draw, what) => {
+    const n = all.length, whole = o => { o.all = !o.all }, line = (k, text, on) => el('li', {'data-k': 'line/' + k}, more('all/' + k, text, on, whole));
+    if (n < 7) return all.map(draw);
+    if (open.all) return [line(0, `All ${n} ${what}`, true), ...all.map(draw)];
+    const first = all.findIndex(x => !over(x)), from = Math.min(first < 0 ? n : first, n - 4), before = all.slice(0, from), count = k => before.filter(x => x.state === k).length;
+    const says = [[count('done'), 'done'], [count('stuck') + count('failed'), what === 'steps' ? 'stuck' : 'failed'], [count('stopped'), 'stopped']].filter(([n]) => n).map(x => x.join(' ')).join(', ');
+    return [from ? line(0, says) : '', ...all.slice(from, from + 4).map((x, i) => draw(x, from + i)), n - from > 4 ? line(1, `${n - from - 4} more`) : ''];
+  };
+  const step = (t, i) => stepRow({...t, key: i, state: t.state !== 'busy' ? t.state : i === waits ? 'needs' : cut ? 'stop' : 'busy', note: t.state === 'busy' ? '' : t.note, still: !turns, since: turns && t.state === 'busy' && i !== waits && t.since}, helpers(under[i], i));
+  const left = s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
+  mend(box, waits >= 0 && list.length > 1 && !open.wide ? [more('wide', `Step ${waits + 1} of ${list.length}: ${list[waits].text}`, false, o => { o.wide = true })]
+    : list.length ? [el('ul', {'data-k': 'list'}, ...some(list, t => t.state === 'done' || t.state === 'stuck', step, 'steps')), helpers(rest, 'rest'), left]
+    : [el('ul', {'data-k': 'list'}, ...some(subs, x => !/^(running|asking)$/.test(x.state), subOf, 'subagents')), left]);
+  if (!box.isConnected) ses.partial.after(box);
+}
+// ---- What stays of a list: one line, right above the message that came after it ----
+// shutList keeps the list that came with a message, or with the step with which its turn began. live
+// says that it came just now, so the row of the session does not know it yet.
+function shutList({id, closes}, live) { const {id: list, tasks} = closes; ses.olds.set(list, {...ses.olds.get(list), of: id, tasks: tasks || [], row: live && rowOf(ses.id)?.list}) }
+// drawOlds puts each of those lines in its place. When the session goes on with that list the line goes,
+// because the block is back. The line of a message that did not come in yet waits for it.
+function drawOlds(s) {
+  if (s?.list && !isShut(s)) { ses.olds.get(s.list.id)?.d?.remove(); ses.olds.delete(s.list.id) }
+  for (const [list, x] of ses.olds) {
+    const to = ses.own.get(x.of) || ses.heads.get(x.of), d = x.d ||= oldList(list); d.fill();
+    if (to?.parentNode !== $('log') || to.matches('.raw')) d.remove(); else if (to.previousSibling !== d) to.before(d);
+  }
+}
+function oldList(id) {
+  const b = el('button', {class: 'old', onclick: () => { const now = ses.olds.get(id); now.open = !now.open; keeps(d.fill) }}), d = el('div', {}, b);
+  d.fill = () => {
+    const x = ses.olds.get(id); if (!x) return; b.setAttribute('aria-expanded', String(!!x.open)); const says = `Steps: ${x.tasks.filter(t => t.state === 'done').length} of ${x.tasks.length} done`; if (b.textContent !== says) b.textContent = says;
+    b.nextSibling?.remove(); if (x.open) d.append(el('div', {class: 'block'}, el('ul', {'aria-label': 'Steps'}, ...x.tasks.map((t, i) => stepRow({...t, key: i, still: true, since: 0, note: t.state === 'busy' ? '' : t.note})))));
+  };
+  return d;
+}
+// toAsk goes to the open question of a subagent, if it stands in the conversation.
+function toAsk(sub) {
+  const d = [...ses.asks.values()].find(d => d.helper === sub && d.matches('.ask')); if (!d?.isConnected) return false;
+  d.tabIndex = -1; d.scrollIntoView({block: 'nearest'}); d.focus({preventScroll: true}); return true;
+}
+// toSteps goes to the block of steps, opens it and gives it the focus. It says whether there was one.
+function toSteps() {
+  const box = ses?.block, s = ses && rowOf(ses.id); if (!s || !box?.isConnected) return false;
+  openIn(s).wide = true; keeps(() => drawSteps(s)); toEnd($('log')); box.scrollIntoView({block: 'nearest'}); box.focus({preventScroll: true}); return true;
 }
 function drawThreads(supervisor) {
   const box = $('threads'), spine = $('spinec'); box.hidden = !supervisor;
@@ -1474,7 +1583,7 @@ function leaving(id) {
   // What has no step of its own counts from the one before it.
   const from = e?.checkVisibility() ? e : seen;
   const on = document.activeElement?.closest('#log [data-to]');
-  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), by: on && [kindIn(on), placeIn(on, log)], ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named], ses.quietToo ? [1] : []]})});
+  leftAt.delete(id); leftAt.set(id, {end: looked(log) || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), by: on && [kindIn(on), placeIn(on, log)], ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named], ses.quietToo ? [1] : []]})});
   try { sessionStorage.setItem('places', JSON.stringify([...leftAt].slice(-20))) } catch {}
 }
 // land goes there, and puts the focus on what led to the other session.
@@ -1491,14 +1600,11 @@ async function land(mine, from) {
   if (from) focusOn(from, p?.card, p?.by);
 }
 function focusOn(id, card, by) {
-  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), log = $('log'), ways = [...log?.querySelectorAll(`[data-to="${key}"], .subs [data-k="${key}"]`) || []];
+  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), log = $('log'), ways = [...log?.querySelectorAll(`[data-to="${key}"], .block [data-k="${key}"]`) || []];
   const like = by ? ways.filter(e => e.checkVisibility() && kindIn(e) === by[0]) : []; // its step can be another one once the turn ended
   const th = like.find(e => placeIn(e, log) === by[1]) || like.find(e => inBox(e, log)) || like[0] || ways.find(e => inBox(e, log)) || ways.find(e => e.checkVisibility()) || ways[0]; // a thread can stand there more than once, so first the one that was pressed
   const to = [card ? th : row, row, th, $('log')].find(e => e?.checkVisibility());
   to?.focus({preventScroll: true}); if (to === row) row?.scrollIntoView({block: 'nearest'});
-  // A long list of subagents scrolls by itself. The conversation is in its place already.
-  const box = to?.closest('.subs .rows'); if (!box) return;
-  const a = box.getBoundingClientRect(), b = to.getBoundingClientRect(); box.scrollTop += b.top < a.top ? b.top - a.top : Math.max(0, b.bottom - a.bottom);
 }
 // leads says whether this session is anywhere above that one.
 const leads = (boss, id) => { for (let s = rowOf(id), n = 0; s && n < 20; n++) { if (s.parent === boss) return true; s = rowOf(s.parent) } return false };
@@ -1678,7 +1784,7 @@ function added(files, id = ses.id) {
       ...(APP && {onclick: e => { e.preventDefault(); attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {session: id, id: f.id, name: f.name})).path)) }})};
     const row = () => el('a', {class: 'chip', ...way}, el('b', {}, f.name), el('span', {class: 'dim'}, sizeOf(f.size)));
     if (!pic(f)) return row();
-    const a = el('a', way, el('img', {src: at, alt: f.name, onerror: () => a.replaceWith(row())}));
+    const a = el('a', {class: 'pic', ...way}, el('img', {src: at, alt: f.name, onerror: () => a.replaceWith(el('div', {class: 'pic'}, row()))}));
     return a;
   };
   return [files.filter(pic), files.filter(f => !pic(f))].filter(l => l.length).map(l => el('div', {class: 'fl'}, ...l.map(show)));
@@ -1951,7 +2057,8 @@ function step(e) {
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
     d.says = [name, text]; d.tool = e.tool; d.none = /^(mcp__workmate__)?nothing_for_user$/.test(e.tool) || e.tool === 'workmate' && e.text === 'nothing_for_user'; d.from = e.at; d.side = res; ses.flow.push({seq: e.seq, tool: d});
     if (/^(mcp__workmate__)?message_session$/.test(e.tool)) d.wrote = /(?:^|\n)session: (\w+)/.exec(e.detail || '')?.[1];
-    d.done = r => { d.ok = !!r.ok; d.till = r.seq; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
+    d.classList.toggle('raw', keepsList(e));
+    d.done = r => { d.ok = !!r.ok; d.till = r.seq; if (!r.ok) d.classList.remove('raw'); res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
       const made = r.ok && /^(mcp__workmate__)?start_session$/.test(e.tool) && /^Started as (\w+)\./.exec(r.text || '');
       if (made) { d.made = made[1]; d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
     ses.tools.set(e.id, d);
@@ -1964,7 +2071,7 @@ function step(e) {
     // An older one can be read after the end of its turn.
     if (e.seq < ses.ended && !ses.answers.has(e.id) && !ses.stay.has(e.id)) ses.answers.set(e.id, {ok: false, by: 'cancelled'});
     const known = ses.answers.get(e.id);
-    const d = el('div', {class: 'ask'}); d.seq = e.seq; d.helper = !!e.parent;
+    const d = el('div', {class: 'ask'}); d.seq = e.seq; d.helper = e.parent;
     const [name, text] = said(e), other = isOther(e), rest = e.tool === 'Desk' && e.keep === 'session'; // a person can also choose the rest of the session
     // The step itself says what was done; this line only who allowed it.
     let where;
@@ -2170,7 +2277,7 @@ function stripOf(log) {
   // What somebody wants to change is kept until it is back, because after that nobody gives the words any more.
   w.changes = () => load(key, {}); w.change = (id, to) => { if (!to) taken.delete(id); const all = w.changes(); if (!to && !all[id]) return; if (to) all[id] = to; else delete all[id]; if (Object.keys(all).length) keep(key, all); else localStorage.removeItem(key) };
   let high = 0; const sees = new ResizeObserver(() => { const now = w.box.offsetHeight + w.tell.offsetHeight; if (ses !== mine) return; if (now !== high) { high = now; movedAt.strip = w.since = performance.now() } w.t.setAttribute('aria-expanded', String(w.list.checkVisibility())) }); sees.observe(w.box); sees.observe(w.tell);
-  new ResizeObserver(() => { w.since = performance.now() }).observe(log);
+  new ResizeObserver(() => { w.since = performance.now() }).observe(log, {box: 'border-box'}); // the room under the text is no other size
   return [w.tell, w.box];
 }
 const agentOf = s => ({claude: 'Claude', openai: 'Codex'})[accountOf(s)?.kind] || 'The agent';
@@ -2586,7 +2693,7 @@ function deskSays(id) {
 // desktop. The picture changes in its place, and is never kept on this device.
 function deskCard() {
   const box = el('div', {class: 'step desk'}), title = el('b'), more = el('div'), ops = el('div'), id = ses.id;
-  const img = el('img', {alt: 'The screen of that computer now', onload: () => { img.busy = false; box.fill() }, onerror: () => { img.busy = false; img.hidden = true }});
+  const img = el('img', {alt: 'The screen of that computer now', onload: () => { img.busy = false; box.fill() }, onerror: () => { img.busy = false; keeps(() => { img.hidden = true }) }});
   let said, shot = 0;
   box.append(title, more, img, ops);
   box.fill = () => {
@@ -2624,11 +2731,9 @@ function deskCard() {
 function drawDesk() {
   const log = $('log'), d = ses && deskOf(ses.id); if (!log || !ses || ses.of) return;
   if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state) && (me.mayApprove && !me.window || !me.id))) return fullDesk(false);
-  const stick = atEnd(log);
-  if (!d || d.state === 'rest') { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
-  if (stick) log.scrollTop = log.scrollHeight;
+  keeps(() => { if (!d || d.state === 'rest') { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() } });
 }
-function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); drawUnder(); if (stick) log.scrollTop = log.scrollHeight }
+function redrawAsks() { if (ses) keeps(() => { ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); drawUnder() }) }
 // ---- What waits under a coordinator ----
 // What the sessions under a coordinator ask, at every depth, shows in its conversation too, and
 // a person can answer it there for that one time. The server says what waits, and of a private
@@ -2769,18 +2874,18 @@ const writes = () => { const e = document.activeElement; return !!e?.matches('te
 function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq, .told');) e.after(ses.partial) }
 const forYou = n => `${n} ${n === 1 ? 'waits' : 'wait'} for you`;
 const whoWaits = ({a}) => a.private ? PRIVATE : a.held && !a.way.length ? 'This conversation' : a.choice && !a.session ? a.choice.question : a.choice && !rowOf(a.session) ? 'A deleted thread' : nameBelow(a.session);
-const goesAlong = log => atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b, .wfy .b')].some(e => inBox(e, log));
+const goesAlong = log => goes(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b, .wfy .b')].some(e => inBox(e, log));
 // drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
 // draws the tray and its bar. The page only goes along if somebody was at the end, does not type
-// and has no button of a question in sight. Else nothing that is read, typed or pressed moves. It says
-// whether it went to the begin of the list, because all of that does not fit. ended is whether somebody was at the end.
-function drawBelow(ended = atEnd($('log'))) {
-  const b = ses?.below, log = $('log'); if (!b?.bar) return;
+// and has no button of a question in sight. Else nothing that is read, typed or pressed moves. Of a list that
+// does not fit it goes to the begin.
+function drawBelow() { if (ses?.below.bar) keeps(belowNow) }
+function belowNow() {
+  const b = ses.below, log = $('log');
   if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() }; drawChoices(); b.all.clear(); listNow(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
   // The list can be older than the step that says that it ended.
   const now = new Map([...b.list, ...desksBelow(), ...choicesBelow(), ...heldBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.held ? 'held/' + a.session : a.choice ? 'choice/' + a.choice.id : a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
-  const follows = goesAlong(log) && !b.open;
-  const top = e => e.getBoundingClientRect().top, first = box => [...box.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), shows = first(log), seen = replyShows(log) ? ses.reply.d : shows?.rows && first(shows.rows) || shows, from = seen && top(seen);
+  const ended = ses.goes, follows = goesAlong(log) && !b.open;
   for (const [key, a] of now) {
     let x = b.all.get(key);
     if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
@@ -2822,9 +2927,8 @@ function drawBelow(ended = atEnd($('log'))) {
   b.bar.setAttribute('aria-expanded', String(b.open)); b.bar.hidden = !b.left && !b.open; b.tray.hidden = !b.open;
   const x = fresh.filter(x => !x.a.held).at(-1); if (x && b.began) b.heard.textContent = x.a.choice ? 'The coordinator asks you: ' + (x.a.private ? 'about ' + PRIVATE[0].toLowerCase() + PRIVATE.slice(1) : x.a.choice.question) : `${whoWaits(x)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
   b.began = true; showNow();
-  const tall = grew && ended && list.offsetHeight > log.clientHeight && !textAfter(list); if (tall) log.scrollTop += top(list) - top(log) - 8;
-  else if (fresh.some(x => !x.a.held || x.li) && follows || grew && ended) log.scrollTop = log.scrollHeight; else if (seen?.isConnected) log.scrollTop += top(seen) - from;
-  ses.reads(); return tall;
+  if (grew && ended && list.offsetHeight > log.clientHeight && !textAfter(list)) ses.aim = list;
+  else if (ended && !follows && !grew && !ses.adds) ses.aim = fresh.length ? 'stay' : 'hold';
 }
 // oldestFirst is the order: what waits for an answer, the oldest first, and then what was missed or is locked, as the server has it.
 const oldestFirst = list => { const at = ({a}) => a.held ? ses.below.held?.indexOf(a.held) : a.choice?.at || a.event?.at || Infinity; return list.sort((x, y) => !!x.a.held - !!y.a.held || at(x) - at(y) || 0) };
@@ -3164,7 +3268,7 @@ function openReply(row) {
 function shutReply(sent) {
   const mine = ses, x = mine?.reply, log = $('log'); if (!x) return;
   const inside = x.d.contains(document.activeElement);
-  moves(() => { mine.reply = null; x.d.remove(); drawRows(); if (sent) log.scrollTop = log.scrollHeight });
+  moves(() => { mine.reply = null; x.d.remove(); drawRows(); if (sent) toEnd(log) });
   mine.hint(); if (inside || sent) (x.row.icon.isConnected ? x.row.icon : log).focus({preventScroll: true});
   mine.reads();
 }
@@ -3257,14 +3361,14 @@ function sums(tools) {
 function runLine() {
   const name = el('span'), what = el('span', {class: 'o'}), res = el('span', {class: 'r sm'});
   const b = el('button', {'aria-expanded': 'false', onclick: () => {
-    d.open = !d.open; tidy();
+    d.open = !d.open; ses.kept.clear(); tidy('press');
     if (d.open) for (const e of [d.steps.at(-1), d]) e.scrollIntoView({block: 'nearest'});
   }}, el('span', {class: 'g'}), name, what, res), d = el('div', {class: 'ln run'}, b);
   d.show = steps => {
     d.steps = steps;
     const tools = steps.filter(x => x.says), bad = tools.filter(x => x.ok === false).length;
     b.setAttribute('aria-expanded', String(!!d.open));
-    name.textContent = tools.length + (tools.length === 1 ? ' step' : ' steps'); what.textContent = sums(tools);
+    name.textContent = many(tools.length, 'action'); what.textContent = sums(tools);
     res.textContent = bad ? bad + ' failed' : '';
   };
   return d;
@@ -3282,17 +3386,20 @@ function lately(all) {
 }
 // tidy puts one line above each run of steps, or takes those lines away. A
 // question that is still open is no step, so it always shows.
-function tidy(stick) {
+// While somebody reads back, what is in sight folds only once it is out of sight, unless a press did it.
+// how says so: 'press' keeps what is pressed in its place, 'all' folds everything, and 'stay' folds what is out of sight.
+function tidy(how) {
   const log = $('log');
   if (!log || !ses) return;
   if (ses.of) return drawHelper();
-  if (coordinating()) return keepsSight(log, () => {
+  keeps(() => {
+    ses.kept = new Set(ses.goes || how && how !== 'stay' ? [] : ses.sight.filter(e => !e.hidden && e.parentNode === log));
+    if (!coordinating()) return foldSteps(log, 0);
     for (const d of ses.holds || []) d.hidden = false;
     foldSteps(log, calmTurns(log, focused()));
     for (const d of ses.holds || []) d.hidden = true;
     ses.partial.hidden = !ses.text || !!ses.holds;
-  }, stick);
-  foldSteps(log, 0);
+  }, how === 'all' ? null : how && 'stay');
 }
 // foldSteps does that for what comes after a step. In a coordinator the turns before it are calm already.
 function foldSteps(log, past) {
@@ -3302,16 +3409,16 @@ function foldSteps(log, past) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
     else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given, .gave')) said = false;
-    else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
+    else if (e.matches('.a')) { if (said && e.small && !ses.kept.has(e)) folds.add(e); said = true }
   }
-  const [last, now] = lately(all);
+  const [last, now] = lately(all); for (const e of ses.kept) if (isStep(e)) last.add(e);
   for (const e of all) { if (e.small) e.hidden = false; e.side?.classList.toggle('spin', e === now); e.classList.remove('late') }
   for (let i = 0; i < all.length; i++) {
     if (!folds.has(all[i])) continue;
     const steps = [];
     while (folds.has(all[i])) steps.push(all[i++]);
     // One step is one line already, and so are the last ones. Words alone are no work.
-    const had = steps.map(x => x.run).filter(x => x && !kept.has(x)), run = on && steps.length > 1 && steps.some(x => x.says && !last.has(x)) ? had[0] || runLine() : null;
+    const had = steps.map(x => x.run).filter(x => x && !kept.has(x)), run = on && steps.length > 1 && (steps.some(x => x.says && !last.has(x)) || had[0] && ses.kept.size) ? had[0] || runLine() : null;
     if (run) run.open = had.some(x => x.open);
     for (const x of steps) { x.run = run; x.hidden = !!run && !run.open && !last.has(x); x.classList.toggle('late', !!run && !run.open && last.has(x)) }
     if (!run) continue;
@@ -3381,7 +3488,7 @@ function turnLine(key) {
   d.show = ({tools, end, quiet}) => {
     d.classList.toggle('quiet', !!quiet); d.hidden = !!quiet && !mine.quietToo;
     const n = tools.filter(x => x.ok === false).length; bad.textContent = n ? n + ' failed' : ''; bad.hidden = !n;
-    d.name = () => { const text = quiet ? seenAt({seen: end.at}) + ' · ' + (box.hidden && about(quiet) ? 'nothing for you: ' : '') + (about(quiet) || 'nothing for you') : many(tools.length, 'step') + (end?.ms ? ' in ' + took(end.ms) : '') + ' · ' + seenAt({seen: end?.at || tools.at(-1).from}); if (name.textContent !== text) name.textContent = text; b.title = quiet ? text : '' }; d.name();
+    d.name = () => { const text = quiet ? seenAt({seen: end.at}) + ' · ' + (box.hidden && about(quiet) ? 'nothing for you: ' : '') + (about(quiet) || 'nothing for you') : many(tools.length, 'action') + (end?.ms ? ' in ' + took(end.ms) : '') + ' · ' + seenAt({seen: end?.at || tools.at(-1).from}); if (name.textContent !== text) name.textContent = text; b.title = quiet ? text : '' }; d.name();
   };
   return d;
 }
@@ -3394,7 +3501,8 @@ function goesHome(d, line) {
 // inHand says whether somebody unfolded, selected or has the focus on one of these steps, in sight.
 const inHand = steps => { const s = getSelection(), on = document.activeElement; return steps.flatMap(d => d.run ? [d.run, ...withCard(d)] : withCard(d)).some(d => d.checkVisibility() && (d.open || d.contains(on) || d.querySelector('[aria-expanded="true"]') || !s.isCollapsed && s.containsNode(d, true))) };
 // calmTurns draws all turns that ended, and gives the last step of those. If somebody has steps in hand
-// when their turn ends, that turn stays as it is until the conversation is drawn again.
+// when their turn ends, that turn stays as it is until the conversation is drawn again, and if somebody
+// reads back there, until it is out of sight.
 function calmTurns(log, on) {
   const s = rowOf(ses.id), turns = turnsOf(), lines = new Set, about = new Set, whole = [];
   ses.holds = null;
@@ -3422,7 +3530,7 @@ function calmTurns(log, on) {
     const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
     const nothing = on && ses.quiet.get(key);
     if (on && !had && inHand(nothing ? [...t.steps, ...t.texts] : t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
-    const left = ses.left.has(key), quiet = t.quiet = !left && nothing, folds = on && (t.tools.length > 0 || quiet) && !left; let line = ses.lines.get(key);
+    const left = ses.left.has(key) || t.steps.some(d => ses.kept.has(d)), quiet = t.quiet = !left && nothing, folds = on && (t.tools.length > 0 || quiet) && !left; let line = ses.lines.get(key);
     for (const d of t.steps) { if (d.run) d.run.left = left; if (left) d.side?.classList.remove('spin') }
     if (t.last?.tell) t.last.hidden = !!folds && (t.last.plain || !!quiet);
     if (t.text && t.ids.length && !quiet) {
@@ -3454,7 +3562,7 @@ function calmTurns(log, on) {
 // on the page yet, it reads back for one, but not through all of a long conversation.
 async function quietly(on) {
   const mine = ses, log = $('log'), newest = () => [...log.querySelectorAll(':scope>.quiet')].at(-1);
-  mine.quietToo = on; moves(() => tidy());
+  mine.quietToo = on; ses.kept.clear(); moves(() => tidy('press'));
   if (!on) return;
   for (let n = 0; ses === mine && !newest() && mine.first > 1 && n < 10; n++) if (!await older()) break;
   if (ses !== mine || !mine.quietToo) return;
@@ -3484,25 +3592,16 @@ const inUse = (d, log) => inBox(d, log) || d.contains(document.activeElement) ||
 function moreOf(d) {
   const mine = ses;
   // A link further on in the text can get the focus too, and then all of it shows.
-  d.addEventListener('focusin', () => { if (d.matches('.clamp')) { mine.whole.add(d.at); moves(() => tidy(false)) } });
+  d.addEventListener('focusin', () => { if (d.matches('.clamp')) { mine.whole.add(d.at); moves(() => tidy('press')) } });
   return el('button', {class: 'more', onclick: () => {
     const less = mine.whole.delete(d.at); if (!less) mine.whole.add(d.at);
-    moves(() => { tidy(false); if (less) d.scrollIntoView({block: 'nearest'}) });
+    moves(() => { tidy('press'); if (less) d.scrollIntoView({block: 'nearest'}) });
   }});
-}
-// keepsSight keeps what is in sight at its place while f changes what is around it, or keeps the end in sight.
-function keepsSight(log, f, stick = atEnd(log)) {
-  const at = e => e.getBoundingClientRect(), {top, bottom} = at(log), seen = [];
-  if (!stick && replyShows(log)) { const box = ses.reply.d, was = at(box).top; f(); log.scrollTop += at(box).top - was; return }
-  if (!stick) for (const e of log.children) { if (!e.at || !e.checkVisibility()) continue; const r = at(e); if (r.top >= bottom) break; if (r.bottom > top) seen.push([e, r.top]) }
-  f();
-  const [e, was] = seen.find(([e]) => e.parentNode === log && e.checkVisibility()) || [];
-  if (stick) log.scrollTop = log.scrollHeight; else if (e) log.scrollTop += at(e).top - was;
 }
 // passes folds what stood whole and is out of sight now, once nobody scrolls any more.
 function passes() {
-  const mine = ses, log = $('log'); if (!mine?.stays.size) return;
-  clearTimeout(mine.passing); mine.passing = setTimeout(() => { if (ses === mine && [...mine.stays].some(d => !inUse(d, log))) moves(() => tidy(false)) }, 150);
+  const mine = ses, log = $('log'), left = () => [...mine.stays, ...mine.kept].some(d => !inUse(d, log)); if (!mine?.stays.size && !mine?.kept.size) return;
+  clearTimeout(mine.passing); mine.passing = setTimeout(() => { if (ses === mine && left()) moves(() => tidy('stay')) }, 150);
 }
 // showNow says what the session does at this moment, and who has to act.
 function showNow() {
@@ -3548,6 +3647,7 @@ function showNow() {
     time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
   } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = s.undone ? 'Send it again, or write what to do' : 'Something went wrong. Write again to go on'; if (s.undone?.some(u => !u.sent)) { head = 'Not sent'; text = 'Send it again, or change it first' } if (s.undone?.every(u => u.by)) kind = 'waits'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
   else if (s.state === 'idle' && s.undone) [kind, head, text] = ['waits', ...s.undone.some(u => !u.sent) ? ['Not sent', 'Send it again, or change it first'] : ['Stopped', 'Send it again, or write what to do']];
+  const at = /^(busy|asks)$/.test(kind) || /^Waits for \d+ session/.test(head) ? stepSays(s) : ''; if (at) text = text ? `${at} · ${text}` : at;
   // What waits under it has a bar of its own. That one takes the place of this one if it only says
   // that nothing goes on here.
   rests &&= !kind || /^Waits (for \d+ sessions?|to merge)$/.test(head); b.hidden = rests && !!ses.below.left;
@@ -3567,10 +3667,7 @@ function newDay() { const now = new Date().toDateString(); if (now === day) retu
 setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { if (deskOf(ses.id)?.itself) ses.desk?.fill(); showNow(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
 function setFocus(on) {
   keep('focus', on); ses.left.clear();
-  // What you were reading stays where it was.
-  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run, .tls, .more, .turnline') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
-  tidy();
-  log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
+  tidy('all');
   ses.hint();
 }
 // answered keeps the newest answer: a yes can still come after one that nobody gave.
@@ -3579,8 +3676,82 @@ function answered(of, e) { if (!(of.answers.get(e.id)?.seq > e.seq)) of.answers.
 // one after it: ends of older turns come in when a person scrolls up. An update keeps
 // some open, until the end after that.
 function closeAsks(seq, stay = []) { if (seq >= ses.ended) ses.stay = new Set(stay); ses.ended = Math.max(ses.ended, seq); for (const [id, d] of ses.asks) if (d.seq < seq && !ses.answers.has(id) && !ses.stay.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
-// Who has the box of a reply in sight is not at the end: nothing that comes in moves it.
-const atEnd = l => !replyShows(l) && l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+// ---- What somebody reads never moves ----
+// ses.along says whether the reader goes along with the end: from the start, and again once they are
+// there, until they scroll up, however little. ses.put is where the conversation stood when the page
+// looked last. ses.room is the empty room under it: when something there gets shorter, that room stays
+// until it is used or scrolled away, so that nothing falls down.
+const pastEnd = log => log.scrollTop + log.clientHeight - log.scrollHeight + ses.room; // how far the reader is past the last line, or before it
+function roomFor(log, px) { px = Math.max(0, Math.ceil(px - .01)); if (px !== ses.room) { ses.room = px; log.style.setProperty('--room', px + 'px') } }
+// looked reads where the reader is, and says whether they go along. The scroll event asks it, and so does
+// each change before it changes anything: what comes in can be there before the browser tells of a scroll.
+const looked = (log = $('log')) => {
+  if (!ses) return false; // a last scroll can come after leaving
+  if (!log.clientHeight || document.body.matches('.desk')) return ses.along; // out of sight it stands nowhere
+  const now = log.scrollTop, up = now < ses.put;
+  if (Math.abs(now - ses.put) >= 1) {
+    // Who stands past the end because that came nearer is pulled back by the browser. That is no scroll,
+    // and who reads back gets the place again.
+    const pulled = up && log.scrollHeight - now - log.clientHeight < 1, less = Math.max(0, ses.high - log.clientHeight); // the end from before the keyboard counts too
+    if (pulled && !ses.along && ses.wideAt === log.clientWidth) { roomFor(log, ses.room + ses.put - now); log.scrollTop = ses.put }
+    else { if (!up) ses.along ||= pastEnd(log) + less >= -4; else if (!pulled) ses.along = false; ses.put = now }
+  }
+  if (ses.room && !ses.along) roomFor(log, Math.min(ses.room, pastEnd(log)));
+  return ses.along;
+};
+// Who has the box of a reply in sight does not go along: nothing that comes in moves it.
+const goes = log => looked(log) && !replyShows(log);
+// toEnd goes to the end, and no further back than least.
+function toEnd(log, least = 0) {
+  roomFor(log, 0); const last = log.scrollHeight - log.clientHeight; if (least > last) roomFor(log, least - last);
+  log.scrollTop = Math.max(last, least); ses.put = log.scrollTop; ses.along = true;
+}
+// sightOf gives what is in sight, from the end, and first of all what must stay: an open reply, what is
+// pressed, or the text that takes most of the screen. For who goes along that is the newest text.
+function sightOf(log, along) {
+  const {top, bottom} = log.getBoundingClientRect(), all = [];
+  for (let e = log.lastElementChild; e; e = e.previousElementSibling) {
+    if (!e.checkVisibility()) continue;
+    const r = e.getBoundingClientRect(); if (r.bottom <= top + 1) break; if (r.top < bottom) all.push([e, r.top, Math.min(r.bottom, bottom) - Math.max(r.top, top)]);
+  }
+  ses.sight = all.map(([e]) => e);
+  const rank = ([e]) => e.matches('.a, .u') ? 0 : e.matches('.told, .ask, .askq, .cq, .wfy') ? 1 : e.matches('.block, .subs') ? 3 : 2;
+  if (along && !ses.pressed) return all.filter(([e]) => e.matches('.a, .u'));
+  for (const d of [ses.pressed && inBox(ses.pressed, log) && ses.pressed.closest('#log > *'), ses.pressed, replyShows(log) && ses.reply.d]) if (d) all.unshift([d, d.getBoundingClientRect().top, Infinity]);
+  return all.sort((a, b) => (b[2] === Infinity) - (a[2] === Infinity) || rank(a) - rank(b) || (rank(a) ? a[1] - b[1] : b[2] - a[2]));
+}
+// reads keeps which line is in the middle of what somebody reads, at each scroll, because a phone can be
+// turned right after it. readsOn brings that line back there when the conversation got another width.
+function reads(log) {
+  if (ses.along || ses.wideAt !== log.clientWidth) return;
+  const e = sightOf(log)[0]?.[0], r = e?.getBoundingClientRect(), b = log.getBoundingClientRect(), y = r && Math.max(r.top, b.top, Math.min(r.bottom, b.top + b.height / 2)); ses.read = e && {e, at: (y - r.top) / r.height, from: (y - b.top) / b.height};
+}
+function readsOn(log) {
+  const {e, at, from} = ses.read || {}; if (!e?.isConnected || !e.checkVisibility()) return;
+  const r = e.getBoundingClientRect(), b = log.getBoundingClientRect(); roomFor(log, 0); log.scrollTop += r.top + at * r.height - b.top - from * b.height; ses.put = log.scrollTop;
+}
+// keeps does something to the conversation. Who goes along is at its end after it, and for anyone else
+// what is in sight stays where it is. how is 'stay' to stay in any case, or 'end'. While it goes on
+// ses.aim can become 'stay', 'hold' (stay, and go along later) or something to go to. The task of a
+// subagent stays above all of it, so older steps come in under it and it is no place to hold on to.
+function keeps(f, how) {
+  const log = $('log'), mine = ses; if (!log || !mine || mine.keeping) return f();
+  if (goes(log) && mine.pressed) how ||= 'stay';
+  const along = goes(log), was = sightOf(log, along && how !== 'stay').filter(([e]) => how !== 'end' || e !== mine.task), wide = log.clientWidth, far = log.scrollHeight - log.scrollTop, owed = Math.min(0, pastEnd(log));
+  mine.keeping = true; mine.goes = along && how !== 'stay'; mine.aim = how === 'stay' ? how : null; mine.became = null; let out;
+  try { out = f() } finally { mine.keeping = false }
+  if (ses !== mine || !log.isConnected) return out;
+  const {aim} = mine, top = e => e.getBoundingClientRect().top, now = ([e]) => e === mine.partial && mine.became || e, one = was.find(x => now(x).isConnected && now(x).checkVisibility()), by = one ? top(now(one)) - one[1] : 0;
+  if (aim?.isConnected) { roomFor(log, 0); log.scrollTop += top(aim) - top(log) - 8; mine.reads() }
+  else if (along && !aim) toEnd(log, one && how !== 'end' && wide === log.clientWidth ? log.scrollTop + by : 0);
+  else {
+    const to = one ? log.scrollTop + by : how === 'end' ? log.scrollHeight - far : log.scrollTop;
+    roomFor(log, 0); roomFor(log, to + log.clientHeight - log.scrollHeight); log.scrollTop = to; mine.put = log.scrollTop;
+    if (aim === 'stay') mine.along &&= pastEnd(log) >= owed - 4; // the box of the message can have grown right before this
+  }
+  return out;
+}
 // isHere says whether a step is of what is open: the session itself, or one
 // subagent. The server gives only those, but an older one and the live ones do
 // not. An open question of a subagent is with the session too, to be answered.
@@ -3593,11 +3764,16 @@ function stepAt(e) {
     reportError(err); d = el('div', {class: 'bad sm'}, 'One step could not be shown.');
     ses.flow.push(...ses.flow.splice(known).filter(x => !x.tool && !x.text)); ses.cards.length = cards; if (e.kind === 'ask') ses.asks.delete(e.id);
   }
+  if (e.kind === 'user' && d) ses.heads.set(e.id, d);
   if (d) d.at = e.seq; return d;
 }
 function add(events) {
   // An answer to a reply comes at a moment of its own, so it moves nothing for who types or is about to press.
-  const log = $('log'), own = events.every(e => e.kind === 'told' && e.told?.how), stick = own ? goesAlong(log) : atEnd(log), live = ses.last > 0; let marks = false, tall = false;
+  const own = events.every(e => e.kind === 'told' && e.told?.how);
+  keeps(() => addNow(events), own && !goesAlong($('log')) ? 'stay' : undefined);
+}
+function addNow(events) {
+  const log = $('log'), live = ses.last > 0; let marks = false, shut = false;
   for (const e of events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
     if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d);
@@ -3605,20 +3781,22 @@ function add(events) {
       continue }
     if (e.seq <= ses.last) continue;
     ses.last = e.seq; marks ||= !!e.choice || e.kind === 'showed';
-    if (/^(text|done|stopped)$/.test(e.kind)) partial('');
+    const wrote = !ses.partial.hidden; if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
+    if (e.closes && !ses.of) { shutList(e, live); shut = true }
+    if (wrote && e.kind === 'text') ses.became ||= d;
     endWriting();
   }
-  if (marks && !ses.of) { tall = moves(() => drawBelow(stick)); lookBelow() }
-  drawUndone(); tidy(stick && !tall);
-  if (stick && !tall) log.scrollTop = log.scrollHeight; else if (own) ses.reads();
+  if (marks && !ses.of) { ses.adds = true; try { moves(drawBelow) } finally { ses.adds = false } lookBelow() }
+  const s = rowOf(ses.id); if (shut && live && s) ses.workers?.(s); else drawOlds(s);
+  drawUndone(); tidy();
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
 function paint() {
   if (!ses || ses.painting) return;
   const mine = ses; ses.painting = true;
-  requestAnimationFrame(() => { mine.painting = false; if (ses !== mine) return; const log = $('log'), stick = atEnd(log); moves(() => { partial(ses.text); if (ses.wm.wrote !== !!ses.text) drawWaits(); if (stick) log.scrollTop = log.scrollHeight }) });
+  requestAnimationFrame(() => { mine.painting = false; if (ses === mine) moves(() => keeps(() => { partial(ses.text); if (ses.wm.wrote !== !!ses.text) drawWaits() })) });
 }
 async function older() {
   const mine = ses;
@@ -3638,18 +3816,19 @@ async function readBack(mine) {
     for (let shows = false; mine.first > 1 && !(shows && (log.scrollHeight > log.clientHeight || !log.clientHeight));) {
       const r = await stepsOf(mine, mine.first);
       if (ses !== mine) return false;
-      const from = log.scrollHeight - log.scrollTop;
       mine.first = r.first;
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
-      const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
-      if (mine.task) mine.task.after(...past); else log.prepend(...past);
-      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
-      for (const d of log.querySelectorAll('.end')) d.tell();
-      if (past.some(d => d.rows)) drawBelow(); // the newest list can be further back
-      drawUndone(); tidy();
-      log.scrollTop = log.scrollHeight - from;
-      shows ||= past.some(d => d.parentNode === log ? !d.hidden : d.closest('#log>.quiet:not([hidden])')); // not what went into the line of its turn, unless all of the turn is that line
+      const old = keeps(() => {
+        const old = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
+        if (mine.task) mine.task.after(...old); else log.prepend(...old);
+        for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
+        for (const d of log.querySelectorAll('.end')) d.tell();
+        if (old.some(d => d.rows)) drawBelow(); // the newest list can be further back
+        for (const e of r.events) if (e.closes && !mine.of && !mine.olds.has(e.closes.id)) shutList(e);
+        drawOlds(rowOf(mine.id)); drawUndone(); tidy(); return old;
+      }, 'end');
+      shows ||= old.some(d => d.parentNode === log ? !d.hidden : d.closest('#log>.quiet:not([hidden])')); // not what went into the line of its turn, unless all of the turn is that line
     }
     return true;
   } catch (e) { note(e.message); return false }
@@ -3663,29 +3842,34 @@ function fill() {
 // of others came after it.
 function findAsk() { const s = ses && rowOf(ses.id); if (lacksOne()) return older(); if ((ses?.of ? s && subNow(s)?.state : s?.state) === 'asking' && ![...ses.asks.values()].some(d => d.matches('.ask'))) older() }
 // toWait goes to the card with the buttons of a turn that waits for a limit, and reads back
-// to it if many steps came after it. Without such a card it goes to the end. The focus goes
+// to it if many steps came after it. Without such a card it goes to the steps, or to the end. The focus goes
 // to the card and not to a button, so that a key that is held down presses nothing.
 async function toWait() {
   const mine = ses, log = $('log'), card = () => log.querySelector('.wait'), far = () => { const s = rowOf(mine.id); return s?.limit || s?.cut && !mine.cutAt };
   while (ses === mine && !card() && far() && mine.first > 1) if (!await older()) break;
   if (ses !== mine) return;
-  const d = card(); if (!d) { log.scrollTop = log.scrollHeight; return }
+  const d = card(); if (!d) return void (toSteps() || toEnd(log));
   d.tabIndex = -1; d.focus({preventScroll: true});
   for (const e of [d, d.querySelector('.ops')]) e.scrollIntoView({block: 'nearest'}); // of a card that does not fit, the buttons
 }
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
-  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast() && !replyShows(log); if (log.scrollTop < 400) older(); passes() }});
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { looked(log); if (ses) reads(log); if (log.scrollTop < 400) older(); passes() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
-  // The event of a scroll can come after that room was taken: so it counts with the
-  // height from before, and not at all until there is one. So does who leaves just then.
-  let end = true, high = 0;
-  const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
-  new ResizeObserver(() => { const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); high = log.clientHeight; if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (ses?.under.all.size) movedAt.under = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (typing) { ses.reply.grow(); seeReply() } else if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => {
+    const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (ses?.under.all.size) movedAt.under = performance.now();
+    if (!ses || !log.clientHeight || document.body.matches('.desk')) return;
+    const was = ses.put, same = ses.wideAt === log.clientWidth, more = Math.max(0, log.clientHeight - ses.high), along = looked(log); ses.wideAt = log.clientWidth; ses.high = log.clientHeight;
+    if (coordinating() && ses.wide !== log.clientWidth) tidy();
+    if (typing) { ses.reply.grow(); seeReply() } else if (along) toEnd(log, same ? was - more : 0); else if (!same) readsOn(log);
+  }).observe(log, {box: 'border-box'});
+  // What a press unfolds takes who was at the end away from it, so they do not go along until they are there again.
+  log.addEventListener('click', e => { const mine = ses; if (!mine) return; const b = e.target.closest('button, summary, a'); mine.pressed = b?.matches('.more') ? b.previousElementSibling : b; setTimeout(() => { mine.pressed = null }) }, true);
+  const opens = () => { if (ses) ses.pressed = null; if (ses && ses.along && pastEnd(log) < -4) ses.along = false }; log.addEventListener('click', opens); log.addEventListener('toggle', opens, true);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   // The strip comes and goes right under it. A press just after that was meant for what stood there.
   log.addEventListener('click', e => { if (e.detail && e.target.closest('.ask') && performance.now() - movedAt.strip < 500) { e.stopPropagation(); e.preventDefault() } }, true);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, heads: new Map, olds: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, along: true, put: 0, room: 0, wideAt: 0, high: 0, pressed: null, sight: [], kept: new Set, reads() { ses.put = log.scrollTop; ses.along = pastEnd(log) >= -4 }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -3757,7 +3941,7 @@ async function openSession(id, back, from) {
     const now = keyOf(`/api/sessions/${id}/messages`, {text: input.value, answers: aboutWhat()?.id}, files.list.map(x => fileKey(x.file)));
     if (here.some(x => x[0] === now)) { clear(); files.empty(); drops(aboutWhat()) }
   };
-  const hints = suggest(input, () => skillsIn(computer(row().computer), row().apart ? '' : row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
+  const hints = suggest(input, () => skillsIn(computer(row().computer), row().apart ? '' : row().folder), [['focus', () => focused() ? 'every action again' : 'actions in one line', focus]]);
   mine.hint = () => { input.placeholder = aboutWhat() ? 'Your answer' : mine.reply ? 'Message to the coordinator' : focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
@@ -3780,11 +3964,11 @@ async function openSession(id, back, from) {
     }
     if (to) drops(to);
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
-    log.scrollTop = log.scrollHeight;
+    if (ses === mine) toEnd(log);
   }, button).then(() => mine.arrived());
   const gives = async (text, how) => { const to = who.now(); if (!await givesTo(id, who, text, how)) return false; keepPick(to); who.touched = false; return true };
   mine.gives = gives;
-  mine.again = async u => { if (!await gives((await sentAs(mine, u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
+  mine.again = async u => { if (!await gives((await sentAs(mine, u)).text || '', give => give({again: u.seq}))) return false; if (ses === mine) toEnd(log) };
   // Edit puts it before what is typed there already, and brings its files back.
   mine.edit = async u => { const e = await sentAs(mine, u), got = await mine.filesOf(e); if (ses === mine) mine.inBox(e.text, got) };
   mine.filesOf = async e => {
@@ -3817,14 +4001,14 @@ async function openSession(id, back, from) {
   grow(); mine.drawAbout(); mine.hint(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
-  if (old) { ses.first = old.first; add(old.events); ses.last = old.last; log.scrollTop = log.scrollHeight }
+  if (old) { ses.first = old.first; add(old.events); ses.last = old.last; toEnd(log) }
   connect();
   if (old) { if (back) await land(mine, from); return fill() }
   try {
     const r = await firstSteps(mine);
     if (!r || ses !== mine) return;
     ses.first = r.first; learnsAll(r.events); add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
-    log.scrollTop = log.scrollHeight;
+    toEnd(log);
     keep('last/' + id, r); trim(id);
     connect(); if (back) await land(mine, from); fill();
   } catch (e) { note(e.message) }
@@ -3843,7 +4027,7 @@ async function openSub(id, of, back) {
     if (!r || ses !== mine) return;
     mine.first = r.first; mine.last = r.last; for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
     for (const e of r.events) { const d = stepAt(e); if (d) mine.partial.before(d) }
-    tidy(); log.scrollTop = log.scrollHeight;
+    tidy(); toEnd(log);
     connect(); if (back) await land(mine); fill(); findAsk();
   } catch (e) { note(e.message) }
 }
@@ -3865,9 +4049,10 @@ function subNow(s) {
 }
 function unfold(d, on) { const [b, box] = d.children; box.hidden = !on; b.setAttribute('aria-expanded', String(on)) }
 // drawHelper draws all of it but the steps themselves.
-function drawHelper() {
+function drawHelper() { keeps(helperNow) }
+function helperNow() {
   const s = rowOf(ses.id), log = $('log'), h = $('head'); if (!s || !log || !h) return;
-  const stick = atEnd(log), x = subNow(s), all = ses.last > 0 && ses.first <= 1, c = computer(s.computer);
+  const x = subNow(s), all = ses.last > 0 && ses.first <= 1, c = computer(s.computer);
   const works = x?.state === 'running' || x?.state === 'asking', off = works && !c.online, on = works && !off, name = honest(brief(x?.name || ses.began?.text || 'Subagent')), took = x?.since && x.ended ? lasted(x.ended - x.since) : '';
   const to = back(); to.dataset.k = 'back';
   mend(h, [el('div', {class: 'head'}, to, el('h2', {title: x?.name || ''}, ...name),
@@ -3887,7 +4072,6 @@ function drawHelper() {
     : x.state === 'stopped' ? ['Stopped, because the turn ended' + (stop ? ': ' + stop.text : '.'), true] : [all && !steps.length && !ses.asks.size && on ? 'No steps of it are known.' : ''];
   if (ses.end.said !== text) { ses.end.said = text; ses.end.replaceChildren(r?.ok && r.text ? prose(text) : el('p', {class: bad ? 'bad' : 'dim'}, ...honest(text))); ses.end.hidden = !text }
   drawUp(s);
-  if (stick) log.scrollTop = log.scrollHeight;
 }
 // Only the last ten sessions stay on this device.
 function trim(id) {
@@ -3903,14 +4087,16 @@ function drawHead() {
   if (!s || !h) return;
   ses.asks.forEach(d => d.until?.());
   if (ses.of) { drawHelper(); return fill() }
-  const log = $('log'), stick = atEnd(log);
+  keeps(() => headNow(s, h));
+  drawDesk(); drawBelow(); showNow(); fill(); // what waits on the desktop is known only now
+}
+function headNow(s, h) {
   drawRows();
   drawUndone();
   showHeld(s);
   ses.workers(s);
   // Which steps stay in sight follows from how the session is.
   const at = [s.state, atWork(s), s.queued, s.parked, begins(s), s.now?.tool && s.now.from].join(); if (ses.at !== at) { ses.at = at; tidy() }
-  if (stick) log.scrollTop = log.scrollHeight;
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
   if (!ses.who.contains(document.activeElement)) ses.who.fill(mayGoOn(c, s), ses.who.touched ? ses.who.now() : s);
@@ -3924,8 +4110,7 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     supervisorTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + (s.apart ? nameOf(c) : c.name)), el('span', {}, whereOf(s)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), tasks(s), deskBar(s), unheard(s)]);
-  drawDesk(); drawBelow(); showNow(); fill(); // what waits on the desktop is known only now
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), deskBar(s), unheard(s)]);
 }
 // ---- Administrator rights ----
 // A computer with Windows says how it is there: Computer.admin. A person switches it
@@ -4029,20 +4214,6 @@ function bareNote(s) {
   const c = computer(s.computer), stop = s.apart && c.online && !atWork(s) && (missingOn(c, s.folder) ? {title: 'Its folder is not found.', text: `${s.folder} is not there any more, so this session cannot go on. You can still read it.`}
     : bareStop(c) || !c.apart.accounts.includes(s.account) && {title: 'Its account may not do this any more.', text: 'Choose another model below, or allow the account again in Settings' + (APP && c.id === me.id ? '.' : `, in Workmate on ${nameOf(c)}.`)});
   return stop ? el('div', {class: 'awaynote', role: 'note', 'data-k': 'bare/' + s.id}, stop.title ? el('b', {}, stop.title.replace(/\.?$/, '. ')) : '', stop.text, stop.open ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'bare-open', onclick: stop.open}, 'Open Settings')) : '') : '';
-}
-// tasks shows the list that a lead keeps.
-const TASK = {todo: '·', busy: '▸', done: '✓', stuck: '!'};
-function tasks(s) {
-  const list = s.tasks || [];
-  if (!list.length) return '';
-  const now = list.find(t => t.state === 'stuck') || list.find(t => t.state === 'busy');
-  const n = k => list.filter(t => t.state === k).length, time = t => t.since && (t === now || t.state === 'busy' || t.state === 'stuck') ? [' for ', clock(t.since)] : t.state === 'done' && t.ms ? [' in ' + lasted(t.ms)] : [];
-  // On a phone the conversation needs the room. What a person chose stays.
-  const d = fold('tasks', !PHONE.matches, 'tasks', [el('b', {}, `Tasks ${n('done')}/${list.length}`), now ? el('span', {title: now.text}, now.state === 'stuck' ? '! stuck: ' : '', now.text) : '', now?.since ? clock(now.since) : '',
-    el('div', {class: 'parts', role: 'img', 'aria-label': [[n('done'), 'done'], [n('busy'), 'busy'], [n('stuck'), 'stuck'], [n('todo'), 'to do']].filter(([n]) => n).map(x => x.join(' ')).join(', ')}, ...list.map(t => el('i', {class: t.state})))],
-  el('ol', {'data-k': 'list'}, ...list.map(t => el('li', {class: t.state, ...(t.state === 'busy' && {'aria-current': 'step'})}, el('span', {class: 'g', 'aria-hidden': 'true'}, TASK[t.state] || '·'), el('div', {}, t.text, el('span', {class: 'dim'}, ' · ' + t.state, ...time(t)), t.note ? el('div', {class: 'dim'}, t.note) : '')))));
-  d.dataset.k = 'tasks/' + s.id;
-  return d;
 }
 // autoOf says whether a session is in auto mode, and why not if a person could
 // expect it: somebody switched it off, it is on for another account, or only in
@@ -4757,7 +4928,7 @@ function openNew() {
   };
   const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: LEAD}, 'Lead'));
   const roleHint = el('div', {class: 'dim sm'});
-  const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
+  const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of steps, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
   role.onchange = () => { fresh.role = role.value; hold(); showRole() };
   const showStart = () => { role.value = fresh.role ?? start().role ?? ''; showRole() };
   const showUsage = showRuns = () => {
@@ -6867,7 +7038,7 @@ function thenKnows(c, x, from) {
 // openName is the page on which a folder gets another name or place, or its old one back. The app looks first
 // what goes along and what is in the way, and one look goes after the other: it opens the folder for a
 // moment, so two at once would be in each other's way.
-let naming = null, looked = Promise.resolve();
+let naming = null, queue = Promise.resolve();
 function openName() {
   const {id, path} = whereIn(view), c = computer(id), back = view.startsWith('pb/'), move = view.startsWith('mv/'), was = base(path), up = spotAt('f', id, path), last = back && renames(id).findLast(m => plain(m.to) === plain(path));
   const far = move || !!(back && (canBack(id, path)?.in || last && intoOther(last))), title = move ? `Move ${was}` : !back ? `Rename ${was}` : far ? `Put ${was} back` : `Put back the name of ${was}`, pg = el('div', {class: 'pg'});
@@ -6888,7 +7059,7 @@ function openName() {
   let timer = 0;
   const lookNow = async () => {
     clearTimeout(timer); if (n.busy) return; if (off() || waits().length) return n.fill(); if (n.looking) return void (n.more = true); n.looking = true; n.fill();
-    const before = looked; let done; looked = new Promise(r => done = r); await before;
+    const before = queue; let done; queue = new Promise(r => done = r); await before;
     while (mine()) {
       const of = want(); n.more = false; if (back && !of) break; if (move && !of) { n.got = null; break }
       const q = back ? {back: of} : move ? {path, in: place(), name: was, ...n.keep && {keep: '1'}} : {...own && {path}, ...of && {name: of}};
@@ -8069,8 +8240,8 @@ const nexts = []; // who waits for the next state
 const on = {
   state(s) {
     loaded = true;
-    // A column that opens makes the conversation narrower, and so longer. Who was at its end stays there.
-    const mine = ses, end = !!mine && !!$('log') && atEnd($('log'));
+    // A column that opens makes the conversation narrower, and so longer.
+    keeps(() => {
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
@@ -8085,7 +8256,8 @@ const on = {
     keep('kept', ids.filter(known)); sweepWays();
     const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow(); lookUnder(true) }
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow(); lookUnder(true) }
+    });
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
@@ -8097,7 +8269,7 @@ const on = {
     needs([s]); learnsJoins(s);
     drawList(); drawHead(); if (view === 'archived') openPast(); if (naming?.at === view) naming.fill(); keep('state', state);
   },
-  update(u) { update = u; drawUpdate() },
+  update(u) { update = u; keeps(drawUpdate) }, // that stands above it
   keys() { readKeys() },
   privates() { readPrivs() },
   desk(m) {
@@ -8109,7 +8281,7 @@ const on = {
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped|user)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
-  partial(m) { if (ses && m.session === ses.id) { ses.synced = performance.now(); const log = $('log'), stick = atEnd(log); if (!ses.of) partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk(); endWriting(); drawWaits(); lookBelow() } }, // it comes after all steps, with each new connection
+  partial(m) { if (ses && m.session === ses.id) { ses.synced = performance.now(); if (!ses.of) keeps(() => partial(m.text)); if (ses.last) findAsk(); endWriting(); drawWaits(); lookBelow() } }, // it comes after all steps, with each new connection
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
   me() { whoami() },
   tick() {},
@@ -8255,7 +8427,7 @@ function reload() {
 }
 function loadAgain() {
   const log = $('log'), back = {view: location.hash, list: $('list').scrollTop, typing: document.activeElement?.getAttribute('aria-label') === 'Message'};
-  if (log && !atEnd(log)) {
+  if (log && !looked(log)) {
     const top = log.getBoundingClientRect().top, e = [...log.children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top);
     if (e) back.step = [e.at, e.getBoundingClientRect().top - top];
   } else if (!log) back.pg = $('main').querySelector('.pg')?.scrollTop;

@@ -197,6 +197,12 @@ jobs:
         # That is short, so it needs no part of its own, and once is enough.
         if: strategy.job-index == 0
         run: NODE_PATH=$(npm root -g) node check/sound.js
+      - name: Scroll
+        # What somebody reads never moves. That differs between browsers, so this one looks in WebKit too.
+        if: strategy.job-index == 0
+        run: |
+          npx playwright install --with-deps webkit
+          NODE_PATH=$(npm root -g) node check/scroll.js
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "look-${{ matrix.part }}", path: look/, if-no-files-found: ignore}

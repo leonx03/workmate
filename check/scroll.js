@@ -1,0 +1,309 @@
+// What somebody reads never moves: the real page in Chromium and in WebKit, on a phone
+// and in the window, on made-up data. It measures each text that is in sight, on every
+// picture of the screen, while a session goes on. More than 1 px is wrong.
+//
+//	node check/scroll.js            all of it
+//	node check/scroll.js turn       only the cases with this in their name
+//	ENGINE=webkit node check/scroll.js   only in that browser
+//
+// It needs Playwright with both browsers and nothing else: no server, no Docker, no agent.
+// PAGE takes another page than the one of now, to compare.
+const playwright = require('playwright');
+const fs = require('fs'), path = require('path');
+const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), only = process.argv[2] || '';
+const engines = ['chromium', 'webkit'].filter(e => !process.env.ENGINE || e === process.env.ENGINE);
+const sizes = {390: {width: 390, height: 844}, 1440: {width: 1440, height: 900}};
+
+// ---- Made-up data ----
+const words = 'The order button stands beside the cart on every page of the shop, and it keeps its place when the screen gets small. ';
+const say = (n, name, times = 3) => `${name} ${n}. ` + words.repeat(times).trim();
+const did = (id, tool, text) => [['tool', {id, tool, text, detail: text}], ['result', {id, ok: true, text: 'ok'}]];
+const turn = n => [['user', {id: 'm' + n, text: `Question ${n}. How is the shop today?`}], ['text', {text: `Remark ${n}. I look at it first.`}], ...did('a' + n, 'Read', 'cart.css'), ...did('b' + n, 'Bash', 'npm test'), ...did('c' + n, 'Grep', 'width'),
+  ['text', {text: say(n, 'Answer', 2 + n % 4)}], ['done', {ms: 9000}]];
+const goes = [['user', {id: 'm99', text: 'Question 99. And now the rest of it?'}], ['text', {text: 'Remark 99. I begin with the cart.'}], ...did('a99', 'Read', 'cart.css'), ...did('b99', 'Bash', 'npm test'), ...did('c99', 'Grep', 'width'), ...did('d99', 'Edit', 'cart.css'),
+  ['text', {text: say(99, 'Answer', 4)}], ...did('e99', 'Read', 'order.js'), ['tool', {id: 'f99', tool: 'Bash', text: 'npm run build', detail: 'npm run build'}]];
+const talk = [...Array(24)].flatMap((_, i) => turn(i + 1));
+
+// stand takes the place of the server. W is what the cases do and measure in the page.
+function stand({talk, row, size}) {
+  const at = Date.now(), all = talk.map(([kind, more], i) => ({seq: i + 1, at: at - 6e5 + i, kind, ...more})), text = new TextEncoder;
+  const s = {id: 's1', title: 'Look at the order button', state: 'running', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: at, last: all.length, now: {since: at - 6e4}, ...row};
+  const account = {id: 'a1', name: 'personal', kind: 'claude', signedIn: true, models: [{id: 'm1', name: 'Opus 5.6'}]}, json = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
+  localStorage.clear(); let line;
+  const tell = (kind, data) => line.enqueue(text.encode(`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`));
+  window.fetch = async (url, o) => {
+    const at = String(url).split('?')[0], before = +/before=(\d+)/.exec(url)?.[1];
+    if (o?.method === 'POST') W.posts.push(at);
+    if (at === '/api/me') return json({id: 'p1', name: 'phone', mayApprove: true, version: '0.0', page: 'old'});
+    if (at === '/api/live') return new Response(new ReadableStream({start(c) { line = c; tell('state', {sessions: [s, ...W.others || []], computers: [{id: 'c1', name: 'desktop', os: 'linux', online: true, folders: ['/work'], accounts: [account], rights: []}], devices: [], files: [], notes: []}) }}));
+    if (/\/events$/.test(at)) { const end = before ? before - 1 : all.length, from = Math.max(0, end - size); return json({first: from + 1, last: end, events: all.slice(from, end), partial: ''}) }
+    return json({});
+  };
+  const log = () => document.getElementById('log'), top = e => e.getBoundingClientRect().top;
+  // The texts are known by how they begin: what is being written becomes another element when it is a step.
+  const texts = () => [...log().querySelectorAll(':scope > .a, :scope > .u')].filter(e => e.checkVisibility() && e.textContent), key = e => e.textContent.slice(0, 14);
+  const seen = () => { const b = log().getBoundingClientRect(); return texts().map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.bottom > b.top + 4 && r.top < b.bottom - 4) };
+  // Right before the picture is made, and after what the page itself does then. So it is what somebody sees.
+  const frame = () => new Promise(r => requestAnimationFrame(() => { const o = new ResizeObserver(() => { o.disconnect(); if (window.W?.marks) W.look(); r() }); o.observe(document.body) }));
+  window.W = {
+    posts: [], others: null, seq: all.length, n: 100,
+    frame, async frames(n = 3) { for (let i = 0; i < n; i++) await frame() },
+    left: () => log().scrollHeight - log().scrollTop - log().clientHeight,
+    // up is a person who scrolls. mark is what is in sight then.
+    up(px) { log().scrollTop -= px }, end() { log().scrollTop = log().scrollHeight },
+    mark() { W.marks = seen().map(([e, r]) => [key(e), r.top]); W.worst = 0; W.which = ''; W.look() },
+    look() { for (const [k, was] of W.marks || []) { const e = texts().find(e => key(e) === k), off = e ? Math.abs(top(e) - was) : 999; if (off > W.worst) { W.worst = off; W.which = k + (e ? '' : ' is gone') } } },
+    async watch() { while (true) await frame() },
+    steps(...list) { on.steps({session: 's1', events: list.map(([kind, more]) => ({seq: ++W.seq, at: Date.now(), kind, ...more}))}) },
+    row(more) { const s = state.sessions.find(s => s.id === 's1'); on.session({...s, ...more}) },
+    now(tool, text, more) { const e = {tool, text, from: Date.now()}; return {since: Date.now() - 6e4, ...e, ...more} },
+    // what can come in while a session works
+    news: {
+      text(n = ++W.n) { W.steps(['text', {text: `Answer ${n}. It fits now, and the cart stays as it was. `.repeat(3)}]) },
+      remark(n = ++W.n) { W.steps(['text', {text: `Remark ${n}. I go on with it.`}]) },
+      step(n = ++W.n) { W.steps(['result', {id: 't' + (n - 1), ok: true, text: 'ok'}], ['tool', {id: 't' + n, tool: 'Read', text: `file-${n}.js`, detail: ''}]); W.row({now: W.now('Read', `file-${n}.js`)}) },
+      row() { W.row({updated: Date.now(), now: W.now('Bash', 'npm test')}) },
+      writes(n = ++W.n) { on.delta({session: 's1', text: `Words ${n} of what is written now. `.repeat(6)}) },
+      request(n = ++W.n) { W.row({prs: [...state.sessions.find(s => s.id === 's1').prs || [], {repo: 'example/shop', number: n, state: 'review', title: 'The button', checks: 'running'}]}) },
+      ends() { W.steps(['done', {ms: 9000}]); W.row({state: 'idle', now: undefined}) },
+    },
+    // The steps that the session keeps: so many, of which the one at this place is busy, and who works under that one.
+    list(count, busy, subs = []) {
+      const tasks = [...Array(count)].map((_, i) => ({text: `Step ${i + 1}: look at page ${i + 1}`, state: i < busy ? 'done' : i === busy ? 'busy' : 'todo', ...(i === busy && {since: Date.now() - 6e4})}));
+      W.row({tasks, list: {id: 5}, now: W.now('Bash', 'npm test', {subs: subs.map((state, i) => ({id: 'b' + i, name: 'Read part ' + i, state, since: Date.now() - 5e3, for: tasks[busy]?.text}))})});
+    },
+    blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
+  };
+}
+
+// ---- The cases ----
+// Each gets the page T. still(what) says that nothing in sight moved since the last mark, and
+// atEnd(what) that the end is in sight.
+class Tab {
+  constructor(p, name) { this.p = p; this.name = name; this.wrong = []; this.worst = 0; this.kept = 0; this.hold() }
+  do(f, ...x) { return this.p.evaluate(f, x) }
+  async rest() { await this.do(() => { W.marks = null; W.end(); return W.frames(3) }) }
+  async up(px) { await this.do(([px]) => { W.up(px); return W.frames(2).then(() => W.mark()) }, px) }
+  async settle(n = 4) { await this.do(([n]) => W.frames(n), n) }
+  async still(what) {
+    const [worst, which] = await this.do(() => { W.look(); return [W.worst, W.which] }); this.worst = Math.max(this.worst, worst);
+    if (worst > 1) this.wrong.push(`${what}: ${worst === 999 ? which : `“${which}” moves ${Math.round(worst)} px`}`);
+    return worst;
+  }
+  async atEnd(what) { const left = await this.do(() => W.left()); if (Math.abs(left) > 2) { this.kept++; this.wrong.push(`${what}: the end is ${Math.round(left)} px away`) } }
+  // hold keeps all pictures back, and shows lets them come: they are there, or have failed, when it is done.
+  hold() { this.held ||= new Promise(r => { this.lets = r }) }
+  async shows() { this.lets?.(); this.held = null; await this.p.waitForFunction(() => [...document.querySelectorAll('#log img:not([hidden])')].every(e => e.complete)); await this.settle(6) }
+  must(ok, what) { if (!ok) this.wrong.push(what) }
+}
+const UP = [2, 10, 40, 79, 150], comes = (t, what) => t.do(async ([what]) => { W.news[what](); await W.frames(4) }, what);
+const cases = {
+  // Before the browser tells of a scroll, and after it.
+  ...Object.fromEntries(['text', 'remark', 'step', 'row', 'writes', 'request'].map(what => [`up-${what}`, async t => {
+    for (const px of UP) for (const early of [true, false]) {
+      await t.rest();
+      if (early) await t.do(async ([px, what]) => { W.up(px); W.mark(); W.news[what](); await W.frames(4) }, px, what); else { await t.up(px); await comes(t, what) }
+      await t.still(`${px} px up, ${what} ${early ? 'before' : 'after'} the event`);
+    }
+  }])),
+  'up-slowly': async t => { // what is in sight goes down with each tick, and by nothing else
+    for (const what of ['text', 'step']) {
+      await t.rest(); await t.up(10);
+      const off = await t.do(async ([what]) => {
+        const log = document.getElementById('log'), box = log.getBoundingClientRect(), e = [...log.querySelectorAll(':scope > .a')].filter(e => e.checkVisibility() && e.getBoundingClientRect().top < box.bottom - 260).at(-1), was = e.getBoundingClientRect().top, wait = ms => new Promise(r => setTimeout(r, ms));
+        let stop = false; const news = (async () => { while (!stop) { W.news[what](); await wait(50) } })();
+        for (let i = 0; i < 15; i++) { W.up(10); await wait(30) }
+        stop = true; await news; await W.frames(3);
+        return e.checkVisibility() ? e.getBoundingClientRect().top - was - 150 : 999;
+      }, what);
+      t.worst = Math.max(t.worst, Math.abs(off)); t.must(Math.abs(off) <= 1, `15 ticks of 10 px with ${what} coming in: ${Math.round(off)} px off`);
+    }
+  },
+  ...Object.fromEntries([10, 150].map(px => [`turn-ends-${px}`, async t => { await t.up(px); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still(`${px} px up, the turn ends`) }])),
+  'turn-ends-writing': async t => { // what is written now becomes a step
+    await t.do(async () => { for (let i = 0; i < 12; i++) { on.delta({session: 's1', text: `Piece ${i} of a long answer, which goes on for a while on this page.\n\n`}); await W.frame() } });
+    await t.rest(); await t.up(60); await t.do(async () => { const text = ses.text; W.steps(['text', {text}]); W.news.ends(); await W.frames(20) }); await t.still('60 px up, the answer ends');
+  },
+  'outside-tool': async t => { // the step, the question and the answer of a service outside Workmate
+    for (const px of [10, 150]) {
+      await t.rest(); await t.up(px);
+      for (const [what, steps, state] of [['its step', [['tool', {id: 'o' + px, tool: 'mcp__workmate__my-notes__search_notes', text: 'order button', detail: '{"query": "order button"}'}]]],
+        ['its question', [['ask', {id: 'q' + px, tool: 'my-notes__search_notes', text: 'My notes: Search notes', why: 'My notes is a service outside Workmate. '.repeat(4), detail: 'query: order button'}]], 'asking'],
+        ['its answer', [['answer', {id: 'q' + px, ok: true, by: 'phone'}], ['result', {id: 'o' + px, ok: true, text: 'Two notes. '.repeat(40)}]], 'running']]) {
+        await t.do(async ([steps, state]) => { W.steps(...steps); if (state) W.row({state}); await W.frames(4) }, steps, state); await t.still(`${px} px up, ${what}`);
+      }
+    }
+  },
+  'shorter-asks': async t => { // the question under it becomes one line
+    await t.do(async () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(8)}]); W.row({state: 'asking'}); await W.frames(3) });
+    for (const px of [10, 150]) { await t.rest(); await t.up(px); await t.do(async ([px]) => { if (px === 10) { W.steps(['answer', {id: 'q1', ok: true, by: 'phone'}]); W.row({state: 'running'}) } else W.news.row(); await W.frames(4) }, px); await t.still(`${px} px up, a question is answered`) }
+  },
+  'shorter-helpers': async t => {
+    const subs = [1, 2, 3, 4].map(n => ({id: 'b' + n, name: 'Read part ' + n, state: 'running', since: Date.now() - 5e3}));
+    await t.do(async ([subs]) => { W.row({now: W.now('Agent', 'Read all', {subs})}); await W.frames(3) }, subs);
+    await t.rest(); await t.up(10); await t.do(async () => { W.row({now: W.now('Read', 'one.js')}); await W.frames(4) }); await t.still('10 px up, the subagents go');
+    await t.do(async ([subs]) => { W.row({now: W.now('Agent', 'Read all', {subs})}); await W.frames(3) }, subs);
+    await t.rest(); await t.do(async () => { W.row({now: W.now('Read', 'one.js')}); await W.frames(4) }); await t.atEnd('the subagents go');
+  },
+  // A turn that runs with the block of steps under it, for who is at the end, and for who reads back.
+  ...Object.fromEntries([0, 10, 150].map(px => ['steps-turn-' + (px || 'end'), async t => {
+    const all = {
+      'the list comes': () => W.list(4, 0), 'a text': () => W.news.text(), 'an action': () => W.news.step(), 'the next step': () => W.list(4, 1), 'subagents come': () => W.list(4, 1, ['running', 'running', 'running']), 'one is done': () => W.list(4, 1, ['done', 'running', 'running']),
+      'they are done': () => W.list(4, 1, ['done', 'done', 'done']), 'a remark': () => W.news.remark(), 'a step is added': () => W.list(5, 2), 'the list gets long': () => W.list(9, 3), 'it writes': () => W.news.writes(),
+      'it asks': () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'npm publish'}]); W.row({state: 'asking'}) }, 'it got an answer': () => { W.steps(['answer', {id: 'q1', ok: true, by: 'phone'}]); W.row({state: 'running'}) }, 'the list gets short': () => W.list(2, 1), 'the turn ends': () => W.news.ends(),
+    };
+    await t.rest(); if (px) await t.up(px);
+    for (const [what, f] of Object.entries(all)) {
+      await t.do(f); await t.settle(what === 'the turn ends' ? 20 : 4); if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what);
+      const is = await t.do(() => W.blocks()); t.must(is.length === 1 && !/^not/.test(is[0]), `${what}: ${is.length} blocks ${is}`);
+    }
+  }])),
+  'steps-press': async t => { // what is pressed in the block stays under the finger
+    for (const px of [0, 5]) for (const [what, count, busy, subs] of [['3 subagents', 4, 1, ['running', 'running', 'done']], ['4 more', 14, 6, []], ['6 done', 14, 6, []]]) {
+      await t.do(([count, busy, subs]) => W.list(count, busy, subs), count, busy, subs); await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark());
+      const off = await t.do(async ([what]) => {
+        const at = () => document.querySelector('.block .unfold[aria-expanded=true]') || [...document.querySelectorAll('.block .unfold')].find(e => e.textContent.includes(what)), top = () => (what === '4 more' ? document.querySelector('.block') : at()).getBoundingClientRect().top;
+        let most = 0; for (let i = 0; i < 2; i++) { const was = top(); at().click(); await W.frames(4); most = Math.max(most, Math.abs(top() - was)) } return most;
+      }, what);
+      t.worst = Math.max(t.worst, off); t.must(off <= 1, `${px} px up, "${what}" moves ${Math.round(off)} px from under the finger`); await t.still(`${px} px up, "${what}" is pressed`);
+    }
+    await t.rest(); await comes(t, 'text'); await t.atEnd('after the presses');
+  },
+  // The next message makes the block one line, above that message, with the step that begins its turn.
+  ...Object.fromEntries([0, 10, 150].map(px => ['steps-sent-' + (px || 'end'), async t => {
+    await t.do(async () => { W.list(9, 9); W.news.text(); W.news.ends(); await W.frames(20) }); await t.rest(); if (px) await t.up(px);
+    const is = async what => { if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what) };
+    await t.do(async () => { W.steps(['user', {id: 'm300', text: 'Question 300. And the next page?', by: 'phone'}]); await W.frames(4) }); await is('a message is sent');
+    const two = await t.do(async () => {
+      W.steps(['got', {id: 'm300', ok: true, closes: {id: 5, tasks: state.sessions.find(s => s.id === 's1').tasks}}]); const n = [document.querySelectorAll('.block').length, document.querySelectorAll('.old').length].join(); W.row({state: 'running', list: {id: 5, shut: true}, now: W.now()}); await W.frames(4); return n;
+    }); t.must(two === '0,1', `blocks and lines right then: ${two}`); await is('its turn begins');
+    await comes(t, 'text'); await is('a text comes'); await t.do(async () => { W.row({list: {id: 5}}); await W.frames(4) }); await is('the same list goes on'); t.must(await t.do(() => W.blocks().length === 1 && !document.querySelector('.old')), 'the block is not back alone');
+  }])),
+  'steps-old': [async t => { // reading back past those lines, and a press on one
+    for (let i = 0; i < 4; i++) for (const early of [true, false]) {
+      await t.do(async ([early]) => { const l = document.getElementById('log'); W.marks = null; l.scrollTop = 420; if (!early) await W.frames(1); W.mark(); if (ses.first > 1) await older(); await W.frames(4) }, early); await t.still('reading back');
+    }
+    const n = await t.do(() => [ses.first, document.querySelectorAll('.old').length].join()); t.must(n === '1,8', `the first step and the number of lines: ${n}`);
+    for (const at of [2, 6]) {
+      const off = await t.do(async ([at]) => {
+        const b = document.querySelectorAll('.old')[at], top = () => b.getBoundingClientRect().top; W.marks = null; b.scrollIntoView({block: 'center'}); await W.frames(3); let most = 0;
+        for (let i = 0; i < 2; i++) { const was = top(); b.click(); await W.frames(4); most = Math.max(most, Math.abs(top() - was)) } return most;
+      }, at); t.worst = Math.max(t.worst, off); t.must(off <= 1, `the line moves ${Math.round(off)} px from under the finger`);
+    }
+  }, {talk: [...Array(24)].flatMap((_, i) => turn(i + 1).map(([kind, more]) => [kind, kind === 'user' && i % 3 === 1 ? {...more, closes: {id: i + 1, tasks: [1, 2, 3].map(n => ({text: `Step ${n} of turn ${i}`, state: 'done'}))}} : more])), size: 40}],
+  // Pictures come later than the words around them, or not at all.
+  'pictures': [async t => {
+    for (const [px, what, ...names] of [[10, 'two pictures', '640x480', '480x640'], [0, 'two pictures', '640x480', '1200x200'], [150, 'a small and a tall one', '32x32', '300x1800'], [10, 'one that fails', 'gone'], [0, 'one that fails', 'gone'], [10, 'one that fails beside one that is there', '640x480', 'gone']]) {
+      t.hold(); await t.do(async ([names]) => { const n = ++W.n; W.steps(['user', {id: 'p' + n, text: `Picture ${n}. What is this?`, files: names.map(x => ({id: `${x}-${n}`, name: 'cake.png', size: 9000, type: 'image/png'}))}]); W.news.text(); await W.frames(4) }, names);
+      await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark()); await t.shows(); await t.still(`${px} px up, ${what} above it`); if (!px) await t.atEnd(what);
+    }
+  }],
+  'pictures-back': [async t => { // reading back past them
+    for (let i = 0; i < 3; i++) {
+      t.hold(); await t.do(async () => { W.marks = null; document.getElementById('log').scrollTop = 420; await W.frames(2); W.mark(); if (ses.first > 1) await older(); await W.frames(4) }); await t.still('reading back');
+      await t.shows(); await t.still('the pictures of the older messages');
+    }
+    t.must(await t.do(() => document.querySelectorAll('#log .fl').length > 8), 'there are not enough pictures');
+  }, {talk: [...Array(24)].flatMap((_, i) => turn(i + 1).map(([kind, more]) => [kind, kind === 'user' ? {...more, files: ['640x480', '480x640', i % 3 ? '800x600' : 'gone'].map(x => ({id: `${x}-${i}`, name: 'cake.png', size: 9000, type: 'image/png'}))} : more])), size: 40}],
+  'desktop-picture': async t => { // the first one of the card, and one that fails
+    for (const px of [0, 10, 150]) {
+      const desk = shot => t.do(async ([shot]) => { state.desktops = shot ? {s1: {state: 'live', shot, now: 'It clicks on Save'}} : {}; drawDesk(); await W.frames(4) }, shot);
+      t.hold(); await desk(1); await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark());
+      t.must(await t.do(() => !!document.querySelector('.desk img:not([hidden])')), 'the card has no picture'); await t.shows(); await t.still(`${px} px up, the first picture`); if (!px) await t.atEnd('the first picture');
+      t.hold(); await desk(9); await t.rest(); if (px) await t.up(px); await t.shows(); if (px) await t.still(`${px} px up, a picture that fails`); else await t.atEnd('a picture that fails'); await desk(0);
+    }
+  },
+  'keyboard': async t => { // it takes 320 px, and gives them back
+    const {width, height} = t.p.viewportSize(), high = async h => { await t.p.setViewportSize({width, height: h}); await t.settle() };
+    for (const px of [2, 10, 150]) { await t.rest(); await t.up(px); await high(height - 320); await t.still(`${px} px up, the keyboard comes`); await comes(t, 'text'); await high(height); await t.still(`${px} px up, the keyboard goes`) }
+    await t.rest(); await high(height - 320); await t.atEnd('the keyboard comes'); await t.do(async () => { W.marks = null; W.up(30); await W.frames(3); W.mark() }); await high(height); await t.still('30 px up while it was there, and it goes');
+    await t.rest(); await high(height - 320); await comes(t, 'text'); await high(height); await t.atEnd('the keyboard goes');
+  },
+  'rotates': async t => { // a phone that is turned, and back: what was read stays in sight, at the same place from the top
+    const {width, height} = t.p.viewportSize(), at = () => t.do(() => { const l = document.getElementById('log').getBoundingClientRect(); return [...document.querySelectorAll('#log > .a, #log > .u')].filter(e => e.checkVisibility()).map(e => [e.textContent.slice(0, 14), e.getBoundingClientRect().top - l.top, e.getBoundingClientRect().bottom - l.top, l.height]) });
+    for (const px of [700, 2000]) {
+      await t.rest(); await t.do(async ([px]) => { W.up(px); await W.frames(2); W.marks = null }, px); // and right after a scroll
+      const was = (await at()).filter(([, a, b, h]) => b > 0 && a < h).sort((x, y) => Math.min(y[2], y[3]) - Math.max(y[1], 0) - Math.min(x[2], x[3]) + Math.max(x[1], 0))[0];
+      for (const size of [{width: height, height: width}, {width, height}]) { await t.p.setViewportSize(size); await t.p.waitForFunction(w => innerWidth === w, size.width); await t.do(() => W.frames(12)); const [, a, b, h] = (await at()).find(([k]) => k === was[0]) || [0, 9999, 9999, 0]; t.log = [...t.log || [], `${px}: ${was[0]} ${Math.round(was[1])} > ${Math.round(a)}..${Math.round(b)} of ${h}`]; t.must(b > 0 && a < h, `${px} px up, what was read is out of sight: ${Math.round(a)} to ${Math.round(b)} of ${h}`) }
+    }
+    if (process.env.SAY) console.log(t.log.join('\n'));
+  },
+  'typing': async t => {
+    const box = t.p.getByRole('textbox', {name: 'Message', exact: true});
+    for (const px of [10, 0]) {
+      await box.fill(''); await t.rest(); if (px) await t.up(px); await box.focus();
+      for (let i = 0; i < 6; i++) { await box.pressSequentially('a line'); await t.p.keyboard.press('Shift+Enter'); await comes(t, i % 2 ? 'step' : 'text'); if (!px) await t.atEnd('line ' + i + ' is typed') }
+      if (px) await t.still('10 px up, somebody types');
+    }
+  },
+  'end-stays': async t => {
+    await t.rest();
+    for (const what of ['text', 'step', 'remark', 'writes', 'writes', 'row', 'request', 'text', 'step', 'step', 'ends']) { await comes(t, what); await t.atEnd(what) }
+    await t.do(async () => { W.steps(['user', {id: 'm200', text: 'Question 200. One more thing?'}]); W.row({state: 'running', now: W.now()}); W.news.text(); await W.frames(3) }); await t.atEnd('the next turn');
+  },
+  'end-again': async t => { // who goes back to the end goes along again
+    await t.up(150); await comes(t, 'text'); await t.still('150 px up'); await t.do(async () => { W.marks = null; W.end(); await W.frames(2) }); await comes(t, 'text'); await t.atEnd('back at the end');
+    await t.do(async () => { W.up(150); await W.frames(2); W.end(); W.up(3); W.end(); W.news.text(); await W.frames(3) }); await t.atEnd('back at the end before the event');
+    // What was in sight up there folds a moment later, also while something new comes in.
+    for (const last of ['step', 'text']) for (const px of [10, 150]) for (const ms of [0, 60, 140, 200]) {
+      await t.up(px); for (const what of ['text', 'step', 'text', 'step', 'text', last]) await comes(t, what);
+      await t.do(async ([ms]) => { W.marks = null; W.end(); await new Promise(r => setTimeout(r, ms)); W.news.text(); await W.frames(3) }, ms); await t.atEnd(`back at the end from ${px} px up, a text after ${ms} ms`); await t.do(async () => { await new Promise(r => setTimeout(r, 200)); await W.frames(2) }); await t.atEnd(`and a moment later, ${ms} ms`);
+    }
+  },
+  'end-folds': async t => { // what stood in sight folds right when the box of the message got higher, before the page heard of that
+    const box = t.p.getByRole('textbox', {name: 'Message', exact: true});
+    for (const last of ['step', 'text']) {
+      await box.fill(''); await t.rest(); await t.up(150); for (const what of ['text', 'step', last]) await comes(t, what); await t.rest();
+      await box.evaluate(async e => { e.value = 'a line\n'.repeat(5); e.dispatchEvent(new Event('input', {bubbles: true})); tidy('stay'); await W.frames(4) }); await t.atEnd('the box grows while it folds'); await comes(t, 'text'); await t.atEnd('and a text comes');
+    }
+  },
+  'room-goes': async t => { // the room under it is no more than what is needed, and goes when it is out of sight
+    await t.do(async () => { W.steps(['ask', {id: 'q1', tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(8)}]); W.row({state: 'asking'}); await W.frames(3) });
+    await t.rest(); await t.up(5); await t.do(async () => { W.steps(['answer', {id: 'q1', ok: true, by: 'phone'}]); W.row({state: 'running'}); await W.frames(4) }); await t.still('5 px up, a question is answered');
+    const [room, after] = await t.do(async () => { W.marks = null; const under = () => { const l = document.getElementById('log'), last = [...l.children].filter(e => e.checkVisibility()).at(-1); return l.scrollHeight - l.scrollTop - (last.getBoundingClientRect().bottom - l.getBoundingClientRect().top) }; const room = under(); W.up(600); await W.frames(3); return [room, under()] });
+    t.must(room > 60, `there is no room under it: ${Math.round(room)} px`); t.must(after < 40, `${Math.round(after)} px of room stays`);
+  },
+  'back': async t => { // older steps come in above it
+    for (const early of [true, false]) {
+      await t.do(async ([early]) => { const l = document.getElementById('log'); l.scrollTop = 420; if (!early) await W.frames(1); W.mark(); const first = ses.first; await older(); await W.frames(4); if (ses.first >= first) throw new Error('nothing older came') }, early);
+      await t.still('reading back');
+    }
+  },
+  'coordinator': [async t => {
+    for (const px of [2, 40, 150]) for (const what of ['text', 'step']) { await t.rest(); await t.up(px); await comes(t, what); await t.still(`${px} px up, ${what}`) }
+    await t.rest(); await t.up(40); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still('40 px up, the turn ends');
+    await t.rest(); await t.atEnd('the end');
+  }, {row: {role: 'coordinator'}}],
+};
+
+(async () => {
+  const jobs = [], got = [];
+  for (const engine of engines) for (const [width, viewport] of Object.entries(sizes)) for (const [name, c] of Object.entries(cases)) if (name.includes(only)) jobs.push({engine, width, viewport, name, c});
+  const count = jobs.length, browsers = Object.fromEntries(await Promise.all(engines.map(async e => [e, await playwright[e].launch()])));
+  // Pictures: /files/640x480-1 is one of that size, /files/gone-1 is not there, and the desktop is 1280 by 800, but for its shot 9. They wait until a case lets them come.
+  const picture = async (r, t) => {
+    const at = new URL(r.request().url()).pathname, size = /screen$/.test(at) ? !/shot=9/.test(r.request().url()) && [0, 1280, 800] : /files\/(\d+)x(\d+)/.exec(at); await t.held;
+    await (size ? r.fulfill({contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${size[1]}" height="${size[2]}"><rect width="100%" height="100%" fill="teal"/></svg>`}) : r.fulfill({status: 404})).catch(() => {});
+  };
+  const run = async ({engine, width, viewport, name, c}) => {
+    const [act, {row, talk: said = [...talk, ...goes], size = 90} = {}] = [c].flat(), context = await browsers[engine].newContext({viewport, reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), t = new Tab(p, name);
+    p.setDefaultTimeout(8000); p.on('pageerror', e => t.wrong.push(e.message));
+    try {
+      await p.route('**/*', r => /\/files\/|\/screen$/.test(new URL(r.request().url()).pathname) ? picture(r, t) : new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', '<html data-page="old" ')}) : r.fulfill({status: 204}));
+      await p.addInitScript(stand, {talk: said, row, size}); await p.goto('http://workmate.example/#s/s1', {waitUntil: 'domcontentloaded'});
+      await p.waitForFunction(() => typeof ses !== 'undefined' && ses?.last && document.querySelector('#log > .a')); await t.do(() => W.frames(3)); await t.do(() => { W.watch() }); await t.rest();
+      await Promise.race([act(t), new Promise((_, no) => setTimeout(no, 30000, new Error("it takes too long")).unref())]);
+    } catch (e) { t.wrong.push(e.message.split('\n')[0]) } finally { await context.close() }
+    got.push({engine, width, name, worst: t.worst, wrong: t.wrong});
+  };
+  await Promise.all(Array.from({length: Math.min(8, require('os').availableParallelism() * 2)}, async () => { while (jobs.length) await run(jobs.shift()) }));
+  await Promise.all(Object.values(browsers).map(b => b.close()));
+  // One line for each case, with the most that a text moved in each browser and size.
+  const places = engines.flatMap(e => Object.keys(sizes).map(w => [e, w])), one = (n, e, w) => { const x = got.find(g => g.name === n && g.engine === e && g.width === w); return !x ? '' : (x.worst === 999 ? 'gone' : x.worst.toFixed(1)) + (x.wrong.length ? ' ✗' : '') };
+  console.log(['px'.padEnd(20), ...places.map(x => x.join(' ').padStart(14))].join(''));
+  for (const n of [...new Set(got.map(g => g.name))].sort()) console.log([n.padEnd(20), ...places.map(x => one(n, ...x).padStart(14))].join(''));
+  const bad = got.filter(g => g.wrong.length);
+  for (const g of bad) console.error(`✗ ${g.name}, ${g.engine} ${g.width}\n    ${g.wrong.slice(0, 6).join('\n    ')}${g.wrong.length > 6 ? `\n    and ${g.wrong.length - 6} more` : ''}`);
+  console.log(`${count} cases, ${bad.length} wrong`);
+  process.exit(bad.length || !count ? 1 : 0);
+})();
