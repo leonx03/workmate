@@ -1,6 +1,7 @@
 // Package desk lets a model see the screen of a computer and use its mouse and
-// keyboard. DeskDive does that work; this package fetches it, talks to it, and
-// knows in which program a step lands. Who may do what is up to package app.
+// keyboard. Two drivers can do that work: Hands, which is part of Workmate, and
+// DeskDive, a program of somebody else that this package fetches and talks to.
+// It also knows in which program a step lands. Who may do what is up to package app.
 package desk
 
 import (
