@@ -257,6 +257,15 @@ func TestOnlyTheWindowSetsTools(t *testing.T) {
 			t.Errorf("the window, %s: %d %s", name, code, text)
 		}
 	}
+	// What an app says of its own half is only shown. It changes no tool.
+	_, was := h.do(h.Person(), "GET", "/api/tools", "")
+	if code, text := h.do(h.App(), "POST", "/api/app/tools/here", `{"all":true}`); code != 204 {
+		t.Errorf("the app says its half: %d %s", code, text)
+	}
+	if _, now := h.do(h.Person(), "GET", "/api/tools", ""); now != was {
+		t.Errorf("that changed a tool: %s, and it was %s", now, was)
+	}
+
 	// A route that is new has to be in the list above.
 	found := 0
 	for _, part := range strings.Split(string(source), "\nfunc ")[1:] {
@@ -268,7 +277,7 @@ func TestOnlyTheWindowSetsTools(t *testing.T) {
 			t.Errorf("%s was not tried, or does not look who asks", name[1])
 		} else if tried {
 			found++
-		} else if name[1] != "listTools" {
+		} else if name[1] != "listTools" && name[1] != "hearsTools" {
 			t.Errorf("%s is for everybody", name[1])
 		}
 	}
