@@ -168,15 +168,20 @@ func (a *App) toolNow(ctx context.Context, id string, seen int) (v toolbox.View,
 
 // setTool sends what a person chose for a tool in this window. If nothing waited here before, or this
 // computer gets its tick with it, that is also the yes of this computer. That yes is what the person
-// chose, and not what the server says of it. Without the tick the yes goes.
+// chose, and not what the server says of it. Without the tick the yes goes. A change of one thing is
+// no yes to the rest: what waits goes on waiting, also if that is only work directly here, and what
+// does not show as waiting, because it is for a folder or account that is not here or because the
+// switch covers it, does not come along.
 func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbox.View, code int, err error) {
 	was, code, err := a.toolNow(ctx, id, q.Seen)
 	if err != nil {
 		return v, code, err
 	}
 	me, link := a.ownID(), a.toolLink()
-	on, y := a.toolHalf().On(was, me), a.yesHere.of(link).Tools[id]
-	waits := was.Looked && (on.Is == toolbox.IsWaits || on.Is == toolbox.IsMore && !on.Only)
+	half := a.toolHalf()
+	on := half.On(was, me)
+	y, has := half.Of(id, was.At, was.Since)
+	waits := was.Looked && (on.Is == toolbox.IsWaits || on.Is == toolbox.IsMore)
 	direct := slices.Contains(q.Direct, me)
 	if direct && !on.Direct && waits {
 		return v, http.StatusConflict, errToolWaits
@@ -190,12 +195,17 @@ func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbo
 	switch {
 	case !slices.Contains(q.Computers, me):
 	case waits:
-		if y.Direct = y.Direct && direct; y.At != "" {
+		if y.Direct = y.Direct && direct; has {
 			now = &y
 		}
 	default:
-		x := toolbox.YesTo(v, q, direct)
-		if now = &x; a.keep(func(c *Config) { c.saysYesByPhone(id) }) != nil {
+		if x := toolbox.YesTo(v, q, direct); !was.Looked || on.Is == toolbox.IsOff || direct && !on.Direct {
+			now = &x // switched on here, with all that the page shows of it
+		} else if has {
+			x = y.Changed(was, q, direct)
+			now = &x
+		}
+		if a.keep(func(c *Config) { c.saysYesByPhone(v, q.Folders) }) != nil {
 			return v, http.StatusInternalServerError, errToolYes
 		}
 	}
@@ -221,7 +231,7 @@ func (a *App) useHere(ctx context.Context, id string, q toolbox.Rules) (code int
 	}
 	y, has := a.toolHalf().Of(id, v.At, v.Since)
 	y = toolbox.YesTo(v, q, has && y.Direct)
-	if a.yesHere.set(a.toolLink(), id, &y) != nil || a.keep(func(c *Config) { c.saysYesByPhone(id) }) != nil {
+	if a.yesHere.set(a.toolLink(), id, &y) != nil || a.keep(func(c *Config) { c.saysYesByPhone(v, v.Folders) }) != nil {
 		return http.StatusInternalServerError, errToolYes
 	}
 	go a.tellTools(context.Background())
@@ -239,13 +249,13 @@ func (a *App) allTools(ctx context.Context, on bool) (code int, err error) {
 		return code, err
 	}
 	if on {
-		ids := []string{}
-		for _, x := range p.Tools {
-			if !x.On[p.Me].Direct {
-				ids = append(ids, x.ID)
+		if a.keep(func(c *Config) {
+			for _, x := range p.Tools {
+				if !x.On[p.Me].Direct {
+					c.saysYesByPhone(x.View, x.Folders)
+				}
 			}
-		}
-		if a.keep(func(c *Config) { c.saysYesByPhone(ids...) }) != nil {
+		}) != nil {
 			return http.StatusInternalServerError, errToolYes
 		}
 	}

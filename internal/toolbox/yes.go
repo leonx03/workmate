@@ -44,15 +44,43 @@ func YesTo(v View, r Rules, direct bool) Yes {
 	return Yes{At: v.At, Round: v.Round, Folders: list(r.Folders), Not: list(r.Not), Who: list(r.Who), Uses: uses, Direct: direct}
 }
 
+// Changed is that yes after a person here changed something of a tool that v shows. Only what is in
+// that change comes with it: what somebody else made wider since the yes does not. A choice of folders
+// is one choice, because each of them says what the others mean.
+func (y Yes) Changed(v View, r Rules, direct bool) Yes {
+	x := YesTo(v, r, direct && y.Direct)
+	x.Round = y.Round
+	if slices.Equal(list(r.Folders), list(v.Folders)) && slices.Equal(list(r.Not), list(v.Not)) {
+		x.Folders, x.Not = y.Folders, y.Not
+	}
+	who := []Who{}
+	for _, w := range x.Who {
+		w.Models = slices.DeleteFunc(slices.Clone(w.Models), func(m string) bool { return Has(v.Who, w.Kind, w.Name, m) && !Has(y.Who, w.Kind, w.Name, m) })
+		if len(w.Models) > 0 {
+			who = append(who, w)
+		}
+	}
+	x.Who = who
+	for _, a := range v.Actions {
+		if c, on := x.Uses[a.Sum]; on && c == a.Use {
+			if delete(x.Uses, a.Sum); y.Uses[a.Sum] != "" {
+				x.Uses[a.Sum] = y.Uses[a.Sum]
+			}
+		}
+	}
+	return x
+}
+
 // Half is what one computer allows.
 type Half struct {
 	All   bool           `json:"all,omitempty"` // what is added or changed elsewhere may work in the sandbox too
 	Tools map[string]Yes `json:"tools"`         // by the ID of the tool
 	// Made are the folders that a person made or renamed on a phone, by name, with the tools for
-	// which the window said yes since. What is chosen for such a folder itself waits for that.
-	Made     map[string][]string `json:"made,omitempty"`
-	Names    []string            `json:"names"`    // of the linked folders
-	Accounts []Who               `json:"accounts"` // without models
+	// which the window said yes since, and the number of their sign-in then. What is chosen for such a
+	// folder itself waits for that.
+	Made     map[string]map[string]int `json:"made,omitempty"`
+	Names    []string                  `json:"names"`    // of the linked folders
+	Accounts []Who                     `json:"accounts"` // without models
 }
 
 // Of gives the yes for a tool, if it is for this address and this account at the service.
@@ -62,9 +90,9 @@ func (h Half) Of(tool, at string, since int) (y Yes, ok bool) {
 }
 
 // made reports whether the choice at this place waits, because a phone gave the folder its name.
-func (h Half) made(at, tool string) (name string, waits bool) {
+func (h Half) made(at, tool string, since int) (name string, waits bool) {
 	for _, name := range slices.Sorted(maps.Keys(h.Made)) {
-		if _, in := inName(name, at); in && !slices.Contains(h.Made[name], tool) {
+		if round, yes := h.Made[name][tool]; AnyIn(name, at) && !(yes && round >= since) {
 			return name, true
 		}
 	}
@@ -75,7 +103,7 @@ func (h Half) made(at, tool string) (name string, waits bool) {
 // is never more than the server said.
 func (h Half) Lets(o Offer, s Session) Choice {
 	at, on := Nearest(s.Folder, o.Folder, o.Not)
-	if _, waits := h.made(at, o.Tool); !on || waits {
+	if _, waits := h.made(at, o.Tool, o.Since); !on || waits {
 		return Off
 	}
 	c := Off
@@ -125,7 +153,7 @@ func (h Half) On(v View, computer string) (on On) {
 	}
 	y, has := h.Of(v.ID, v.At, v.Since)
 	for _, f := range v.Folders {
-		if name, waits := h.made(f, v.ID); waits && !slices.Contains(on.Made, name) {
+		if name, waits := h.made(f, v.ID, v.Since); waits && !slices.Contains(on.Made, name) {
 			on.Made = append(on.Made, name)
 		}
 	}
@@ -198,6 +226,11 @@ func (h Half) Renamed(from, to string, phone bool) (tools map[string]Yes, change
 		tools[id] = y
 	}
 	return tools, changed
+}
+
+// AnyIn reports whether any of these names is that of this folder, or of one in it.
+func AnyIn(folder string, names ...string) bool {
+	return slices.ContainsFunc(names, func(name string) bool { _, in := inName(folder, name); return in })
 }
 
 func inName(folder, name string) (rest string, in bool) {

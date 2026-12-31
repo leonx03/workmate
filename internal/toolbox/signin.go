@@ -534,7 +534,10 @@ func (b *Box) SameAccount(id string, by By, seen int, same bool) (View, error) {
 		if t.Again = false; same {
 			return "the same account", nil
 		}
-		t.Looked, t.Since = false, t.Round // what a computer said yes to was for the account before
+		// What a computer said yes to was for the account before, also if it said that just now, while
+		// nobody knew yet that this is another one.
+		t.Round++
+		t.Looked, t.Since = false, t.Round
 		for i := range t.Actions {
 			x := &t.Actions[i]
 			x.Use, x.Fresh, x.Was = Off, true, nil

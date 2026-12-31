@@ -71,8 +71,8 @@ type Config struct {
 	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
 
 	// ByPhone are the folders that a person made or renamed on a phone, with the tools for which the
-	// window said yes since; see madeByPhone. An older version drops it.
-	ByPhone map[string][]string `json:"byPhone,omitempty"`
+	// window said yes since, and the sign-in then; see madeByPhone. An older version drops it.
+	ByPhone map[string]map[string]int `json:"byPhone,omitempty"`
 
 	// Updates is whether the app looks for a release: see updatesOff. An older version drops
 	// it, and then the app looks.

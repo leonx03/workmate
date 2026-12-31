@@ -52,17 +52,20 @@ func TestWhatAComputerLets(t *testing.T) {
 			h.All, o.Folder, s.Folder, s.Sandbox = true, []string{"work", "home"}, "home", false
 		}, Off},
 		"a folder that a phone made": {func(h *Half, o *Offer, _ *Session) {
-			h.Made, o.Folder = map[string][]string{"work/shop": {}}, []string{"work/shop"}
+			h.Made, o.Folder = map[string]map[string]int{"work/shop": {}}, []string{"work/shop"}
 		}, Off},
 		"one in it, with the switch": {func(h *Half, o *Offer, s *Session) {
-			h.All, h.Made, o.Folder, s.Folder = true, map[string][]string{"work/shop": {}}, []string{"work/shop/x"}, "work/shop/x"
+			h.All, h.Made, o.Folder, s.Folder = true, map[string]map[string]int{"work/shop": {}}, []string{"work/shop/x"}, "work/shop/x"
 		}, Off},
-		"a folder of a phone in one with it": {func(h *Half, _ *Offer, _ *Session) { h.Made = map[string][]string{"work/shop": {}} }, Once},
+		"a folder of a phone in one with it": {func(h *Half, _ *Offer, _ *Session) { h.Made = map[string]map[string]int{"work/shop": {}} }, Once},
 		"a folder of a phone, after a yes": {func(h *Half, o *Offer, _ *Session) {
-			h.Made, o.Folder = map[string][]string{"work/shop": {"a"}}, []string{"work/shop"}
+			h.Made, o.Folder = map[string]map[string]int{"work/shop": {"a": 7}}, []string{"work/shop"}
 		}, Once},
+		"a folder of a phone, after a yes for another account": {func(h *Half, o *Offer, _ *Session) {
+			h.All, h.Made, o.Folder, o.Round, o.Since = true, map[string]map[string]int{"work/shop": {"a": 1}}, []string{"work/shop"}, 9, 9
+		}, Off},
 		"another tool in that folder": {func(h *Half, o *Offer, _ *Session) {
-			h.Made, o.Folder = map[string][]string{"work/shop": {"b"}}, []string{"work/shop"}
+			h.Made, o.Folder = map[string]map[string]int{"work/shop": {"b": 1}}, []string{"work/shop"}
 		}, Off},
 	} {
 		h, _, o, s := halves()
@@ -103,7 +106,7 @@ func TestWhatWaitsOnAComputer(t *testing.T) {
 		"direct at the server":          {func(_ *Half, v *View) { v.Direct = []string{"pc"} }, On{Is: IsOn}},
 		"direct, wider with the switch": {func(h *Half, v *View) { direct(h); h.All, v.Direct, v.Not = true, []string{"pc"}, nil }, On{Is: IsMore, Direct: true, Only: true, Folders: []string{"work/bank"}}},
 		"a folder of a phone": {func(h *Half, v *View) {
-			h.All, h.Made, v.Folders = true, map[string][]string{"work/shop": {}}, []string{"work", "work/shop"}
+			h.All, h.Made, v.Folders = true, map[string]map[string]int{"work/shop": {}}, []string{"work", "work/shop"}
 		}, On{Is: IsMore, Made: []string{"work/shop"}}},
 	} {
 		h, v, _, _ := halves()

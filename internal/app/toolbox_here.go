@@ -126,14 +126,18 @@ func (a *App) toolLink() toolLink {
 // toolHalf is what this computer allows now.
 func (a *App) toolHalf() toolbox.Half {
 	cfg, f := a.Config(), a.yesHere.of(a.toolLink())
-	h := toolbox.Half{All: f.All, Tools: f.Tools, Made: map[string][]string{}, Names: []string{}, Accounts: []toolbox.Who{}}
+	h := toolbox.Half{All: f.All, Tools: f.Tools, Made: map[string]map[string]int{}, Names: []string{}, Accounts: []toolbox.Who{}}
 	for _, x := range cfg.Folders {
 		h.Names = append(h.Names, rights.Name(cfg.Folders, x.Path))
 	}
 	for path, ids := range cfg.ByPhone {
 		name := rights.Name(cfg.Folders, path)
 		if was, both := h.Made[name]; both { // two folders with one name: both have to have the yes
-			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(was, id) })
+			ids = maps.Clone(ids)
+			maps.DeleteFunc(ids, func(id string, _ int) bool { _, is := was[id]; return !is })
+			for id := range ids {
+				ids[id] = min(ids[id], was[id])
+			}
 		}
 		h.Made[name] = ids
 	}
@@ -235,9 +239,9 @@ func (c *Config) madeByPhone(path string, phone bool) {
 	next := maps.Clone(c.ByPhone)
 	if delete(next, path); phone {
 		if next == nil {
-			next = map[string][]string{}
+			next = map[string]map[string]int{}
 		}
-		next[path] = []string{}
+		next[path] = map[string]int{}
 	}
 	if len(next) == 0 {
 		next = nil
@@ -245,19 +249,18 @@ func (c *Config) madeByPhone(path string, phone bool) {
 	c.ByPhone = next
 }
 
-// saysYesByPhone lets a tool work in the folders that a phone made or renamed.
-func (c *Config) saysYesByPhone(ids ...string) {
-	next := map[string][]string{}
-	for path, had := range c.ByPhone {
-		had = slices.Clone(had)
-		for _, id := range ids {
-			if !slices.Contains(had, id) {
-				had = append(had, id)
+// saysYesByPhone lets a tool work in the folders that a phone made or renamed and in which it is
+// chosen now. In the others nobody asked for it yet.
+func (c *Config) saysYesByPhone(v toolbox.View, chosen []string) {
+	next := maps.Clone(c.ByPhone)
+	for path, had := range next {
+		if toolbox.AnyIn(rights.Name(c.Folders, path), chosen...) {
+			if had = maps.Clone(had); had == nil {
+				had = map[string]int{}
 			}
+			had[v.ID] = v.Round
+			next[path] = had
 		}
-		next[path] = had
 	}
-	if len(next) > 0 {
-		c.ByPhone = next
-	}
+	c.ByPhone = next
 }

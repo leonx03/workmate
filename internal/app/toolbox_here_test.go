@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -60,6 +61,15 @@ func (o other) does(method, path string, body, out any) (int, string) {
 // adds signs in at the service from there, and gives the tool as it is then.
 func (o other) adds(name string) (v toolbox.View) {
 	o.t.Helper()
+	if code, text := o.does("POST", "/api/tools", map[string]string{"address": o.made.Address(), "name": name}, &v); code != 200 {
+		o.t.Fatal(code, text)
+	}
+	return o.signs(v)
+}
+
+// signs signs in from there, also once more.
+func (o other) signs(v toolbox.View) toolbox.View {
+	o.t.Helper()
 	var begun struct{ Page string }
 	ask := func(path string, body, out any) {
 		o.t.Helper()
@@ -67,7 +77,6 @@ func (o other) adds(name string) (v toolbox.View) {
 			o.t.Fatal(path, code, text)
 		}
 	}
-	ask("/api/tools", map[string]string{"address": o.made.Address(), "name": name}, &v)
 	ask("/api/tools/"+v.ID+"/begin", map[string]string{"back": "http://127.0.0.1:34567/tools/back"}, &begun)
 	to, err := o.made.Agree(begun.Page)
 	ok(o.t, err)
@@ -370,7 +379,7 @@ func TestTheFileOfThisComputer(t *testing.T) {
 	linked := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 	now := toolLink{"here", linked.UnixMilli()}
 	part1 := `{"link":"here","tools":{"a":{"at":"x","round":2,"folders":["work"],"who":[{"kind":"claude","name":"Seat","models":["big-1"]}],"sums":["s"]}}}`
-	part2 := strings.Replace(part1, `"link":"here"`, `"link":"here","all":true,"since":`+string(must(json.Marshal(now.since))), 1)
+	part2 := strings.Replace(part1, `"link":"here"`, `"link":"here","all":true,"since":`+fmt.Sprint(now.since), 1)
 	for name, x := range map[string]struct {
 		text    string
 		written time.Time
@@ -465,11 +474,175 @@ func TestASecondComputerUsesATool(t *testing.T) {
 	}
 }
 
-func must(b []byte, err error) []byte {
-	if err != nil {
-		panic(err)
+// A change of something else in this window is no yes to what another computer made wider: not to
+// what waits only for work directly here, and not to what does not wait because this computer has no
+// such folder yet, or because the switch covers it.
+func TestAnotherChangeHereIsNoYesToTheRest(t *testing.T) {
+	p := newPresses(t)
+	v, _ := p.adds("Notes")
+	ok(t, p.app.Change("me", true, false, wire.Change{Folder: p.work, What: wire.Direct, To: wire.Yes}))
+	p.starts("c", "think")
+	o, me := p.laptop(), p.app.ownID()
+	renames := func(name string) {
+		t.Helper()
+		r := shownAs(p.page().Tools[0].View)
+		if p.isHere().Direct {
+			r.Direct = []string{me}
+		} else {
+			r.Direct = nil
+		}
+		r.Name = name
+		p.says200("/app/tools/"+v.ID, r)
 	}
-	return b
+	wider := func() {
+		o.sets(func(r *toolbox.Rules) {
+			for sum := range r.Actions {
+				r.Actions[sum] = toolbox.Itself
+			}
+		})
+	}
+	direct := func() (n int) {
+		w := p.app.works.get(p.id)
+		w.Place = wire.Direct
+		for _, a := range p.page().Tools[0].Actions {
+			if p.app.mayHere(w, toolbox.Offer{Tool: v.ID, At: v.At, Round: v.Round, Since: v.Since, Folder: []string{"work"}, Use: toolbox.Itself, Action: a.Action}) != toolbox.Off {
+				n++
+			}
+		}
+		return n
+	}
+	r := shownAs(v)
+	r.Direct = []string{me}
+	p.says200("/app/tools/"+v.ID, r)
+	p.says200("/app/tools/all", map[string]bool{"on": true})
+	wider()
+	if got := p.isHere(); got.Is != toolbox.IsMore || !got.Only || direct() != 1 {
+		t.Fatalf("%+v, and %d directly", got, direct())
+	}
+	renames("My notes")
+	if got := p.isHere(); got.Is != toolbox.IsMore || !got.Only || !got.Direct || direct() != 1 {
+		t.Errorf("another name lets more work directly: %+v, %d", got, direct())
+	}
+	p.says200("/app/tools/"+v.ID+"/here", func() toolbox.Rules { r := shownAs(p.page().Tools[0].View); r.Direct = []string{me}; return r }())
+	if got := p.isHere(); got.Is != toolbox.IsOn || direct() != 2 {
+		t.Errorf("after Use here: %+v, %d", got, direct())
+	}
+
+	// A folder that only the laptop has waits as soon as this computer gets it too.
+	music := filepath.Join(o.t.TempDir(), "music")
+	ok(t, os.MkdirAll(music, 0o700))
+	ok(t, o.app.LinkFolder(music))
+	eventually(t, "the server knows that folder", func() bool {
+		return strings.Contains(string(p.page().Places), `"music"`)
+	})
+	o.sets(func(r *toolbox.Rules) { r.Folders = append(r.Folders, "music") })
+	if got := p.isHere(); got.Is != toolbox.IsOn {
+		t.Fatalf("%+v", got)
+	}
+	renames("Notes")
+	own := filepath.Join(t.TempDir(), "music")
+	ok(t, os.MkdirAll(own, 0o700))
+	ok(t, p.app.LinkFolder(own))
+	if got := p.isHere(); got.Is != toolbox.IsMore || !slices.Equal(got.Folders, []string{"music"}) {
+		t.Errorf("another name is a yes for a folder that was not here: %+v", got)
+	}
+
+	// What only the switch covers waits again when that goes off.
+	r = shownAs(p.page().Tools[0].View)
+	r.Direct, r.Folders = nil, []string{"work"}
+	for sum := range r.Actions {
+		r.Actions[sum] = toolbox.Each
+	}
+	p.says200("/app/tools/"+v.ID, r)
+	p.says200("/app/tools/"+v.ID+"/here", shownAs(p.page().Tools[0].View))
+	wider()
+	renames("My notes")
+	if got := p.isHere(); got.Is != toolbox.IsOn {
+		t.Fatalf("%+v", got)
+	}
+	p.says200("/app/tools/all", map[string]bool{"on": false})
+	if got := p.isHere(); got.Is != toolbox.IsMore || len(got.Actions) != 2 {
+		t.Errorf("another name is a yes to what the switch covered: %+v", got)
+	}
+}
+
+// A yes for a tool says nothing beforehand of a folder that a phone made and in which nobody chose the
+// tool yet.
+func TestAYesForAToolIsNoneForAFolderOfAPhone(t *testing.T) {
+	p := newPresses(t)
+	v, _ := p.adds("Notes")
+	own := filepath.Join(t.TempDir(), "music")
+	ok(t, os.MkdirAll(own, 0o700))
+	ok(t, p.app.LinkFolder(own))
+	ok(t, p.app.keep(func(c *Config) { c.madeByPhone(own, true) }))
+	r := shownAs(v)
+	r.Name = "My notes"
+	p.says200("/app/tools/"+v.ID, r)
+	p.says200("/app/tools/"+v.ID+"/here", shownAs(p.page().Tools[0].View))
+	p.says200("/app/tools/all", map[string]bool{"on": true})
+	p.laptop().sets(func(r *toolbox.Rules) { r.Folders = append(r.Folders, "music") })
+	if got := p.isHere(); got.Is != toolbox.IsMore || !slices.Equal(got.Made, []string{"music"}) {
+		t.Errorf("%+v", got)
+	}
+	p.says200("/app/tools/"+v.ID+"/here", shownAs(p.page().Tools[0].View))
+	if got := p.isHere(); got.Is != toolbox.IsOn {
+		t.Errorf("after a yes: %+v", got)
+	}
+}
+
+// While one computer still asks whether this is the same account, another one can say yes. After
+// "Another account" none of those counts, however it was given.
+func TestAYesBeforeAnotherAccount(t *testing.T) {
+	for name, says := range map[string]func(p *presses, v toolbox.View){
+		"another name": func(p *presses, v toolbox.View) {
+			r := shownAs(v)
+			r.Name = "My notes"
+			p.says200("/app/tools/"+v.ID, r)
+		},
+		"Use here": func(p *presses, v toolbox.View) { p.says200("/app/tools/"+v.ID+"/here", shownAs(v)) },
+		"the switch": func(p *presses, v toolbox.View) {
+			ok(p.t, p.app.keep(func(c *Config) { c.madeByPhone(p.work, true) }))
+			p.says200("/app/tools/all", map[string]bool{"on": true})
+		},
+		"an older app": func(p *presses, v toolbox.View) { // it writes the number of the sign-in that it sees
+			y := toolbox.YesTo(v, shownAs(v), false)
+			y.Sums, y.Uses = slices.Collect(maps.Keys(y.Uses)), nil
+			ok(p.t, p.app.yesHere.set(p.app.toolLink(), v.ID, &y))
+		},
+	} {
+		for _, same := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, same %v", name, same), func(t *testing.T) {
+				p := newPresses(t)
+				p.adds("Notes")
+				p.starts("c", "think")
+				o := p.laptop()
+				v := o.sets(func(r *toolbox.Rules) { r.Computers = append(r.Computers, o.id) })
+				v = o.signs(v)
+				if v.State != toolbox.Same {
+					t.Fatalf("%+v", v)
+				}
+				says(p, v)
+				v = p.page().Tools[0].View
+				if code, text := o.does("POST", "/api/tools/"+v.ID+"/same", map[string]any{"seen": v.Seq, "same": same}, &v); code != 200 {
+					t.Fatal(code, text)
+				}
+				if same {
+					if got := p.isHere(); got.Is != toolbox.IsOn || p.atHand(unchanged) != 1 {
+						t.Errorf("with the same account: %+v", got)
+					}
+					return
+				}
+				o.sets(func(r *toolbox.Rules) { *r = rulesOf(v) })
+				want := toolbox.IsWaits
+				if name == "the switch" { // that covers the tool, and not the folder of the phone
+					want = toolbox.IsMore
+				}
+				if got := p.isHere(); got.Is != want || p.atHand(unchanged) != 0 {
+					t.Errorf("a yes from before counts for another account: %+v, %d actions", got, p.atHand(unchanged))
+				}
+			})
+		}
+	}
 }
 
 // A server of part 1 has yeses for one sign-in, and only what reads.
@@ -514,7 +687,7 @@ func TestToolsAndANewNameForAFolder(t *testing.T) {
 	if h.All = true; h.Lets(o, s) != toolbox.Off {
 		t.Error("a name from a phone gives a tool")
 	}
-	ok(t, x.app.keep(func(c *Config) { c.saysYesByPhone("a") }))
+	ok(t, x.app.keep(func(c *Config) { c.saysYesByPhone(toolbox.View{ID: "a"}, []string{to}) }))
 	if h = x.app.toolHalf(); h.Lets(o, s) != toolbox.Off { // the yes itself is still for the old name
 		t.Error("the switch is off, and the yes was for another name")
 	}

@@ -25,7 +25,7 @@ import (
 // field with kinds in it has the kind behind the name: see forms.
 var stay = map[string][]string{
 	"no path is ever in it": {
-		"Config.Home", "Config.Server", "Config.Name", "Config.Key", "Config.Mode", "Config.Apart", "Config.Made", "Config.ByPhone", "Config.Updates", "VPN.Name",
+		"Config.Home", "Config.Server", "Config.Name", "Config.Key", "Config.Mode", "Config.Apart", "Config.Made", "Config.ByPhone[in][key]", "Config.Updates", "VPN.Name",
 		"Deleted.ID", "Deleted.Repo", "Deleted.Sessions",
 		"Folder.OnlyFor", "Folder.Known", "Folder.Repos", "Folder.Set", "Rule.Use", "Rule.Write", "Rule.Run", "Rule.Net", "Rule.Push", "Rule.Desk", "Off.By",
 		"Folder.Who[key]", "Folder.Models[in]", "Folder.Models[in][key]", "Folder.Models[key]", "Folder.Known[key]", "Folder.Always[key]", "Folder.Off[key]", "Folder.Set[key]",
