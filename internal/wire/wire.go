@@ -473,6 +473,10 @@ type Event struct {
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
 
+	// Checks are, of a PRs, those that ended with this step, which only the store says. Of a
+	// message to a lead they are the ends that it tells of.
+	Checks []Checked `json:"checks,omitempty"`
+
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
@@ -483,7 +487,7 @@ type Event struct {
 // that happened. It is no work. By alone does not say so: a person can give a
 // device that name, but what a person writes has no From.
 func (ev Event) ByWorkmate() bool {
-	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0 || ev.From != "" && ev.By == Self
+	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands)+len(ev.Checks) > 0 || ev.From != "" && ev.By == Self
 }
 
 // Reply reports whether a person wrote this message from the conversation of the coordinator
@@ -856,6 +860,35 @@ type Fault struct {
 // one that is, so then nobody can know whether it is new.
 func (p PR) Fault() (f Fault, is bool) {
 	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
+}
+
+// Checked is how the checks of a commit of a PR ended.
+type Checked struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Commit string `json:"commit"`
+	State  string `json:"state"` // ChecksPassed or ChecksFailed
+}
+
+// Checked gives how the checks of the last commit ended, if they did. One that failed is
+// enough for that. They only passed if none waits or runs any more, and at least one did
+// more than being skipped.
+func (p PR) Checked() (c Checked, is bool) {
+	c = Checked{p.Repo, p.Number, p.Commit, p.Checks}
+	if p.Commit == "" || p.State == Merged || p.State == Closed {
+		return c, false
+	}
+	if p.Checks != ChecksPassed {
+		return c, p.Checks == ChecksFailed
+	}
+	passed := len(p.Runs) == 0 && p.More > 0 // no name did fit
+	for _, r := range p.Runs {
+		if r.State != ChecksPassed && r.State != ChecksSkipped {
+			return c, false
+		}
+		passed = passed || r.State == ChecksPassed
+	}
+	return c, passed
 }
 
 // Land is a pull request that goes in by itself once the checks of one commit are

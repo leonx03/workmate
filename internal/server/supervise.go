@@ -1774,6 +1774,7 @@ func (s *Server) faults(computer string) {
 			s.tellFaults(x.Parent, l, piece)
 		}
 	}
+	s.tellChecks(l) // last, so that a coordinator hears of its lead what it did before
 }
 
 // reportWaits reports whether the end of the work of a session is still told later. If
@@ -1966,6 +1967,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	for _, p := range x.PRs { // the row says these
 		if f, is := p.Fault(); is {
 			ev.Faults = append(ev.Faults, f)
+		}
+		if c, is := p.Checked(); is && me.Role == wire.Lead { // not what ended while this waited
+			ev.Checks = append(ev.Checks, c)
 		}
 	}
 	return ev
