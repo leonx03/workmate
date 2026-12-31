@@ -256,6 +256,8 @@ const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; mo
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
 
 // Files that a person adds to a message. The picture is a real one.
+// shapeOf draws a picture of the size in its name, with a line around it and a circle, so that one can see whether it is whole.
+const shapeOf = at => { const [, w, h] = /(\d+)x(\d+)$/.exec(at).map(Number), m = Math.min(w, h), b = m / 16; return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect x="${b / 2}" y="${b / 2}" width="${w - b}" height="${h - b}" fill="#8ac" stroke="#c33" stroke-width="${b}"/><circle cx="${w / 2}" cy="${h / 2}" r="${m / 3}" fill="#fff"/></svg>` };
 const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
 const NEAR = 'Other sessions that work directly in this folder can read these files.';
@@ -1819,6 +1821,8 @@ const stillIs = async p => { await p.emulateMedia({reducedMotion: 'no-preference
 // oldsAre compares the lines that stay of a list, each with the message right under it.
 const oldsAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log').evaluate(l => [...l.querySelectorAll('.old')].map(e => e.textContent + ' > ' + e.parentNode.nextElementSibling?.textContent)); if (is.join('\n') !== want.join('\n')) throw new Error(`the lines of the lists are “${is.join(' | ')}”, not “${want.join(' | ')}”`) };
 const oldEnd = [['text', {text: 'The start page takes 2 seconds now, and it was 9. The pull request is open.'}], ['done', {ms: 72e4}]], shutFive = {id: 4, tasks: five().map(({text}) => ({text, state: 'done'}))};
+const askLater = p => tells(p, {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}]);
+const atAsk = async p => { await calm(p); if (!await p.evaluate(() => document.activeElement.matches('.ask'))) throw new Error('the press does not go to the question'); await inSight(p, 'the question', p.locator('#log .ask')) };
 const toEndOf = async p => { await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); await calm(p) };
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
@@ -2955,6 +2959,12 @@ const states = {
   'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
   // A file that was added first does not stand beside the image.
   'files-sent-beside': {at: 's/s2', talk: [['user', {files: [papers[2], picture]}]], act: async p => { await p.locator('.fl img').waitFor(); if (await p.locator('.fl .chip').evaluate(e => e.offsetHeight) > 60) throw new Error('a file is as high as the image') }},
+  // Whatever a picture is like, its box has one size, and it stands in there whole: not cut off, not stretched, and a small one no larger than it is.
+  'files-sent-shapes': {at: 's/s2', both: true, talk: [['user', {text: 'Which of these is the best?', files: ['800x500', '300x1800', '2400x300', '24x24', 'gone'].map(id => ({...picture, id, name: id === 'gone' ? 'a-picture-with-a-name-that-is-really-too-long-for-its-box.png' : id + '.png'}))}], ['text', {text: 'The first one.'}]], act: async p => {
+    await p.locator('.fl .chip').waitFor(); await p.waitForFunction(() => [...document.querySelectorAll('.fl img')].every(e => e.complete && e.naturalWidth)); const boxes = await p.locator('.fl > .pic').evaluateAll(l => l.map(e => e.offsetWidth + 'x' + e.offsetHeight));
+    if (boxes.join() !== Array(5).fill('240x160').join()) throw new Error('the boxes are ' + boxes); if (await p.locator('.fl').evaluate(e => [...e.querySelectorAll('.pic > *')].some(x => { const a = x.getBoundingClientRect(), b = x.parentNode.getBoundingClientRect(); return a.right > b.right + 1 || a.bottom > b.bottom + 1 }))) throw new Error('something sticks out of its box');
+    await p.locator('.fl').evaluate(e => { e.scrollIntoView({block: 'start'}) });
+  }},
   'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
   'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
   // Who else can read them: where that is so, and only at the first files.
@@ -3433,6 +3443,14 @@ const states = {
     await blockIs(p, '▸ Step 3 of 5: Let subagents look at it'); await p.locator('.unfold').click(); await blockIs(p, ...fiveRows.slice(0, 2), 'needs Let subagents look at it', '▸ 3 subagents: 1 asks you, 1 at work, 1 done', ...fiveRows.slice(4));
     await p.locator('.unfold.hot').click(); if (!await p.evaluate(() => document.activeElement.matches('.ask'))) throw new Error('the line does not go to the question'); await inSight(p, 'the question', p.locator('#log .ask')); await toEndOf(p);
   }},
+  // One that asks only after its line was drawn: a press goes to its question all the same.
+  'steps-subagent-asks-later': {...stepped(five().map(t => ({...t, state: t.state === 'busy' ? 'todo' : t.state})), {now: doing(12, '', '', 0, ...helpers.slice(0, 2))}, ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}]), act: async p => {
+    const line = p.locator('.unfold', {hasText: '2 subagents'}); await line.waitFor(); await askLater(p); await line.click(); await atAsk(p); await toEndOf(p);
+  }},
+  'steps-subagents-ask-later': {...stepped([], {now: doing(4, '', '', 0, ...helpers.slice(0, 2))}, ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}]), act: async p => {
+    const row = p.locator('.block button.t', {hasText: helpers[0].name}); await row.waitFor(); await askLater(p); await row.click(); await atAsk(p);
+    await tells(p, {state: 'running', now: doing(4, '', '', 0, ...helpers.slice(0, 2))}, ['answer', {id: 'q8', ok: true, by: 'phone'}]); await row.click(); await goes(p, 's/s3/b1', 'one that asks no more'); await p.goBack(); await p.locator('#log > .block').waitFor(); await toEndOf(p);
+  }},
   'steps-stopped': {...stepped(five(), {state: 'idle', now: {...ended('Stopped', ...forStep(sub('b1', helpers[0].name, 'stopped', 4, 90), helpers[2]))}}, ['halt', {by: 'phone'}], ['done', {ms: 72e4}]), act: async p => {
     await blockIs(p, ...fiveRows.slice(0, 2), 'stop Let subagents look at it (Stopped)', '▸ 2 subagents: 1 stopped, 1 done', ...fiveRows.slice(4)); await stillIs(p);
   }},
@@ -3440,6 +3458,12 @@ const states = {
   'steps-done': {...stepped(five().map(t => ({...t, state: 'done'})), {state: 'idle', now: ended('It is fast', ...forStep(...helpers.map(x => ({...x, state: 'done'}))))}, ['text', {text: 'The start page takes 2 seconds now, and it was 9. The pull request is open.'}], ['done', {ms: 72e4}]), act: async p => {
     await blockIs(p, ...fiveRows.slice(0, 3).map(r => r.replace(/^busy (.*) \d+m$/, 'done $1')), '▸ 3 subagents: all done', ...fiveRows.slice(4).map(r => r.replace('todo', 'done'))); await bar(p, 'Ready | Your turn |  | 12m ago');
   }},
+  // Only how the last turn ended counts, also after reading back past others.
+  ...Object.fromEntries([['well', []], ['halted', [['halt', {by: 'phone'}]]]].map(([name, halt]) => ['steps-ended-back-' + name, {...stepped(five(), {state: 'idle', now: ended('It is fast')}), page: 60, both: false,
+    talk: [...[...Array(60)].flatMap((_, i) => [['user', {text: 'Question ' + i}], ['text', {text: `Answer ${i}.`}], ...(halt.length ? [] : [['halt', {by: 'phone'}]]), ['done', {ms: 9000}]]), ['user', {text: 'And now the start page.'}], ['text', {text: 'The start page takes 2 seconds now.'}], ...halt, ['done', {ms: 72e4}]], act: async p => {
+      const is = () => blockIs(p, ...fiveRows.slice(0, 2), halt.length ? 'stop Let subagents look at it (Stopped)' : 'busy still Let subagents look at it', ...fiveRows.slice(4)); await is();
+      for (let i = 0; i < 20 && await p.evaluate(() => ses.first) > 1; i++) await p.evaluate(() => older()); await calm(p); await tells(p, {updated: NOW + 1}); await is(); await toEndOf(p);
+    }}])),
   // The model did not say that it is finished: Workmate does not say so either, and nothing turns.
   'steps-ended': {...stepped(five(), {state: 'idle', now: ended('It is fast')}, ['text', {text: 'The start page takes 2 seconds now.'}], ['done', {ms: 72e4}]), act: async p => { await blockIs(p, ...fiveRows.slice(0, 2), 'busy still Let subagents look at it', ...fiveRows.slice(4)); await stillIs(p) }},
   'steps-long': {...stepped(fourteen(), {now: doing(12, 'Bash', 'npm test', 9)}), act: async p => {
@@ -7247,7 +7271,7 @@ function stand({waits, held = [], choices, replies = true, starts, update, here,
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       const opens = async p => {
         await p.clock.setFixedTime(NOW);
-        await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+        await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/\d+x\d+$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: shapeOf(r.request().url())}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
         await p.addInitScript(stand, d);
         await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
         await p.goto('http://workmate.example/#' + (s.at || ''));

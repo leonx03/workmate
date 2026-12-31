@@ -1938,6 +1938,8 @@ A conversation that you read stands still, whatever comes in. The page only goes
 - **One function changes the conversation**, `keeps()`. Who goes along is at the end after it. For anyone else the text that takes most of the screen stays where it is, also when the head above it gets higher. What you press stays under your finger.
 - **Nothing that you read folds.** Steps and short remarks that are in sight while you read back fold once they are out of sight.
 - **When something under it gets shorter**, such as a question that got its answer, the room stays empty until it is used or scrolled away. So nothing falls down.
+- **A picture has a box of one size**, 240 by 160 px, before it is there, when it is, and after it failed. It stands in there whole, and a small one no larger than it is. The picture of a desktop has a box of 16:9. So nothing moves when one comes in late.
+- **When a phone is turned** the text gets another width, so not every line can stay. The line in the middle of what was read then stays in sight.
 - The keyboard of a phone takes room and gives it back: the end stays in sight for who is there, and the place for anyone else.
 - `node check/scroll.js` measures it on the real page, on every picture of the screen, in Chromium and WebKit, on a phone and in the window. A text that moves more than 1 pixel stops the build.
 

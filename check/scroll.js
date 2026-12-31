@@ -80,7 +80,7 @@ function stand({talk, row, size}) {
 // Each gets the page T. still(what) says that nothing in sight moved since the last mark, and
 // atEnd(what) that the end is in sight.
 class Tab {
-  constructor(p, name) { this.p = p; this.name = name; this.wrong = []; this.worst = 0; this.kept = 0 }
+  constructor(p, name) { this.p = p; this.name = name; this.wrong = []; this.worst = 0; this.kept = 0; this.hold() }
   do(f, ...x) { return this.p.evaluate(f, x) }
   async rest() { await this.do(() => { W.marks = null; W.end(); return W.frames(3) }) }
   async up(px) { await this.do(([px]) => { W.up(px); return W.frames(2).then(() => W.mark()) }, px) }
@@ -91,6 +91,9 @@ class Tab {
     return worst;
   }
   async atEnd(what) { const left = await this.do(() => W.left()); if (Math.abs(left) > 2) { this.kept++; this.wrong.push(`${what}: the end is ${Math.round(left)} px away`) } }
+  // hold keeps all pictures back, and shows lets them come: they are there, or have failed, when it is done.
+  hold() { this.held ||= new Promise(r => { this.lets = r }) }
+  async shows() { this.lets?.(); this.held = null; await this.p.waitForFunction(() => [...document.querySelectorAll('#log img:not([hidden])')].every(e => e.complete)); await this.settle(6) }
   must(ok, what) { if (!ok) this.wrong.push(what) }
 }
 const UP = [2, 10, 40, 79, 150], comes = (t, what) => t.do(async ([what]) => { W.news[what](); await W.frames(4) }, what);
@@ -178,11 +181,42 @@ const cases = {
       }, at); t.worst = Math.max(t.worst, off); t.must(off <= 1, `the line moves ${Math.round(off)} px from under the finger`);
     }
   }, {talk: [...Array(24)].flatMap((_, i) => turn(i + 1).map(([kind, more]) => [kind, kind === 'user' && i % 3 === 1 ? {...more, closes: {id: i + 1, tasks: [1, 2, 3].map(n => ({text: `Step ${n} of turn ${i}`, state: 'done'}))}} : more])), size: 40}],
+  // Pictures come later than the words around them, or not at all.
+  'pictures': [async t => {
+    for (const [px, what, ...names] of [[10, 'two pictures', '640x480', '480x640'], [0, 'two pictures', '640x480', '1200x200'], [150, 'a small and a tall one', '32x32', '300x1800'], [10, 'one that fails', 'gone'], [0, 'one that fails', 'gone'], [10, 'one that fails beside one that is there', '640x480', 'gone']]) {
+      t.hold(); await t.do(async ([names]) => { const n = ++W.n; W.steps(['user', {id: 'p' + n, text: `Picture ${n}. What is this?`, files: names.map(x => ({id: `${x}-${n}`, name: 'cake.png', size: 9000, type: 'image/png'}))}]); W.news.text(); await W.frames(4) }, names);
+      await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark()); await t.shows(); await t.still(`${px} px up, ${what} above it`); if (!px) await t.atEnd(what);
+    }
+  }],
+  'pictures-back': [async t => { // reading back past them
+    for (let i = 0; i < 3; i++) {
+      t.hold(); await t.do(async () => { W.marks = null; document.getElementById('log').scrollTop = 420; await W.frames(2); W.mark(); if (ses.first > 1) await older(); await W.frames(4) }); await t.still('reading back');
+      await t.shows(); await t.still('the pictures of the older messages');
+    }
+    t.must(await t.do(() => document.querySelectorAll('#log .fl').length > 8), 'there are not enough pictures');
+  }, {talk: [...Array(24)].flatMap((_, i) => turn(i + 1).map(([kind, more]) => [kind, kind === 'user' ? {...more, files: ['640x480', '480x640', i % 3 ? '800x600' : 'gone'].map(x => ({id: `${x}-${i}`, name: 'cake.png', size: 9000, type: 'image/png'}))} : more])), size: 40}],
+  'desktop-picture': async t => { // the first one of the card, and one that fails
+    for (const px of [0, 10, 150]) {
+      const desk = shot => t.do(async ([shot]) => { state.desktops = shot ? {s1: {state: 'live', shot, now: 'It clicks on Save'}} : {}; drawDesk(); await W.frames(4) }, shot);
+      t.hold(); await desk(1); await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark());
+      t.must(await t.do(() => !!document.querySelector('.desk img:not([hidden])')), 'the card has no picture'); await t.shows(); await t.still(`${px} px up, the first picture`); if (!px) await t.atEnd('the first picture');
+      t.hold(); await desk(9); await t.rest(); if (px) await t.up(px); await t.shows(); if (px) await t.still(`${px} px up, a picture that fails`); else await t.atEnd('a picture that fails'); await desk(0);
+    }
+  },
   'keyboard': async t => { // it takes 320 px, and gives them back
     const {width, height} = t.p.viewportSize(), high = async h => { await t.p.setViewportSize({width, height: h}); await t.settle() };
     for (const px of [2, 10, 150]) { await t.rest(); await t.up(px); await high(height - 320); await t.still(`${px} px up, the keyboard comes`); await comes(t, 'text'); await high(height); await t.still(`${px} px up, the keyboard goes`) }
     await t.rest(); await high(height - 320); await t.atEnd('the keyboard comes'); await t.do(async () => { W.marks = null; W.up(30); await W.frames(3); W.mark() }); await high(height); await t.still('30 px up while it was there, and it goes');
     await t.rest(); await high(height - 320); await comes(t, 'text'); await high(height); await t.atEnd('the keyboard goes');
+  },
+  'rotates': async t => { // a phone that is turned, and back: what was read stays in sight, at the same place from the top
+    const {width, height} = t.p.viewportSize(), at = () => t.do(() => { const l = document.getElementById('log').getBoundingClientRect(); return [...document.querySelectorAll('#log > .a, #log > .u')].filter(e => e.checkVisibility()).map(e => [e.textContent.slice(0, 14), e.getBoundingClientRect().top - l.top, e.getBoundingClientRect().bottom - l.top, l.height]) });
+    for (const px of [700, 2000]) {
+      await t.rest(); await t.do(async ([px]) => { W.up(px); await new Promise(r => setTimeout(r, 200)); W.marks = null }, px);
+      const was = (await at()).filter(([, a, b, h]) => b > 0 && a < h).sort((x, y) => Math.min(y[2], y[3]) - Math.max(y[1], 0) - Math.min(x[2], x[3]) + Math.max(x[1], 0))[0];
+      for (const size of [{width: height, height: width}, {width, height}]) { await t.p.setViewportSize(size); await t.do(() => new Promise(r => setTimeout(r, 250))); const [, a, b, h] = (await at()).find(([k]) => k === was[0]) || [0, 9999, 9999, 0]; t.log = [...t.log || [], `${px}: ${was[0]} ${Math.round(was[1])} > ${Math.round(a)}..${Math.round(b)} of ${h}`]; t.must(b > 0 && a < h, `${px} px up, what was read is out of sight: ${Math.round(a)} to ${Math.round(b)} of ${h}`) }
+    }
+    if (process.env.SAY) console.log(t.log.join('\n'));
   },
   'typing': async t => {
     const box = t.p.getByRole('textbox', {name: 'Message', exact: true});
@@ -236,12 +270,17 @@ const cases = {
   const jobs = [], got = [];
   for (const engine of engines) for (const [width, viewport] of Object.entries(sizes)) for (const [name, c] of Object.entries(cases)) if (name.includes(only)) jobs.push({engine, width, viewport, name, c});
   const count = jobs.length, browsers = Object.fromEntries(await Promise.all(engines.map(async e => [e, await playwright[e].launch()])));
+  // Pictures: /files/640x480-1 is one of that size, /files/gone-1 is not there, and the desktop is 1280 by 800, but for its shot 9. They wait until a case lets them come.
+  const picture = async (r, t) => {
+    const at = new URL(r.request().url()).pathname, size = /screen$/.test(at) ? !/shot=9/.test(r.request().url()) && [0, 1280, 800] : /files\/(\d+)x(\d+)/.exec(at); await t.held;
+    await (size ? r.fulfill({contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${size[1]}" height="${size[2]}"><rect width="100%" height="100%" fill="teal"/></svg>`}) : r.fulfill({status: 404})).catch(() => {});
+  };
   const run = async ({engine, width, viewport, name, c}) => {
     const [act, {row, talk: said = [...talk, ...goes], size = 90} = {}] = [c].flat(), context = await browsers[engine].newContext({viewport, reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), t = new Tab(p, name);
     p.setDefaultTimeout(8000); p.on('pageerror', e => t.wrong.push(e.message));
     try {
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', '<html data-page="old" ')}) : r.fulfill({status: 204}));
-      await p.addInitScript(stand, {talk: said, row, size}); await p.goto('http://workmate.example/#s/s1');
+      await p.route('**/*', r => /\/files\/|\/screen$/.test(new URL(r.request().url()).pathname) ? picture(r, t) : new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', '<html data-page="old" ')}) : r.fulfill({status: 204}));
+      await p.addInitScript(stand, {talk: said, row, size}); await p.goto('http://workmate.example/#s/s1', {waitUntil: 'domcontentloaded'});
       await p.waitForFunction(() => typeof ses !== 'undefined' && ses?.last && document.querySelector('#log > .a')); await t.do(() => W.frames(3)); await t.do(() => { W.watch() }); await t.rest();
       await Promise.race([act(t), new Promise((_, no) => setTimeout(no, 30000, new Error("it takes too long")).unref())]);
     } catch (e) { t.wrong.push(e.message.split('\n')[0]) } finally { await context.close() }
