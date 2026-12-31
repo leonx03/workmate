@@ -36,6 +36,7 @@ var stay = map[string][]string{
 		"PR.Repo", "PR.Title", "PR.State", "PR.Checks", "PR.Commit", "PR.Merge", "Check.Name", "Check.State",
 		"toLand.Method", "Land.ID", "Land.Repo", "Land.Commit", "Land.Base", "Land.State", "Land.Why", "Land.With", "Land.Failed",
 		"tied.Files[in]", "Offer.ID", "Offer.Version", "Offer.Computer", "File.Sum",
+		"sessionTool.Tool", "sessionTool.Group", "sessionTool.Account", "sessionTool.Real", "sessionTool.Sums",
 		"Vault.ID", "Vault.Kind", "Vault.Name", "Vault.Reads", "Vault.Token", "Note.Name", "Note.New", "Key.Number", "Key.Name", "Key.Made", "Key.Used",
 	},
 	"it is a path from the folder on, and not of the folder":                                              {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
@@ -71,17 +72,18 @@ var apartFrom = map[string]any{
 // inSettings names all that the app keeps in its settings folder, as the code writes it, with
 // what a move does with it. A new one fails the test until it stands here.
 var inSettings = map[string][]string{
-	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
-	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
-	"the server keeps it, and gets the new name too":                                   {"server"},
-	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
-	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
-	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
-	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
-	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "renamed.json", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
-	"it says what the move itself does, and goes with its end":                         {"move.json"},
-	"only a crash leaves it, and after a move git clears that folder aside by itself":  {"outNote"},
-	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
+	"it is in tied, so rebase changes it":                                                   {"config.json", "work.json", "files.json", "offer.json"},
+	"its type is in apartFrom":                                                              {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
+	"the server keeps it, and gets the new name too":                                        {"server"},
+	"it goes by the ID of a session or an account":                                          {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
+	"it is a yes for a folder by its name. Under another name the tool waits for a new yes": {"toolbox.json"},
+	"it is what an agent was told, by its hash, and what was told stays as it was":          {"told"},
+	"it tells a person what happened, at the place where that was":                          {"workmate.log"},
+	"it is a copy of config.json, that goes back only if the new app never linked":          {"before"},
+	"it has numbers, a program or a setting of the network, and nothing of a folder":        {"triesFile", "keepersFile", "keyChangesFile", "renamed.json", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
+	"it says what the move itself does, and goes with its end":                              {"move.json"},
+	"only a crash leaves it, and after a move git clears that folder aside by itself":       {"outNote"},
+	"it is there only while something goes on, and nothing reads it after a new start":      {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
 }
 
 // writes finds those in the code: a name right behind the settings folder.

@@ -572,7 +572,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
-	if r != nil && !r.hasTools(j.Tools) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
+	if r != nil && !r.hasTools(h, j.Tools) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
@@ -1272,12 +1272,12 @@ func (h *Host) Ready(session, account, notes string, tools []Tool) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes && r.hasTools(tools))
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes && r.hasTools(h, tools))
 }
 
 // hasTools reports whether an agent has these tools beside those of each session, as they are now.
-func (r *run) hasTools(tools []Tool) bool {
-	return slices.EqualFunc(r.tools, slices.Concat(r.host.Tools, tools), func(a, b Tool) bool { return a.Name == b.Name && a.Sum == b.Sum })
+func (r *run) hasTools(h *Host, tools []Tool) bool {
+	return slices.EqualFunc(r.tools, slices.Concat(h.Tools, tools), func(a, b Tool) bool { return a.Name == b.Name && a.Sum == b.Sum })
 }
 
 // ErrOther says that a message has to wait for the agent of another account.
