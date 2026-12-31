@@ -33,7 +33,7 @@ const (
 	NotSignedIn Reason = "signed-out"
 	NotSame     Reason = "same"
 	NotLooked   Reason = "look"
-	ForPrivate  Reason = "private"
+	ForPrivate  Reason = "thread"
 	NotComputer Reason = "computer"
 	NotFolder   Reason = "folder"
 	NotWho      Reason = "who"

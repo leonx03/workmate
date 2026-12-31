@@ -25,6 +25,7 @@ var statePlaces = map[string]string{
 
 	"addrsAt":    isAgain,                       // each app says its own addresses with its hello
 	"toolsThere": isAgain, "toolLists": isAgain, // from the server
+	"toolSigns": isAgain, // a sign-in that is open ends with the app, and a person begins again
 	"yesHere":   isAgain, // on disk; a yes for one session is in work.json
 	"wideThere": isAgain, // the server says it with each new line. The yes itself is in desks
 	"gave":      isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there

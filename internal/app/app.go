@@ -147,6 +147,7 @@ type App struct {
 	toolsThere atomic.Bool // it knows the rules of tools that this app knows
 	toolLists  toolLists
 	yesHere    toolsHere
+	toolSigns  toolSigning
 	aims       aims
 	clicks     clicks
 	halts      halts
