@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -569,8 +570,64 @@ func TestAnOlderServerKeepsNoList(t *testing.T) {
 	if text, ok := keep(); !ok || text != "Kept." || len(asked) != 3 {
 		t.Errorf("a turn that it does not know of yet: %v %q after %d", ok, text, len(asked))
 	}
+	// While the app connects again the server has no link to it, which says nothing of its version.
+	const away = "this computer has no link to the server right now, so nothing was done; try again in a moment\n"
+	answers = []string{away, "this session is not at work\n", away}
+	if text, ok := keep(); !ok || text != "Kept." || len(asked) != 4 {
+		t.Errorf("a link that comes back: %v %q after %d", ok, text, len(asked))
+	}
+	answers = slices.Repeat([]string{away}, 20)
+	if text, ok := keep(); ok || !strings.Contains(text, "not kept this time") || !strings.Contains(text, "again at your next step") || strings.Contains(text, "without it") || len(asked) != 11 {
+		t.Errorf("a link that stays away: %v %q after %d", ok, text, len(asked))
+	}
 	code, answers = http.StatusBadRequest, []string{"at most 40 tasks fit; put small ones together\n"}
 	if text, ok := keep(); ok || text != "at most 40 tasks fit; put small ones together" || len(asked) != 1 {
 		t.Errorf("a list that is wrong: %v %q", ok, text)
+	}
+}
+
+// The server refuses a list until it knows of the turn. What a turn that is over still tries
+// would then be kept as the list of the next one.
+func TestAListEndsWithItsTurn(t *testing.T) {
+	for what, ends := range map[string]func(n *noted){
+		"the next turn began": func(n *noted) {
+			n.goes()
+			n.rests()
+			n.gives(wire.User, "b (waits)")
+		},
+		"a person stopped it, and the agent did not end it yet": func(n *noted) { n.a.opt.Agent.Interrupt("s") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			n := newNoted(t, wire.Claude)
+			var knows, kept atomic.Bool
+			asked := make(chan struct{}, 20)
+			rest := n.a.opt.Client.Transport
+			n.a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/api/app/lead" {
+					return rest.RoundTrip(r)
+				}
+				defer func() { asked <- struct{}{} }()
+				says, code := "this session is not at work", http.StatusForbidden
+				if knows.Load() {
+					kept.Store(true)
+					says, code = `{"text":"Kept."}`, http.StatusOK
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+			})
+			n.gives(wire.User, "a (waits)")
+			eventually(t, "it is at work", func() bool { return n.a.atWork("s") && len(n.heard()) == 1 })
+			over := make(chan bool)
+			go func() {
+				_, ok := n.a.supervise("s", "keep_tasks", json.RawMessage(`{"tasks":[{"text":"one","state":"busy"}]}`))
+				over <- ok
+			}()
+			<-asked
+			ends(n)
+			knows.Store(true)
+			if ok := <-over; ok || kept.Load() {
+				t.Error("the list of a turn that is over was kept")
+			}
+		})
 	}
 }
