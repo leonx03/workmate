@@ -269,6 +269,16 @@ const cases = {
       await t.still('reading back');
     }
   },
+  'stop-below': [async t => { // the button that a lead at rest gets, and what it asks
+    const below = state => t.do(async ([state]) => { W.others = [{id: 's2', title: 'Look at the cart', state, parent: 's1', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: 1, last: 1}]; on.session(W.others[0]); await W.frames(4) }, state);
+    for (const px of [2, 40, 150]) {
+      await below('idle'); await t.rest(); await t.up(px); await below('running'); await t.still(`${px} px up, a session below begins`);
+      await t.p.getByRole('button', {name: 'Stop', exact: true}).click(); await t.p.locator('dialog[open] h2', {hasText: 'Stop the session below too?'}).waitFor(); await t.settle(); await t.still(`${px} px up, it asks`);
+      await comes(t, 'row'); await t.p.keyboard.press('Escape'); await t.p.locator('dialog[open]').waitFor({state: 'detached'}); await t.settle(); await t.still(`${px} px up, the question goes`);
+      await below('idle'); await t.still(`${px} px up, it ended`);
+    }
+    await t.rest(); await below('running'); await t.atEnd('a session below begins');
+  }, {row: {role: 'manager', state: 'idle', now: undefined}}],
   'coordinator': [async t => {
     for (const px of [2, 40, 150]) for (const what of ['text', 'step']) { await t.rest(); await t.up(px); await comes(t, what); await t.still(`${px} px up, ${what}`) }
     await t.rest(); await t.up(40); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still('40 px up, the turn ends');
