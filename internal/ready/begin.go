@@ -45,3 +45,22 @@ func (x Offer) Begin(dir, running string) error {
 	}
 	return fmt.Errorf("the program that updates did not begin: %w", err)
 }
+
+// Run starts this program with these words, waits until it ends and gives what it said.
+// Nobody can change it between the look at its hash and its start, as far as the system
+// lets that be kept. The app uses it for the program of a release that it proved.
+func (f File) Run(ctx context.Context, args ...string) (string, error) {
+	var free func()
+	if err := patient(func() (err error) { free, err = hold(f.Path); return err }); err != nil {
+		return "", err
+	}
+	defer free()
+	if err := Same(f); err != nil {
+		return "", err
+	}
+	c := exec.CommandContext(ctx, f.Path, args...)
+	c.Dir, c.WaitDelay = filepath.Dir(f.Path), 5*time.Second
+	quiet(c)
+	out, err := c.Output()
+	return strings.TrimSpace(string(out)), err
+}

@@ -83,7 +83,6 @@ func logTo(dir, name string) {
 func realServer(dir, version string) {
 	logTo(dir, "server")
 	log.Print("server ", version)
-	os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	if version == "silent" {
 		return
 	}
@@ -111,18 +110,23 @@ func realServer(dir, version string) {
 	go http.Serve(admin, srv.UpdateHandler())
 	go http.Serve(ln, srv)
 	go func() {
+		known := "" // written once and whole, because others read it at any moment
 		for ; ; time.Sleep(50 * time.Millisecond) {
 			for _, d := range srv.Devices() {
 				if d.Waiting {
 					srv.Approve(d.ID)
-				} else if d.Computer {
-					os.WriteFile(filepath.Join(dir, "computer"), []byte(d.ID), 0o600)
+				} else if d.Computer && d.ID != known {
+					known = d.ID
+					whole(filepath.Join(dir, "computer"), []byte(known))
 				}
 			}
 		}
 	}()
 }
 
+// realRenew ends the server that is there and starts another one, as Docker does with a
+// container. Which process that is stands in "pid" before this returns. The server itself
+// would write it later, and who ends the server just before that would end the one before it.
 func realRenew(dir, version string) int {
 	b, _ := os.ReadFile(filepath.Join(dir, "pid"))
 	if pid, err := strconv.Atoi(string(b)); err == nil {
@@ -130,10 +134,12 @@ func realRenew(dir, version string) int {
 	}
 	time.Sleep(200 * time.Millisecond)
 	self, _ := os.Executable()
-	if _, err := startApart(func() *exec.Cmd { return exec.Command(self, "realserver", dir, version) }); err != nil {
+	c, err := startApart(func() *exec.Cmd { return exec.Command(self, "realserver", dir, version) })
+	if err != nil {
 		fmt.Println(err)
 		return 1
 	}
+	whole(filepath.Join(dir, "pid"), []byte(strconv.Itoa(c.Process.Pid)))
 	return 0
 }
 
@@ -460,6 +466,7 @@ type office struct {
 	alone                                 bool
 	late                                  bool   // a person changes a conversation while the new version is there
 	other                                 string // that one
+	docker                                madeUp // the server is in this one, if it has a folder
 }
 
 func newOffice(t *testing.T, old, fresh string) *office {
@@ -514,7 +521,7 @@ func (o *office) process(args ...string) *exec.Cmd { return o.env(exec.Command(o
 
 func (o *office) env(c *exec.Cmd, more ...string) *exec.Cmd {
 	c.Env = append(os.Environ(), append([]string{"WORKMATE_DIR=" + o.set, "WORKMATE_TEST_SERVER=" + o.far, "WORKMATE_TEST_WORK=" + filepath.Join(o.dir, "notes"),
-		selfAt + "=" + o.self, "HOME=" + filepath.Join(o.dir, "home"), "DISABLE_AUTOUPDATER=1", isReal + "=1"}, more...)...)
+		selfAt + "=" + o.self, "HOME=" + filepath.Join(o.dir, "home"), "DISABLE_AUTOUPDATER=1", isReal + "=1", dockerAt + "=" + o.docker.dir}, more...)...)
 	return c
 }
 

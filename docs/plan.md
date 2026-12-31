@@ -2504,7 +2504,7 @@ The tests end the app hard at random moments, until 100 times another app went o
 
 ### The proof of a release
 
-**Built, and not used yet.** No build has a key, so each release is refused with "no key", and the app does not look for one: `release.Looks` is off. All of it is in `internal/release`.
+**Built, and not used yet.** No build has a key, so each release is refused with "no key", and the app does not look for one: `release.Looks` is off. All of it is in `internal/release`. How the app will look is under [How the app finds a release](#how-the-app-finds-a-release).
 
 A release has one small file, `release.signed`: a line with its form, the name of the key and the signature, and then a list as JSON. In the list are the repository, the version and its number, the commit and its time, what is new, and of each file the name, what it is for, the system, the size and the SHA-256, packed and unpacked. The signature is Ed25519.
 
@@ -2570,7 +2570,7 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 
 Under the list, with New session and Settings, there is a button **Update** as long as a version is ready. While an update goes on the same place says so, and leads to the line above everything. Without either there is nothing.
 
-**A new version is only what a person put ready on that computer.** Nothing is fetched. The own build script of a person does it with `workmate-update -ready`, which writes `offer.json` in the settings: where the new app is, its commit and its hash, the commands for the server as the person gave them, the hash of each file that those name, and the hash of the program itself. The page and the server hear only the commit and when it was put ready, and nothing that they send can change any of it.
+**A new version is only what was put ready on that computer:** by a person, or by the app from [a release that it proved](#how-the-app-finds-a-release). The own build script of a person does it with `workmate-update -ready`, which writes `offer.json` in the settings: where the new app is, its commit and its hash, the commands for the server as the person gave them, the hash of each file that those name, and the hash of the program itself. The page and the server hear only the commit and when it was put ready, and nothing that they send can change any of it.
 
 - **It asks the server first**, as the start of an update does, because a button that can only fail is none. Nothing is written if there is no way to the server, if that does not answer, or if the app of this computer is not linked to it, also not within 15 seconds. It then says why, and what was put ready before is not touched. An app that is its own server is asked through its socket, so that one needs no `-server`.
 - **The hash is looked at again** when the button is shown, when the program starts, on the copy that is laid beside the app, and on that copy just before it takes the place of the app. The files that the commands name are looked at once more when all sessions of that computer are stopped. If anything changed, nothing is replaced, and it has to be put ready again. What a command itself fetches or starts, such as an image of a container, has no hash here.
@@ -2588,7 +2588,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **If it went back**, the line says "The old version is back" and why, and the choices say why the last try did not work. The version stays ready, so that a person can try again or put another one ready.
 - **What is left:** this is as strong as the rights of the person on that computer. A session that works [directly on the computer](#who-goes-on-by-themselves) can write in the settings, or replace the app itself, without any button. The window is closed for developer tools in the releases, and a page that a session made cannot reach the app.
 
-**A signed release can be put ready too**, with `-ready -release FILE`: a `release.signed` with the files of the release beside it. Nothing is fetched, and no app does this by itself yet. It needs a build with a key, so until there is one every release is refused. An own build needs no key.
+**A signed release can be put ready too**, with `-ready -release FILE`: a `release.signed` with the files of the release beside it. `workmate-update` fetches nothing. The app starts it this way with [a release that it found](#how-the-app-finds-a-release), and a person can do it too. It needs a build with a key, so until there is one every release is refused. An own build needs no key.
 
 1. The list is read once and proved, as under [The proof of a release](#the-proof-of-a-release). Until then nothing of the release is unpacked, started or shown.
 2. The number has to be higher than that of the release that runs, and not lower than the highest that was ever proved here. **Equal to that highest one is allowed**, because a release is proved again at each look; only lower is refused. The highest one is in `releases/seen.json` in the settings. If that file is there and cannot be read, every release is refused.
@@ -2604,6 +2604,48 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **Names in a list**: those that Windows keeps for devices are refused, such as `NUL`, and those that Workmate uses in `releases/`: `release.signed`, `seen.json` and the name of a version.
 - **A server in Docker** on the same computer is replaced too, see [below](#a-release-and-the-server-in-docker). With `-server` only the app is replaced, and the server only by own commands in `-replace` and `-back`.
 - **What remains unprotected.** On Windows nobody can change the `workmate-update` of a release between the look at its hash and its start. On Linux a program with the rights of the same person can, in that instant, and on both systems it can change the app between putting it in place and starting it. Such a program can also write an offer without a list, take away `seen.json`, or replace the app itself. So the signature keeps out what comes from elsewhere, and is no wall against what already runs as that person. It tells who signed the list and that the files are those in it. It does not tell that they are without mistakes, or that there is no newer release.
+
+#### How the app finds a release
+
+**Built, and switched off.** The code is in `internal/app/releases.go`. As long as `release.Looks` is off, or the build has no key, nothing is asked and Settings has no line for it.
+
+- **Where**: `releases/latest/download/release.signed` of this repository, one small file. No API and no account. The files come from the release that the list names, so one that comes out meanwhile does not mix with it.
+- **When**: 2 to 10 minutes after the start, by chance, then every 6 hours. An hour later if it failed: no connection, a disk that did not take it, a version that cannot be put ready here, or an update that is not over. **Look now** in Settings can be pressed once a minute. It goes by the clock of the computer, so time that it slept counts.
+- **What is sent**: `User-Agent: workmate`, and nothing else. No version, name, number, cookie or sign-in, and not where it came from. GitHub sees the IP address, and Settings says so.
+- **Never** when it is switched off, on a computer where nobody chose yet where the work is, and in an own build that does not know from when it is.
+- **Only to GitHub.** It goes on to another address only with https, and only if that is `github.com` or under `githubusercontent.com`.
+
+| Step | What has to be right |
+| --- | --- |
+| The list | At most 256 KB, then all under [The proof of a release](#the-proof-of-a-release). Only after that the version may be shown |
+| What is needed | The app and `workmate-update` for this system, the helper for Admin on Windows, and the image if the work is on a server |
+| Each file | It stays in memory until its size and hash are right, packed and unpacked. Then it goes to `releases/VERSION/`, packed. So what was cut off leaves nothing behind, and what is there already is not fetched again |
+| Put ready | The list and the unpacked `workmate-update` are written, `seen.json` is raised, and that program is started with `-ready -release`. It proves all of it once more and writes the offer |
+
+- **Refused** is whatever is not right in the list or in a file, one that is larger or smaller than it says, a lower number and an address that is not of GitHub. What was fetched of it is taken away, and Settings says it in one red line. There is no way to go on all the same. A release that was ready stays.
+- **It cannot be put ready here**, such as with a server elsewhere: Settings shows the sentence of `workmate-update`. The files stay for the next look.
+- **An update that is busy** is left alone: nothing is fetched, put ready or taken away until it is over. Busy is one whose program runs, which then has the lock on `replace.lock`. What `replace.json` says does not count for that, because [one that was cut off](#an-update-that-was-cut-off) stays in there too. While a release is being put ready, a press on Update is refused for that moment.
+- **Switched off**, a download stops, and a release that is ready goes away with its files. If an update was cut off halfway, that is ended first. `seen.json` stays. An own build that is ready stays too.
+- **Kept on disk** are the switch and what is ready, and nothing of a session. So a next app, also one that goes on with sessions, looks anew.
+- **One release is kept.** Packed files go once it is ready, but for the image, which the update needs.
+- **No setting and no variable leads elsewhere.** A test build has its own address and key, through `-ldflags -X`. A proxy of the system or of `HTTPS_PROXY` is followed, as some networks have no other way out: it changes neither the address nor the key, and https and the signature hold behind it.
+
+#### An update that was cut off
+
+The power can go, or somebody ends the program that updates. The app then ends that update by itself: 30 seconds after its own start, or as long after that program was ended. It starts the program with `-go` and the same ID, exactly as the button does: the list is proved, and on Windows nobody can change the program between the look at its hash and its start. The code is in `internal/app/cutoff.go`.
+
+| Cut off at the step | What the app does | How it ends |
+| --- | --- | --- |
+| `waiting` | Nothing. No part was replaced, and nobody asks for that update now | The release is still ready, with its button |
+| `server` | Starts it once the computer is linked, or after 10 minutes: Docker can still be starting | The old server is back |
+| `app` | Starts it once the computer is linked. Without a link the new app would count as one that does not work | The new app stays if it is in place, or else the old one |
+| `goingBack` | As at `server`, and only when no session is at work: the new app can still run, and is ended then | The old version is back |
+
+- **Once** for each start of the app, and at most three times for one update. That number is kept in `releases/cutoff.json`. If the program itself said what is not back, it is not started again without a person.
+- **Only a release without a command of a person in it.** An own build, and what was put ready with `-server`, `-replace` or `-back`, is for a person: those words are in no signed list.
+- **If it is not ended**, Settings says so in one sentence, and the app looks for releases all the same. A release that is put ready then ends it first, once a person presses Update. Only if the command that puts the server back is in what is ready, no release takes its place.
+- **What it needs to go back** stays. The app touches neither the files beside it nor `replace.json`, and what is ready is not taken away before the update is over. That program takes it away only after it wrote down that it is over.
+- **A new app that does not start** ends nothing. Then a person has to start the program again.
 
 #### A release and the server in Docker
 

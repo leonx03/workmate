@@ -36,7 +36,7 @@ const (
 var (
 	signer ed25519.PrivateKey
 	// releaseOf are the names of the releases that the stand-ins of real_test.go are.
-	releaseOf = map[string]string{"old": "2026.12.01", "new": "2026.12.28", "ends": "2026.12.28", "alone-old": "2026.12.01", "alone-new": "2026.12.28"}
+	releaseOf = map[string]string{"old": "2026.12.01", "new": "2026.12.28", "ends": "2026.12.28", "alone-old": "2026.12.01", "alone-new": "2026.12.28", "alone-ends": "2026.12.28"}
 	// timesOf are the times of the others. The program of a test has none by itself.
 	timesOf = map[string]string{"old": "2026-12-01T12:00:00Z", "new": "2026-12-28T12:00:00Z", "ends": "2026-12-28T12:00:00Z", "later": "2026-12-30T12:00:00Z"}
 )
@@ -493,6 +493,81 @@ func TestRealReleaseCutOff(t *testing.T) {
 			o.once("slow a", "quick b", "quick c")
 			o.update(x.code, "", append(goes[:5:5], "-running", releaseOf[x.app]))
 			o.is(x.app, x.outcome)
+		})
+	}
+}
+
+// The same without a person after the cut: the app that starts then lets the release end
+// it. No command of a person is in it, as with what the app puts ready itself. After that
+// the next release can be put ready.
+func TestRealCutOffEndsByItself(t *testing.T) {
+	for at, x := range map[string]struct{ fresh, app, outcome string }{
+		"wrote waiting":   {"alone-new", "alone-old", ""}, // nothing was replaced, so there is nothing to end
+		"wrote app":       {"alone-new", "alone-old", outcomeBack},
+		"closed":          {"alone-new", "alone-old", outcomeBack},
+		"swapped":         {"alone-new", "alone-new", outcomeNew},
+		"started":         {"alone-new", "alone-new", outcomeNew},
+		"swapped#2":       {"alone-ends", "alone-old", outcomeBack}, // on the way back
+		"wrote over":      {"alone-new", "alone-new", outcomeNew},
+		"wrote goingBack": {"alone-ends", "alone-ends", ""}, // this app does not start, so nobody can end it by itself
+	} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			o := newOffice(t, "alone-old", x.fresh)
+			o.works()
+			offer := o.putsReady(o.release(x.fresh), "")
+			o.told(offer.ID)
+			off := filepath.Join(o.far, "power off")
+			if x.fresh == "alone-new" && at != "wrote over" { // there the new app has to do something first
+				os.WriteFile(off, nil, 0o600)
+			}
+			goes := []string{"update", "-go", offer.ID, "-settings", o.set, "-running", "2026.12.01"}
+			if at == "wrote waiting" {
+				os.WriteFile(filepath.Join(o.dir, "notes", "go-a"), nil, 0o600) // it is cut off before anything is held
+			}
+			o.update(99, cutAt+"="+at, goes)
+			for list, _ := runsFrom(o.app); len(list) > 0; list, _ = runsFrom(o.app) {
+				end(list[0])
+				time.Sleep(20 * time.Millisecond)
+			}
+			os.Remove(off)
+			if at == "wrote goingBack" { // a person still can, in the way of before
+				o.update(exitBack, "", goes)
+				o.is("alone-old", outcomeBack)
+				return
+			}
+			was := ready.Last(o.set)
+			o.start()
+			ended := func() bool {
+				free, err := lock(filepath.Join(o.set, "replace.lock"))
+				if err == nil {
+					free()
+				}
+				return err == nil && ready.Last(o.set).Step == ready.Over
+			}
+			if x.outcome == "" {
+				time.Sleep(45 * time.Second) // longer than the app waits before it looks
+				if now := ready.Last(o.set); now != was || roleOf(o.app) != "real-"+x.app {
+					t.Errorf("an update was begun that nobody asked for: %+v", now)
+				}
+			} else {
+				for began := time.Now(); !ended(); time.Sleep(200 * time.Millisecond) {
+					if time.Since(began) > 3*time.Minute {
+						t.Fatalf("nothing ends it: %+v", ready.Last(o.set))
+					}
+				}
+				o.is(x.app, x.outcome)
+			}
+			o.once("quick b", "quick c")
+			// The words of the app for the release after this one.
+			list := newDraft(t, filepath.Join(o.dir, "the next"), "2026.12.29", dayOf.Add(time.Hour), programOf(t, "real-alone-next"), programOf(t, "updater")).signs()
+			args := []string{"-ready", "-release", list, "-app", o.app, "-settings", o.set, "-running", releaseOf[x.app]}
+			if out, err := o.env(exec.Command(filepath.Join(o.dir, "updater.exe"), args...)).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			if y, err := ready.Read(o.set); err != nil || y == nil || y.List == nil || y.List.Version != "2026.12.29" {
+				t.Errorf("the next release is not ready: %+v %v", y, err)
+			}
 		})
 	}
 }

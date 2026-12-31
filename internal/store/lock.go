@@ -35,12 +35,30 @@ func Lock(dir string) (unlock func(), err error) {
 	} else if err != nil {
 		log.Printf("this disk has no locks, so nothing stops a second server on the same folder: %v", err)
 	}
+	return letsGo(f), nil
+}
+
+func letsGo(f *os.File) func() {
 	return sync.OnceFunc(func() {
 		// Closing alone is not enough: while this program starts another one, that has the
 		// handle too for a moment, and so the lock.
 		unlockFile(f)
 		f.Close()
-	}), nil
+	})
+}
+
+// LockFile takes one file that is there already, in the way of Lock. It gives ErrTaken if
+// somebody else has it, and makes no file.
+func LockFile(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return letsGo(f), nil
 }
 
 // Full reports whether an error says that the disk is full.
