@@ -14,6 +14,8 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Coordinator** | The session that leads all work in a folder and the folders in it, through other sessions. Only a person starts one. |
 | **Lead** | The session that brings one goal to its end, step by step, with a list of tasks and a session for each. It was called manager before, and is still stored under that name. |
 | **Supervisor** | A session that has other sessions work for it: a coordinator or a lead. Those sessions are its threads. The page does not use this word; it names the role. |
+| **Missed question** | A question of a thread that nobody answered in 10 minutes. The step was left out. **Ask again** lets the thread ask it once more, and approves nothing. |
+| **Locked** | A session at rest that Workmate lets do nothing, or not all, before a person says something there: it has a missed question, or had 40 messages in a row without a person. **Go on** ends that, and approves nothing. |
 | **Notes** | What an agent gets to know beside your message. Instructions come whole in every session; a skill (a way of working) and a memory (facts and decisions) are read when they are needed. |
 | **Linked folder** | A folder on a computer in which agents may work, with rights for each account. They also count in the folders in it, up to one with rights of its own. |
 | **Sandbox** | A container of its own in which a session can work, with its own copy and no folder of the computer. This is a wall. |

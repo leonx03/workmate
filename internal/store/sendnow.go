@@ -47,6 +47,8 @@ type addressed struct {
 	effort       string
 	auto, own    bool
 	context      *wire.Context
+
+	looked, anew int64
 }
 
 // turnsTo takes from a message whose work this is now, and which model does it.
@@ -96,7 +98,7 @@ func (s *session) keepsWhose(ev wire.Event) {
 		s.whose = nil
 	}
 	x := s.sum
-	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, x.Alone, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context})
+	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, x.Alone, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew})
 }
 
 // asIfNever puts the row back as it was before a message that no model gets, with what the
@@ -106,17 +108,44 @@ func (s *session) asIfNever(seq int64) {
 	if i < 0 {
 		return
 	}
+	s.unlooks(seq)
 	a, x, after, measured := s.whose[i], &s.sum, s.whose[i+1:], s.sum.Context
 	s.whose = slices.Clone(s.whose[:i])
 	x.Aside, x.Wrote, x.Asker, x.Alone, s.asked = a.aside, a.wrote, a.asker, a.alone, a.asked
 	x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context = a.account, a.model, a.effort, a.auto, a.own, a.context
 	for _, b := range after {
 		s.keepsWhose(b.msg)
+		last := &s.whose[len(s.whose)-1]
+		last.looked, last.anew = b.looked, b.anew
 		s.turnsTo(b.msg)
 	}
 	if measured != nil { // that is newer
 		x.Context = measured
 	}
+}
+
+// unlooks is for a message that no agent got: what a person missed before it waits again, as if they
+// had not written it. What they did since then still counts.
+func (s *session) unlooks(seq int64) {
+	i := slices.IndexFunc(s.whose, func(a addressed) bool { return a.msg.Seq == seq })
+	if i < 0 {
+		return
+	}
+	s.whose = slices.Clone(s.whose)
+	a := s.whose[i]
+	back := func(looked, anew *int64) {
+		if *looked == seq {
+			*looked = a.looked
+		}
+		if *anew == seq {
+			*anew = a.anew
+		}
+	}
+	for j := range s.whose[i+1:] {
+		b := &s.whose[i+1+j]
+		back(&b.looked, &b.anew)
+	}
+	back(&s.looked, &s.anew)
 }
 
 // outlives reports whether a question can stay open after the end of its turn: only one of a
@@ -258,6 +287,7 @@ func (s *session) isBack(msg, ev wire.Event) {
 			s.stops = map[int64]bool{}
 		}
 		s.neverGot(msg.Seq)
+		s.unlooks(msg.Seq)
 		s.reopens(msg.Seq, ev.Seq)
 		if s.stops[msg.Seq] = true; fromPerson(msg) {
 			s.addUndone(wire.Undone{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter})

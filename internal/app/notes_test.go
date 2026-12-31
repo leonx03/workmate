@@ -447,6 +447,38 @@ func TestACoordinatorSaysThatThereIsNothing(t *testing.T) {
 	}
 }
 
+// The list of what waits shows with a tool without input, and its answer is what the server says. An older
+// server does not know it, and then the coordinator tells it in its own words.
+func TestACoordinatorShowsWhatWaits(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.SupervisorAsk
+	code, says := http.StatusOK, `{"text":"Workmate shows it."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.SupervisorAsk{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	if text, ok := a.supervise("s", "show_waiting", json.RawMessage(`{}`)); !ok || text != "Workmate shows it." || !reflect.DeepEqual(asked, wire.SupervisorAsk{Session: "s", Do: "waiting"}) {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	code = http.StatusBadRequest
+	for _, says = range []string{"there is no such session under this one\n", "unknown request\n"} {
+		if text, ok := a.supervise("s", "show_waiting", json.RawMessage(`{}`)); ok || text != "The server is older than Workmate on this computer and cannot show this list yet. Go on without it, and say yourself what waits for the user." {
+			t.Errorf("%q: %v %q", says, ok, text)
+		}
+	}
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false, "": false} {
+		all := append(roleTools(role), tools...)
+		i := slices.IndexFunc(all, func(x agent.Tool) bool { return x.Name == "show_waiting" })
+		if i >= 0 != want || strings.Contains(roleNote(role), "show_waiting") != want {
+			t.Errorf("with the role %q: %d", role, i)
+		} else if want && (len(all[i].Input["properties"].(map[string]any)) != 0 || !strings.Contains(all[i].Description, "call this first")) {
+			t.Errorf("%+v", all[i])
+		}
+	}
+}
+
 func TestACoordinatorLooksBack(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
