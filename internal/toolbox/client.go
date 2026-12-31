@@ -220,6 +220,10 @@ func (s signed) RoundTrip(r *http.Request) (*http.Response, error) {
 type line struct {
 	session *mcp.ClientSession
 	changed atomic.Bool // the service said that its list is another one
+
+	// These go with the lock of the box.
+	users int
+	gone  bool // nobody gets it any more, so the last one closes it
 }
 
 // address takes what a person typed.
@@ -261,11 +265,7 @@ func connect(ctx context.Context, c *http.Client, at string, give func(context.C
 }
 
 // close ends the connection. It does not wait for the service.
-func (l *line) close() {
-	if l != nil {
-		go l.session.Close()
-	}
-}
+func (l *line) close() { go l.session.Close() }
 
 // why puts what went wrong in our own words.
 func (t *trip) why(ctx context.Context, err, other error) error {
@@ -288,8 +288,9 @@ func (t *trip) why(ctx context.Context, err, other error) error {
 	return other
 }
 
-// actions reads the list of what the service can do.
-func (l *line) actions(ctx context.Context) ([]Action, error) {
+// actions reads the list of what the service can do. The values of the sign-in are not in it: the
+// list is kept, and goes to agents.
+func (l *line) actions(ctx context.Context, values []Secret) ([]Action, error) {
 	l.changed.Store(false) // what is said from here on is news again
 	t, out, seen := &trip{}, []Action{}, map[string]bool{}
 	for x, err := range l.session.Tools(context.WithValue(ctx, tripKey{}, t), nil) {
@@ -299,7 +300,8 @@ func (l *line) actions(ctx context.Context) ([]Action, error) {
 		if len(out) == maxActions {
 			return nil, ErrMany
 		}
-		if a, ok := actionOf(x); ok && !seen[a.Name] {
+		if a, ok := actionOf(x); ok && !seen[a.Name] && hide(a.Name, values) == a.Name {
+			a.Title, a.Text, a.Input = hide(a.Title, values), hide(a.Text, values), []byte(hide(string(a.Input), values))
 			seen[a.Name] = true
 			out = append(out, a)
 		}

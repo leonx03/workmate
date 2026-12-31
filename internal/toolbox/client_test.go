@@ -43,7 +43,7 @@ func TestReadAndCall(t *testing.T) {
 	s, way := service(t)
 	s.Set(func(s *made.Service) { s.Open = true })
 	l := open(t, s, way)
-	list, err := l.actions(t.Context())
+	list, err := l.actions(t.Context(), nil)
 	if err != nil || len(list) != 2 || list[0].Name != "search_notes" || !list[0].Reads || list[1].Reads || list[0].Sum == list[1].Sum || len(list[0].Sum) != 64 {
 		t.Fatalf("%v %+v", err, list)
 	}
@@ -194,7 +194,7 @@ func TestSlow(t *testing.T) {
 	if _, out, err := l.call(ctx, "search_notes", nil); out != unknown || err != ErrSlow {
 		t.Error(out, err)
 	}
-	if _, err := l.actions(ctx); err != ErrSlow {
+	if _, err := l.actions(ctx, nil); err != ErrSlow {
 		t.Error(err)
 	}
 	if connectTakes != 15*time.Second || callTakes != time.Minute {
