@@ -1058,6 +1058,16 @@ func (a *App) finishTask(t *task, state, why string) {
 	close(t.done)
 	a.dropTask(t)
 	if t.person != nil {
+		select {
+		case <-t.person.Twice(): // also while the driver closed: then escapes looks no more
+			a.desks.mu.Lock()
+			known := t.why == stoppedBy
+			a.desks.mu.Unlock()
+			if !known {
+				a.forgetYes(t.session)
+			}
+		default:
+		}
 		t.person.Close()
 	}
 	d := &a.desks
@@ -1079,7 +1089,7 @@ func (a *App) finishTask(t *task, state, why string) {
 func (a *App) dropTask(t *task) {
 	x := t.take()
 	stopped := false
-	if own := t.killed.Swap(false) && (t.wide.Load() || t.person != nil); x != nil && !own {
+	if own := t.killed.Swap(false) && (t.wide.Load() || t.person != nil); x != nil && !own && !t.byHands() { // Hands knows of no Stop that the app did not hear
 		stopped = a.stoppedThere(t, x)
 	}
 	if stopped {

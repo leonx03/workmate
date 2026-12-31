@@ -55,6 +55,7 @@ type madeUp struct {
 	sign     *madeUpSign
 	somebody *somebody
 	locked   error // why nobody can use the screen
+	cards    bool  // DeskDive wants a click for each step
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -255,9 +256,16 @@ func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 		return err
 	}
 	d.m.mu.Lock()
-	slow, fails := d.m.slow, d.m.fails
-	d.m.steps = append(d.m.steps, s)
+	slow, fails, card := d.m.slow, d.m.fails, d.m.cards
+	if card {
+		d.m.state = desk.Reviewing
+	} else {
+		d.m.steps = append(d.m.steps, s)
+	}
 	d.m.mu.Unlock()
+	if card {
+		return &desk.Halt{State: desk.Reviewing}
+	}
 	if slow {
 		select {
 		case <-d.gone:
@@ -612,6 +620,189 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 	if code := at("POST", "/app/desk", map[string]bool{"on": false}); code != 204 || c.a.desks.of(c.id) != nil {
 		t.Errorf("the switch in the window: %d", code)
 	}
+}
+
+// TestWindowApprovesInAPause: when a person takes the mouse, Hands lets go of everything. So the
+// window at that computer approves again, until the task goes on by itself.
+func TestWindowApprovesInAPause(t *testing.T) {
+	quietFor(t, inTime)
+	deskBusy = time.Millisecond
+	r := newWide(t)
+	c := r.deskCase
+	other := c.session(c.phone, c.a, c.dir, "c")
+	number := 0
+	answers := func(when string, want int) {
+		t.Helper()
+		out, id := make(chan bool, 1), ""
+		go func() { out <- c.a.opt.Agent.Ask(other, wire.Event{Tool: "Bash", Text: "x", Detail: "x"}) }()
+		number++
+		eventually(t, when+": a question", func() bool {
+			n := 0
+			for _, e := range c.events(c.phone, other) {
+				if e.Kind == wire.Ask {
+					n, id = n+1, e.ID
+				}
+			}
+			return n == number
+		})
+		if code := atHandler(c.win, "POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": true}); code != want {
+			t.Errorf("%s: a yes in the window gives %d, and not %d", when, code, want)
+		}
+		if want != 204 {
+			atHandler(c.win, "POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": false})
+		}
+		if yes := <-out; yes != (want == 204) {
+			t.Errorf("%s: the agent hears %v", when, yes)
+		}
+	}
+	c.press(c.id, wire.DeskAll)
+	r.may("given", true)
+	r.goesOn("at work", "notes")
+	answers("while it works", 403)
+	c.m.somebody.touches()
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "a pause", func() bool { d := c.state(c.id); return d.State == wire.DeskPaused && d.Itself })
+	eventually(t, "Hands let go", func() bool { return !c.a.guarded() && c.m.running() == 0 })
+	if len(c.m.done()) != 0 {
+		t.Error("it did the step over a person")
+	}
+	answers("in the pause", 204)
+	c.press(c.id, wire.DeskResume)
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "at the computer in between") {
+		t.Errorf("%+v", got)
+	}
+	answers("after it", 403)
+	if got := c.act(click(5, 5)); !got.ok || len(c.m.done()) != 1 {
+		t.Errorf("the step after it: %+v", got)
+	}
+}
+
+// cardSteps are those for which DeskDive wants a click at the computer.
+func cardSteps() []map[string]any {
+	key := func(keys ...string) map[string]any { return map[string]any{"do": "key", "keys": keys} }
+	return []map[string]any{key("enter"), key("delete"), key("backspace"), key("ctrl", "w"), key("alt", "f4"), {"do": "type", "text": "one\ntwo\nshutdown now\n"}}
+}
+
+// TestWideNeedsNoCard: with a yes for the computer Workmate does these steps itself, and nobody
+// has to click.
+func TestWideNeedsNoCard(t *testing.T) {
+	r := newWide(t)
+	r.m.set(func() { r.m.cards = true }) // of a DeskDive, if one starts
+	r.press(r.id, wire.DeskAll)
+	r.may("given", true)
+	if got := get(t, r.start("notes")); !got.ok || !strings.Contains(got.text, "No key and no text waits for a click") {
+		t.Fatalf("%+v", got)
+	}
+	steps := cardSteps()
+	if got := r.act(steps...); !got.ok || !strings.Contains(got.text, fmt.Sprintf("Did %d of %d steps", len(steps), len(steps))) {
+		t.Errorf("%+v", got)
+	}
+	r.m.set(func() {
+		if len(r.m.steps) != len(steps) || r.m.steps[5].Text != "one\ntwo\nshutdown now\n" || r.m.hands != 1 || r.m.dives != 0 {
+			t.Errorf("%d steps, with %d Hands and %d DeskDives", len(r.m.steps), r.m.hands, r.m.dives)
+		}
+	})
+	if !r.m.somebody.marks() {
+		t.Error("what another program does counts as input of Workmate")
+	}
+	if n := r.count(wire.Ask); n != 0 {
+		t.Errorf("%d questions", n)
+	}
+}
+
+// TestOrdinaryKeepsItsCard: with a yes for one program it is DeskDive that works, and nothing
+// happens before a click on its card.
+func TestOrdinaryKeepsItsCard(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.cards = true })
+	for i, s := range cardSteps() {
+		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s}})
+		eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+		c.press(c.id, wire.DeskSkip)
+		if got := get(t, out); !strings.Contains(got.text, skipped) {
+			t.Errorf("%v: %+v", s, got)
+		}
+		c.m.set(func() {
+			if len(c.m.steps) != 0 || c.m.hands != 0 || c.m.dives != i+2 {
+				t.Errorf("%v: done %v, with %d Hands and %d DeskDives", s, c.m.steps, c.m.hands, c.m.dives)
+			}
+		})
+	}
+	if c.m.somebody.marks() {
+		t.Error("what DeskDive does counts as a person")
+	}
+	if !strings.Contains(deskTool.Description, "With a yes for one program, the keys Enter") || !strings.Contains(deskTool.Description, "no key and no text waits for a click") {
+		t.Error("the tool does not say when a click is needed")
+	}
+}
+
+// TestHandsLookBeforeEachPiece: what may change while a text is typed ends it there. Nothing tells
+// the task of it, so this is what Hands asks itself.
+func TestHandsLookBeforeEachPiece(t *testing.T) {
+	for name, x := range map[string]struct {
+		do    func(r *deskRuns)
+		hears string
+		ends  bool
+	}{
+		"its commands do not go on by themselves": {func(r *deskRuns) {
+			r.a.keep(func(c *Config) {
+				c.Folders = slices.Clone(c.Folders)
+				for i := range c.Folders {
+					c.Folders[i].Always = nil
+				}
+			})
+		}, notWide, true},
+		"the switch is off":             {func(r *deskRuns) { r.a.keep(func(c *Config) { c.Desk = false }) }, "switched off", true},
+		"Workmate itself is in front":   {func(r *deskRuns) { r.front(2) }, partThere, false},
+		"a program of an administrator": {func(r *deskRuns) { r.m.set(func() { r.m.above = 1 }) }, partThere, false},
+		"a terminal":                    {func(r *deskRuns) { r.m.set(func() { r.m.class = []string{"ConsoleWindowClass"} }) }, partThere, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			was := deskEye
+			deskEye = time.Hour // so it is not the look beside the typing that sees it
+			defer func() { deskEye = was }()
+			r := newWide(t)
+			r.press(r.id, wire.DeskAll)
+			r.may("given", true)
+			r.goesOn("at first", "notes")
+			r.m.set(func() { r.m.slow = true })
+			out := r.use(r.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}}})
+			eventually(t, "it types", func() bool { return len(r.m.done()) == 1 })
+			x.do(r)
+			got := get(t, out)
+			if !strings.Contains(got.text, x.hears) {
+				t.Errorf("the model hears %+v", got)
+			}
+			if over := r.a.desks.of(r.id) == nil; over != x.ends {
+				t.Errorf("the task is over: %v", over)
+			}
+			if n := len(r.m.done()); n != 1 {
+				t.Errorf("%d steps", n)
+			}
+		})
+	}
+}
+
+// TestALockedScreenIsNoWait: the model hears it at once, and the yes stays.
+func TestALockedScreenIsNoWait(t *testing.T) {
+	r := newWide(t)
+	r.press(r.id, wire.DeskAll)
+	r.may("given", true)
+	r.m.set(func() { r.m.locked = desk.ErrLocked })
+	if got := get(t, r.start("notes")); got.ok || !strings.Contains(got.text, "is locked") {
+		t.Errorf("at the start: %+v", got)
+	}
+	r.m.set(func() { r.m.locked = nil })
+	if got := get(t, r.start("notes")); !got.ok {
+		t.Errorf("after it: %+v", got)
+	}
+	r.m.somebody.touches() // as who locks it does
+	r.m.set(func() { r.m.locked = desk.ErrLocked })
+	if got := r.act(click(5, 5)); got.ok || !strings.Contains(got.text, "is locked") || len(r.m.done()) != 0 {
+		t.Errorf("during a task: %+v", got)
+	}
+	r.may("after all of that", true)
 }
 
 // The same for a question of a thread, which a person answers in the conversation of

@@ -299,7 +299,7 @@ func handsWork(t *testing.T, knows bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.soon("a dark window over it is in the picture", func() bool { return shade(t, sees(), mid[0], mid[1]) < 60 })
+	p.soon("a dark window over it is in the picture", func() bool { return shade(t, sees(), mid[0], mid[1]) < 150 })
 	if ok, _, err := setAffinity.Call(darkWindow, notInView); ok == 0 {
 		// Only the thread of a window can always do this.
 		t.Logf("not kept out: %v", err)

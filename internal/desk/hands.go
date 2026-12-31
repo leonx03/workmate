@@ -122,7 +122,7 @@ func (h *Hands) Owns(Window) bool { return false }
 // State tells whether it still does something. It waits for nothing.
 func (h *Hands) State(context.Context) (string, error) {
 	if h.over() {
-		return Stopped, nil
+		return "", errHandsGone
 	}
 	if h.came() {
 		return Paused, nil
