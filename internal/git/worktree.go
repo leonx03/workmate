@@ -478,11 +478,12 @@ func mendOne(common, path string, known Known) error {
 }
 
 // prune lets git forget the copy that belongs at path, because somebody deleted it by hand,
-// and all others that are gone. Those that Workmate knows are mended first. If one of them is
+// and with others all of them that are gone. Who clears up one copy asks without: another one
+// can be away for a while, and git would lose what is staged in it. Those that Workmate knows are mended first. If one of them is
 // not in order after that, or a copy waits in a deleted folder, only the one at path is
 // forgotten, and what still has the branch of it. One that waits itself is not, and that is
 // an error.
-func prune(ctx context.Context, folder, path, branch string, ask func() Known) error {
+func prune(ctx context.Context, folder, path, branch string, others bool, ask func() Known) error {
 	places.RLock()
 	defer places.RUnlock()
 	// The caller saw nothing there, but that was before nothing could move.
@@ -502,7 +503,7 @@ func prune(ctx context.Context, folder, path, branch string, ask func() Known) e
 	if waits(path) {
 		return errWaits
 	}
-	all := mend(ctx, folder, known, known.At) == nil
+	all := mend(ctx, folder, known, known.At) == nil && others
 	list, err := kept(common)
 	if err != nil {
 		return err
@@ -600,12 +601,18 @@ func half(path string) bool {
 }
 
 // putAside makes room for a whole copy in the place of a half one. An earlier version let
-// sessions work in such a one, so its files stay, beside it.
-func putAside(path string) error {
+// sessions work in such a one, so its files stay, beside it. What the copy names can be of
+// another repository, so only an entry of this one goes.
+func putAside(ctx context.Context, folder, path string) error {
 	entry, err := pointer(filepath.Join(path, ".git"))
 	if err != nil {
 		return err
 	}
+	common, err := commonDir(ctx, folder)
+	if err != nil {
+		return err
+	}
+	ours := sameFile(filepath.Dir(entry), filepath.Join(common, "worktrees"))
 	to := path + ".half"
 	for n := 2; ; n++ {
 		if _, err := os.Lstat(to); err != nil {
@@ -613,7 +620,7 @@ func putAside(path string) error {
 		}
 		to = fmt.Sprintf("%s.half%d", path, n)
 	}
-	if err := os.Rename(path, to); err != nil {
+	if err := os.Rename(path, to); err != nil || !ours {
 		return err
 	}
 	return os.RemoveAll(entry)

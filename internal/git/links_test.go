@@ -1,11 +1,13 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -86,6 +88,8 @@ func TestNothingIsMadeBehindALink(t *testing.T) {
 					leads(t, other, filepath.Join(r, which))
 					if err := makes(t, r); (err == nil) != itself {
 						t.Errorf("it was made: %v", err)
+					} else if err != nil && (!errors.Is(err, ErrLink) || !strings.Contains(err.Error(), "First move all that is in it into a normal folder")) {
+						t.Errorf("it does not say what to do: %v", err)
 					}
 					if now := allIn(t, other); !slices.Equal(now, was) {
 						t.Errorf("the other folder has %q, and had %q", now, was)
@@ -197,5 +201,62 @@ func TestACopyOfARepositoryBehindALink(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// A link can come while a first commit is made. What is behind it stays then too.
+func TestALinkComesWhileAFirstCommitIsMade(t *testing.T) {
+	for kind, leads := range links() {
+		t.Run(kind, func(t *testing.T) {
+			r, other := t.TempDir(), t.TempDir()
+			write(t, filepath.Join(folder(t, r, "node_modules"), "a.txt"), "x")
+			write(t, filepath.Join(r, "a.txt"), "x")
+			write(t, filepath.Join(folder(t, other, "x"), "mine.txt"), "x")
+			leads(t, other, filepath.Join(r, "link"))
+			g, err := Look(t.Context(), r, t.TempDir(), sorts)
+			ok(t, err)
+			was, swaps, comes := allIn(t, other), sorts, false
+			swaps.Built = func(n string) bool {
+				if _, err := os.Lstat(filepath.Join(r, Dir, "x", ".git", "HEAD")); err == nil && !comes { // so it is the second look
+					comes = true
+					ok(t, os.Rename(filepath.Join(r, Dir), filepath.Join(t.TempDir(), "was")))
+					ok(t, os.Rename(filepath.Join(r, "link"), filepath.Join(r, Dir)))
+				}
+				return sorts.Built(n)
+			}
+			if _, _, err := Begin(t.Context(), r, Aside(r, "x"), g.Mark, []string{"a.txt"}, swaps); err == nil {
+				t.Error("it was made")
+			}
+			if !comes {
+				t.Error("the test proves nothing")
+			}
+			if now := allIn(t, other); !slices.Equal(now, was) {
+				t.Errorf("the other folder has %q, and had %q", now, was)
+			}
+		})
+	}
+}
+
+// What a half copy names goes only if git keeps it for this repository.
+func TestAHalfCopyNamesAnotherPlace(t *testing.T) {
+	const branch = "workmate/x"
+	r, other := repo(t), t.TempDir()
+	mine := folder(t, other, "worktrees", "x")
+	write(t, filepath.Join(mine, "locked"), making)
+	write(t, filepath.Join(mine, "mine.txt"), "x")
+	dir := folder(t, r, Dir, "x")
+	write(t, filepath.Join(dir, ".git"), "gitdir: "+filepath.ToSlash(mine)+"\n")
+	write(t, filepath.Join(dir, "work.txt"), "x")
+	was := allIn(t, other)
+	if got, err := Worktree(t.Context(), r, dir, branch, nil); err != nil || got != branch {
+		t.Errorf("no copy: %q %v", got, err)
+	}
+	if now := allIn(t, other); !slices.Equal(now, was) {
+		t.Errorf("the other folder has %q, and had %q", now, was)
+	}
+	for _, at := range []string{filepath.Join(dir+".half", "work.txt"), filepath.Join(dir, "a.txt")} {
+		if _, err := os.Lstat(at); err != nil {
+			t.Error(err)
+		}
 	}
 }

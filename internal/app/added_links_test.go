@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -343,6 +345,142 @@ func TestDeletingASessionBehindALink(t *testing.T) {
 			a.works.pending.Wait()
 			isThere(t, false, filepath.Dir(filepath.Dir(got[0].Path)), dir)
 			isThere(t, true, filepath.Join(real, ".git"))
+		})
+	}
+}
+
+// Clearing up one session leaves what git knows of another one, also while the folder with
+// their copies is away.
+func TestDeletingASessionLeavesTheCopyOfAnother(t *testing.T) {
+	const second = "secondsession"
+	ways := links()
+	ways["nothing"] = nil
+	for kind, leads := range ways {
+		t.Run(kind+" in its place", func(t *testing.T) {
+			a, repo, other := serving(t, "hello"), repository(t), t.TempDir()
+			a.LinkFolder(repo)
+			at := map[string]string{}
+			for _, session := range []string{addedTo, second} {
+				a.works.change(session, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
+				dir, err := a.place(t.Context(), wire.Command{Session: session, Folder: repo, Account: "c", Place: wire.Direct})
+				if err != nil {
+					t.Fatal(err)
+				}
+				at[session] = dir
+			}
+			dir := at[second]
+			gitIn(t, dir, "checkout", "-q", "--detach")
+			gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "on no branch")
+			putFile(t, filepath.Join(dir, "staged.txt"))
+			gitIn(t, dir, "add", "staged.txt")
+			holds := func() string {
+				return gitIn(t, dir, "log", "--format=%H %s") + gitIn(t, dir, "status", "--porcelain") + gitIn(t, dir, "ls-files", "--stage")
+			}
+			was := holds()
+
+			forget := func() {
+				a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: addedTo, ID: "f"})
+				a.works.pending.Wait()
+			}
+			mark, moved := filepath.Join(repo, ".workmate"), filepath.Join(other, "moved")
+			ok(t, os.Rename(mark, moved))
+			if leads != nil {
+				leads(t, moved, mark)
+				forget()
+				ok(t, os.Remove(mark))
+			}
+			forget() // as at the next start of the app, before the folder is back
+			ok(t, os.Rename(moved, mark))
+			if now := holds(); now != was {
+				t.Errorf("the other copy holds\n%s\nand it was\n%s", now, was)
+			}
+		})
+	}
+}
+
+// A deleted folder does not go where a link leads to, and nothing there is removed for good.
+func TestDeletingAFolderFollowsNoLink(t *testing.T) {
+	for kind, leads := range links() {
+		for _, which := range []string{git.Dir, git.Dir + "/deleted", git.Beside} {
+			t.Run(kind+" "+which, func(t *testing.T) {
+				a, home := newApp(t)
+				group := folder(t, home, "group")
+				deep, at := folder(t, group, "deep"), filepath.Join(group, filepath.FromSlash(which))
+				if which == git.Beside {
+					deep, at = group, filepath.Join(home, which)
+				}
+				putFile(t, filepath.Join(deep, "is.txt"))
+				ok(t, a.LinkFolder(group))
+				ok(t, a.DeleteFolder(t.Context(), deep, nil))
+				gone := a.DeletedFolders()
+				if len(gone) != 1 {
+					t.Fatalf("%+v", gone)
+				}
+				other := t.TempDir()
+				ok(t, os.Rename(at, filepath.Join(other, "in")))
+				leads(t, filepath.Join(other, "in"), at)
+				was := allIn(t, other)
+				if _, err := a.PutBack(gone[0].ID); !errors.Is(err, git.ErrLink) {
+					t.Errorf("put back: %v", err)
+				}
+				isThere(t, false, deep)
+				if err := a.RemoveDeleted(gone[0].ID); !errors.Is(err, git.ErrLink) {
+					t.Errorf("removed for good: %v", err)
+				}
+				if which == git.Beside {
+					ok(t, a.LinkFolder(folder(t, deep)))
+				} else {
+					folder(t, deep)
+				}
+				if err := a.DeleteFolder(t.Context(), deep, nil); !errors.Is(err, git.ErrLink) {
+					t.Errorf("deleted: %v", err)
+				}
+				isThere(t, true, deep)
+				if now := allIn(t, other); !slices.Equal(now, was) {
+					t.Errorf("the other folder has %q, and had %q", now, was)
+				}
+			})
+		}
+	}
+}
+
+// Nor does a project that comes, or is thrown away.
+func TestAProjectThatComesFollowsNoLink(t *testing.T) {
+	for kind, leads := range links() {
+		t.Run(kind, func(t *testing.T) {
+			x, other := newComer(t), t.TempDir()
+			fetched, made, left := x.wants(x.root, "shop"), x.newOne(x.root), x.newOne(x.root)
+			left.Folder = filepath.Join(x.root, "left")
+			x.m.refuse = 403 // so its folder is made, and can be thrown away
+			x.fails("before the link", x.does(left), wire.TroubleRefused)
+			for _, q := range []wire.Arriving{fetched, made, left} {
+				for _, what := range []string{"clone", "ready", "new", "begin", "gone"} {
+					if q.ID != left.ID || what != "gone" { // without it, the folder itself would go there
+						putFile(t, filepath.Join(other, what+"-"+q.ID, "mine.txt"))
+					}
+				}
+			}
+			was, mark := allIn(t, other), filepath.Join(x.root, git.Dir)
+			os.Remove(mark)
+			leads(t, other, mark)
+			for what, q := range map[string]wire.Arriving{"fetched": fetched, "made": made} {
+				if got := x.does(q); got.Problem == nil {
+					t.Errorf("%s: it came: %+v", what, got)
+				}
+				isThere(t, false, q.Folder)
+			}
+			if x.a.leaves(t.Context(), x.a.comes.get(left.ID)) {
+				t.Error("it says that all is thrown away")
+			}
+			isThere(t, true, left.Folder)
+			for _, q := range []wire.Arriving{fetched, left} {
+				if x.a.sweep(arrival{ID: q.ID, Folder: q.Folder}) {
+					t.Error("it says that all is swept")
+				}
+			}
+			if now := allIn(t, other); !slices.Equal(now, was) {
+				t.Errorf("the other folder has %q, and had %q", now, was)
+			}
 		})
 	}
 }
