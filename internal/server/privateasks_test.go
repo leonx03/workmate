@@ -787,6 +787,25 @@ func TestAPartThatNeverBegan(t *testing.T) {
 	k.hears("did not start")
 }
 
+// That a thread goes and whether it began are one word about it. Who looks in between would tell the
+// one that asked that it finished.
+func TestAPartGoesInOneWord(t *testing.T) {
+	k := newAskNet(t)
+	id, _ := store.ReadPrivateID(k.says(k.starts(k.asks(), "/f/1"), 200)[0])
+	over := make(chan struct{})
+	k.srv.asks.mu.Lock()
+	go func() { defer close(over); k.srv.privateAccounts(k.pc, k.hello.Accounts[:1]) }()
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if k.srv.privates.book.Is(id) != "" {
+			t.Error("it goes while somebody looks at the asks")
+			break
+		}
+	}
+	k.srv.asks.mu.Unlock()
+	<-over
+	k.hears("did not start")
+}
+
 // The same press starts once, also if the server started anew in between.
 func TestTheSamePressAfterANewStart(t *testing.T) {
 	k := newAskNet(t)
