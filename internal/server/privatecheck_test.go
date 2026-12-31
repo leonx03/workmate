@@ -214,7 +214,7 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 	eventually := func(what string, want ...string) {
 		t.Helper()
 		slices.Sort(want)
-		for end := time.Now().Add(5 * time.Second); !slices.Equal(left(), want); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(inTime); !slices.Equal(left(), want); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatalf("%s: %q is left and not %q", what, left(), want)
 			}

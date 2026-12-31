@@ -116,7 +116,7 @@ func (p *pressing) line(h wire.Hello) (next func() wire.Command) {
 		select {
 		case c := <-got:
 			return c
-		case <-time.After(10 * time.Second):
+		case <-time.After(inTime):
 			p.t.Fatal("nothing comes")
 			return wire.Command{}
 		}
@@ -125,7 +125,7 @@ func (p *pressing) line(h wire.Hello) (next func() wire.Command) {
 
 func (p *pressing) soon(what string, is func() bool) {
 	p.t.Helper()
-	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); !is(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			p.t.Fatal("not in time: " + what)
 		}
