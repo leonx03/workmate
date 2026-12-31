@@ -230,6 +230,7 @@ const (
 	notHeld    = "a message is being made ready"
 	notHalted  = "its turn is being stopped"
 	notSummary = "a summary is being made"
+	notGiven   = "what was asked is being given again"
 	notBeside  = "something is asked beside the work"
 	notWithin  = "a question is open in the middle of a step"
 	notBack    = "a message is being taken back"
@@ -267,6 +268,8 @@ func (r *run) quiet() string {
 		return notHalted
 	case r.begun && r.now.compact || sums || r.gauge.packs():
 		return notSummary
+	case r.given.busy(): // later the server sees what is missing, and sends it with a message
+		return notGiven
 	case len(r.pause.looks) > 0 || asks:
 		return notBeside
 	case slices.ContainsFunc(r.queue, func(t turn) bool { return t.id == "" && !t.own }):

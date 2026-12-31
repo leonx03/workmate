@@ -85,6 +85,7 @@ type session struct {
 	checks map[pull]checks       // of its pull requests, as they were last
 	knows  map[wire.Checked]bool // of a lead: the ends of checks that it was told of
 	parts  parts                 // which steps are of a subagent
+	short  bool                  // see Shortened
 	kept   Kept
 	left   []LeftOut        // the steps that nobody answered in time
 	anew   int64            // place since which those count for vain
@@ -314,6 +315,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.seen[ev.Src] = ev.N
 	}
 	s.parted(ev)
+	s.shortens(ev)
 	s.goesOn(ev)
 	s.choose(ev)
 	s.stir(ev)

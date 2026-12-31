@@ -666,6 +666,9 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				job.Earlier, err = takenAt(c.Folder, c.Session)
 			}
 		}
+		if c.Again != nil {
+			job.Again = a.withFiles(*c.Again, job.Earlier)
+		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
 				list := a.rules(then())

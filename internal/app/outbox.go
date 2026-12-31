@@ -35,20 +35,14 @@ type outbox struct {
 	src   string // this run of the app
 	n     int64
 	queue []wire.Posted
-	left  int // finished steps that the server does not have
+	left  int   // finished steps that the server does not have
+	has   int64 // the last step of this run of the app that it does have
 	wake  chan struct{}
 	empty *sync.Cond
 
 	// Finished steps go in order, so a count says which the server has.
 	put, got int64
 	last     map[string]int64 // of each session with steps that are not there yet: the last of those
-	waits    []stepWait
-}
-
-// stepWait waits until the server has this many finished steps.
-type stepWait struct {
-	upto int64
-	over chan struct{}
 }
 
 func openOutbox(path string) (*outbox, error) {
@@ -193,27 +187,44 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 			wait(ctx)
 			continue
 		}
-		o.reached(batch)
+		o.mu.Lock()
+		for _, p := range batch {
+			if p.Event.Src == o.src {
+				o.has = max(o.has, p.Event.N)
+			}
+			if p.Event.Kind != wire.Delta {
+				o.got++
+			}
+		}
+		maps.DeleteFunc(o.last, func(_ string, n int64) bool { return n <= o.got })
+		o.empty.Broadcast()
+		o.mu.Unlock()
 		o.sent()
 	}
 }
 
-// reached takes that the server has these steps.
-func (o *outbox) reached(batch []wire.Posted) {
+// reaches waits until the server has all finished steps up to now, whatever comes after them.
+func (o *outbox) reaches(ctx context.Context) error {
+	defer context.AfterFunc(ctx, func() { o.mu.Lock(); o.empty.Broadcast(); o.mu.Unlock() })()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for _, p := range batch {
-		if p.Event.Kind != wire.Delta {
-			o.got++
-		}
+	for n := o.n; o.left > 0 && o.has < n && ctx.Err() == nil; {
+		o.empty.Wait()
 	}
-	maps.DeleteFunc(o.last, func(_ string, n int64) bool { return n <= o.got })
-	o.waits = slices.DeleteFunc(o.waits, func(h stepWait) bool {
-		if h.upto <= o.got {
-			close(h.over)
-		}
-		return h.upto <= o.got
-	})
+	return ctx.Err()
+}
+
+// hears is that for the steps of one session, also those from before this run of the app. It says
+// no if ctx ended before that.
+func (o *outbox) hears(ctx context.Context, session string) bool {
+	defer context.AfterFunc(ctx, func() { o.mu.Lock(); o.empty.Broadcast(); o.mu.Unlock() })()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	upto := o.last[session]
+	for o.got < upto && ctx.Err() == nil {
+		o.empty.Wait()
+	}
+	return o.got >= upto
 }
 
 // sent empties the file, once the server has all that is in it.
@@ -245,29 +256,6 @@ func (o *outbox) drained(ctx context.Context) {
 	for o.left > 0 && ctx.Err() == nil {
 		o.empty.Wait()
 	}
-}
-
-// hears waits until the server has every finished step of a session until now, whatever others add
-// meanwhile. It says no if ctx ended before that.
-func (o *outbox) hears(ctx context.Context, session string) bool {
-	o.mu.Lock()
-	upto := o.last[session]
-	if upto <= o.got {
-		o.mu.Unlock()
-		return true
-	}
-	h := stepWait{upto, make(chan struct{})}
-	o.waits = append(o.waits, h)
-	o.mu.Unlock()
-	select {
-	case <-h.over:
-		return true
-	case <-ctx.Done():
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.waits = slices.DeleteFunc(o.waits, func(x stepWait) bool { return x.over == h.over })
-	return upto <= o.got
 }
 
 // unsent has what private threads said and the server does not have yet. It is in memory alone: when

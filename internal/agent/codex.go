@@ -387,6 +387,8 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 			c.uncut()
 		case "turn/start":
 			c.cutting, c.open = cutNone, ""
+		case injectItems:
+			c.injected(string(l.ID), false)
 		}
 		c.r.mu.Unlock()
 		switch method {
@@ -426,6 +428,8 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		if l.Result.Next == "" { // else there are more
 			c.onlyThose(l.Result.Data)
 		}
+	case injectItems:
+		c.injected(string(l.ID), true)
 	case forkThread:
 		c.forked(method, string(l.ID), l.Result.Thread.ID)
 	case "thread/start", "thread/resume":

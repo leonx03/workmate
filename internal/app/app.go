@@ -328,6 +328,7 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
+	opt.Agent.GiveBack = a.askedAgain
 	opt.Agent.Reach, opt.Agent.Read, opt.Agent.Back = a.reaches, a.isRead, a.isBack
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
@@ -621,6 +622,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Gets, hello.Renames, hello.Moves, hello.Private, hello.Joins = true, true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
 	hello.Takes = hello.Orders
+	hello.Again = a.opt.Agent.GiveBack != nil
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart(), Free: a.apartFree()}
