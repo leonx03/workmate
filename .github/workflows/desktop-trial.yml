@@ -1,0 +1,16 @@
+# Only for the trial of this branch; it goes away before the pull request.
+name: desktop-trial
+on: {push: {branches: [workmate/bbx73tle]}}
+permissions: {contents: read}
+concurrency: {group: desktop-trial, cancel-in-progress: true}
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - shell: bash
+        env: {WORKMATE_TEST_DESKTOP: 1}
+        run: go test -count=3 -timeout 10m -run 'TestWindowsHands|TestWindowsPerson' -v ./internal/desk
