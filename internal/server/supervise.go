@@ -815,7 +815,12 @@ func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAs
 // the session with this name or to a new one. A lead that only waits for its own
 // sessions is not at work, so leads have a bound of their own.
 func (s *Server) room(me wire.Session, to, role string) error {
-	if len(s.store.Halting(me.ID)) > 0 {
+	// It can be stopped since it asked. In a turn that its agent began by itself there is no message to stop.
+	now, err := s.store.Session(me.ID)
+	if err != nil {
+		return err
+	}
+	if stoppedLead(now) || len(s.store.Halting(me.ID)) > 0 {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
 	}
 	if me.Alone >= maxAlone {

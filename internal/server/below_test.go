@@ -557,3 +557,51 @@ func TestAStoppedLeadGoesOnForItsCoordinator(t *testing.T) {
 		t.Errorf("it heard %d times", n)
 	}
 }
+
+// Its agent can still begin a turn by itself, when a command in the background ends. It sets nobody to
+// work then.
+func TestAStoppedLeadSetsNobodyToWork(t *testing.T) {
+	asks := func(lead, kid string) map[string]wire.SupervisorAsk {
+		return map[string]wire.SupervisorAsk{"start": {Session: lead, Do: "start", Text: "x"}, "send": {Session: lead, Do: "send", To: kid, Text: "x"}}
+	}
+	// It was stopped at rest.
+	p, _, lead, kid := stoppedAtRest(t)
+	p.looks(kid, ci(3, "c1", ciRuns))
+	p.happen(lead, wire.Event{Kind: wire.Text, Text: "My command has ended."})
+	was := p.lasts()
+	for do, q := range asks(lead, kid) {
+		if code, text := p.do("pc", "POST", "/api/app/lead", q); code != http.StatusBadRequest || !strings.Contains(text, "was stopped") {
+			t.Errorf("%s: %d %s", do, code, text)
+		}
+	}
+	if p.lasts() != was {
+		t.Error("something began")
+	}
+	if got := p.asks(wire.MayLand{Session: lead, Repo: "me/shop", Number: 3, Commit: "c1", Base: "main"}); got.Do != wire.LandOver || !strings.Contains(got.Why, "stopped") {
+		t.Errorf("a merge that waits: %+v", got)
+	}
+	p.happen(lead, wire.Event{Kind: wire.Done})
+	p.write(lead, "go on")
+	p.takes(lead)
+	if code, text := p.do("pc", "POST", "/api/app/lead", asks(lead, kid)["start"]); code != http.StatusOK {
+		t.Errorf("after a message: %d %s", code, text)
+	}
+
+	// It is stopped in such a turn, while a call of it waits for its place.
+	for _, do := range []string{"start", "send"} {
+		p = newTide(t)
+		lead = p.gives("", wire.Lead, "d")
+		kid = p.gives(lead, "", "d")
+		p.ends(kid)
+		p.ends(lead)
+		p.happen(lead, wire.Event{Kind: wire.Text, Text: "My command has ended."})
+		before := p.session(lead)
+		if left := p.stopsBelow(lead); len(left) != 0 {
+			t.Errorf("%q was not reached", left)
+		}
+		was := p.lasts()
+		if got, err := p.s.supervised(before, p.l, asks(lead, kid)[do]); err == nil || !strings.Contains(err.Error(), "was stopped") || p.lasts() != was {
+			t.Errorf("%s after Stop: %+v %v", do, got, err)
+		}
+	}
+}
