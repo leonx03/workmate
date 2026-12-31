@@ -21,18 +21,17 @@ import (
 	"log"
 	network "net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
+	internet "github.com/leonx03/workmate/internal/outward"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -413,35 +412,13 @@ func pushAddress(text string) (*url.URL, error) {
 	return u, nil
 }
 
-var errInward = errors.New("this address is not on the internet")
-
-// onlyOutward looks at the address that is really used, so a name that points to this computer,
-// the network at home or the private network does not help. As in internal/box.
-func onlyOutward(_, address string, _ syscall.RawConn) error {
-	at, err := netip.ParseAddrPort(address)
-	a := at.Addr().Unmap()
-	if err != nil || !a.IsGlobalUnicast() || a.IsPrivate() || a.Is6() && !internet6.Contains(a) || slices.ContainsFunc(inward, func(p netip.Prefix) bool { return p.Contains(a) }) {
-		return errInward
-	}
-	return nil
-}
-
-var internet6 = netip.MustParsePrefix("2000::/3")
-
-var inward = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
-	// These hide an IPv4 address, which could be one of the above.
-	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32"),
-}
-
 // pushClient has no proxy, because then nobody here sees where it goes, and follows nothing.
 func pushClient() *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
-			DialContext:         (&network.Dialer{Timeout: 10 * time.Second, Control: onlyOutward}).DialContext,
+			DialContext:         (&network.Dialer{Timeout: 10 * time.Second, Control: internet.Only}).DialContext,
 			ForceAttemptHTTP2:   true,
 			DisableCompression:  true,
 			TLSHandshakeTimeout: 10 * time.Second,
