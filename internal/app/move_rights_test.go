@@ -211,7 +211,8 @@ type asksOnce struct {
 
 type someDesk struct{ Desk }
 
-func (someDesk) Here() bool { return true }
+func (someDesk) Here() bool     { return true }
+func (someDesk) Elevated() bool { return false }
 
 func newAsked(a *App, home string, all *asksOnce) *asked {
 	x := &asked{a: a, home: home, once: all, reach: a.gate("s", agent.Account{ID: "a"}).Allow}

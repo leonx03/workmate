@@ -85,6 +85,32 @@ func exeOf(pid uint32) string {
 	return windows.UTF16ToString(b[:n])
 }
 
+// elevatedOf reports whether a process runs as administrator. What Windows does not tell
+// counts as that.
+func elevatedOf(pid uint32) bool {
+	if pid == 0 {
+		return true
+	}
+	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return true
+	}
+	defer windows.CloseHandle(p)
+	var token windows.Token
+	if windows.OpenProcessToken(p, windows.TOKEN_QUERY, &token) != nil {
+		return true
+	}
+	defer token.Close()
+	var is, n uint32
+	if windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&is)), uint32(unsafe.Sizeof(is)), &n) != nil {
+		return true
+	}
+	return is != 0
+}
+
+// Elevated reports whether Workmate itself runs as administrator.
+func Elevated() bool { return elevatedOf(windows.GetCurrentProcessId()) }
+
 func class(w windows.HWND) string {
 	b := make([]uint16, 256)
 	n, _ := windows.GetClassName(w, &b[0], int32(len(b)))
@@ -99,18 +125,20 @@ func look(w windows.HWND) Window {
 	if ok, _, _ := getWindowRect.Call(uintptr(w), uintptr(unsafe.Pointer(&r))); ok != 0 {
 		out.Bounds = Rect{int(r.Left), int(r.Top), int(r.Right - r.Left), int(r.Bottom - r.Top)}
 	}
-	exe := exeOf(out.Process)
+	in := out.Process // of the program itself
+	exe := exeOf(in)
 	if strings.EqualFold(filepath.Base(exe), "ApplicationFrameHost.exe") {
-		var in gather
-		windows.EnumChildWindows(w, collect, unsafe.Pointer(&in))
-		exe = "" // without the app nobody knows what it is
-		for _, c := range in.list {
+		var all gather
+		windows.EnumChildWindows(w, collect, unsafe.Pointer(&all))
+		exe, in = "", 0 // without the app nobody knows what it is
+		for _, c := range all.list {
 			if class(c) == "Windows.UI.Core.CoreWindow" {
-				exe = exeOf(processOf(c))
+				in = processOf(c)
+				exe = exeOf(in)
 			}
 		}
 	}
-	out.Program = Program{Path: exe}
+	out.Program = Program{Path: exe, Elevated: elevatedOf(in)}
 	out.Classes = []string{class(w)}
 	return out
 }
@@ -198,6 +226,7 @@ func Programs() ([]Program, error) {
 			out[i].Terminal = true
 		}
 		out[i].Terminal = out[i].Terminal && x.Terminal()
+		out[i].Elevated = out[i].Elevated || x.Program.Elevated // one window of an administrator is enough
 	}
 	return out, nil
 }

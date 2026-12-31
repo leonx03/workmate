@@ -873,7 +873,7 @@ func TestALateStopAndAYes(t *testing.T) {
 				t.Errorf("a Stop %s ends a use that a person allowed after it: %+v", name, r)
 			}
 			l.lets()
-			l.app.desks.forget(l.id)
+			l.app.forgetYes(l.id)
 		}
 	}
 }

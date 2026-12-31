@@ -299,7 +299,7 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 button.now{width:auto;text-align:start}.now>i{margin-left:auto;padding-left:1.2ch;font-style:normal;font-weight:650;flex:none}#heard{position:fixed;clip-path:inset(50%);pointer-events:none}
 @media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl+.asked{margin-top:0}.asked .ops .b{flex:1 1 0}}
 /* The desktop: a line in the head, and the live picture at the end of the conversation. */
-.uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
+.uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}.uses>.br{flex:1 0 100%;height:0}.widely>div+div{margin:10px 0 14px}
 .desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
 /* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
 body.desk #upd,body.desk #newer,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
@@ -1859,6 +1859,7 @@ function question(d, sid, e, out) {
   let minutes = 10, hours = 2, drawn;
   const send = (ok, keep, long) => call('POST', `/api/sessions/${sid}/answer`, {id: e.id, ok, keep, ...(desk && ok && !keep && {minutes}), ...(long && {minutes: hours * 60})});
   const give = (ok, keep, long) => ev => out ? out.press(ok, () => send(ok)) : attempt(() => send(ok, keep, long), ev.currentTarget);
+  const all = !out && desk && e.wide ? wideRow(give(true, 'computer')) : null; // made once, so that it stays open
   // What the same yes can count for later. More than this session is only
   // given at the computer itself.
   const later = () => {
@@ -1881,7 +1882,7 @@ function question(d, sid, e, out) {
     const only = e.here && !APP; // more rights are only given at the computer itself
     const held = APP && deskHeld(); // an agent has the mouse here, and could press this itself
     const who = e.parent && (!out && ses.tools.get(e.parent)?.says[1] || subsOf(rowOf(sid) || {}).find(x => x.id === e.parent)?.name); // the subagent that asks
-    const now = JSON.stringify([there, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(sid), who]); if (now === drawn) return;
+    const now = JSON.stringify([there, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(sid), who, !out && desk && !e.wide && wideFor(rowOf(sid))]); if (now === drawn) return;
     // An older app gives a few words instead of a sentence.
     const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
     drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a (lead|manager) /.test(e.text) ? 'May I start a lead?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : e.tool === 'Private file' ? 'May an outside model read this file?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
@@ -1895,9 +1896,10 @@ function question(d, sid, e, out) {
             const n = Number(x.target.value), ok = Number.isInteger(n) && n >= 1 && n <= 24, b = d.querySelector('.long'); if (ok) hours = n;
             b.disabled = !ok; b.textContent = ok ? `Approve for ${many(n, 'hour')}` : 'Choose 1 to 24 hours' }})),
             el('button', {class: 'b long', onclick: give(true, 'session', true)}, `Approve for ${many(hours, 'hour')}`)),
-          el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '', out ? line : '');
+          el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '',
+        only || elsewhere || held || out || !desk || !(me.mayApprove || APP) ? '' : all || (wideFor(rowOf(sid)) === 'asks' ? el('p', {class: 'later sm'}, WIDENOT) : ''), out ? line : '');
   };
-  return {draw, until};
+  return {draw, until, all: all && (() => send(true, 'computer'))};
 }
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
@@ -1960,17 +1962,22 @@ function step(e) {
         d.className = 'ln given left'; d.replaceChildren(...folded('Left out', el('span', {}, (e.computer ? `${where = computer(e.computer).name}: ` : '') + (other ? text : `${e.tool === 'Private file' ? name : e.tool}: ${e.text || brief(e.detail || '')}`), el('small', {}, why)), '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
         return;
       }
+      if (a.ok && a.keep === 'computer') {
+        where = deskAt(ses.id); d.all = null;
+        d.className = 'ln given'; d.replaceChildren(...folded('Approved', `May use ${where} until the session ends` + (a.by ? ' · ' + a.by : ''), '', ...honest(e.detail || e.text || '')));
+        return;
+      }
       const word = a.ok ? rest ? 'Approved' : {session: 'Approved for this session', always: 'Approved for good'}[a.keep] || 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
       // A yes to a program gives more than one step, so it is never folded away.
       d.className = e.tool === 'Desk' && a.ok ? 'ln given' : 'ln'; d.replaceChildren(...folded(word, (e.tool === 'Desk' ? e.text + (rest && a.ok && a.keep === 'session' ? a.minutes ? `, for ${many(a.minutes / 60, 'hour')}` : ', for the rest of this session' : a.minutes ? `, ${a.minutes} minutes` : '') : other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
     };
     // The names, and who this is, can come in after the question or its answer.
-    const again = () => { const a = ses.answers.get(e.id); if (a && e.computer && where !== computer(e.computer).name) d.close(a); return a };
+    const again = () => { const a = ses.answers.get(e.id); if (a && (e.computer && where !== computer(e.computer).name || a.ok && a.keep === 'computer' && where !== deskAt(ses.id))) d.close(a); return a };
     ses.asks.set(e.id, d);
     // Once answered, that of a subagent only stands with its other steps. What was left out stays here too.
     if (e.parent && !ses.of) { const close = d.close; d.close = a => { close(a); if (!a.nobody) d.remove() } }
     if (known) { d.close(known); d.fill = again; return e.parent && !ses.of && !known.nobody ? null : d }
-    const q = question(d, ses.id, e); d.until = q.until;
+    const q = question(d, ses.id, e); d.until = q.until; d.all = q.all;
     d.fill = () => { if (again()) return; q.until(); q.draw() }; d.fill();
     return d;
   }
@@ -2477,7 +2484,7 @@ const deskOf = id => (state.desktops || {})[id], rowOf = id => state.sessions.fi
 // deskHeld reports whether a session uses the mouse of the computer of this window.
 const deskHeld = () => Object.entries(state.desktops || {}).some(([id, d]) => DESK.includes(d.state) && rowOf(id)?.computer === me.id);
 const minutesLeft = d => { const m = Math.ceil((d.until - Date.now()) / MIN); return m > 0 ? many(m, 'minute') + ' left' : 'the time is over' }, MIN = 6e4;
-const tellDesk = (id, what) => e => attempt(() => call('POST', APP && what === 'stop' && rowOf(id)?.computer === me.id && DESK.includes(deskOf(id)?.state) ? '/app/desk/stop' : `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
+const tellDesk = (id, what) => e => attempt(() => call('POST', `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
 // deskAsks says that its desktop waits for a person. That is as good as a question.
 const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
 const deskFull = () => document.body.classList.contains('desk');
@@ -2500,17 +2507,48 @@ function fullDesk(on) {
   if (on) fillScreen($('main')); else leaveFull();
   if (on) go(view + '?desk'); else go(view, true);
 }
+// wideFor says whether a person can let a session use its computer in each program that Workmate
+// allows, from this device: 'yes', or 'asks' if it still asks for its commands. The computer looks again.
+function wideFor(s) {
+  const c = s && computer(s.computer); if (!c?.online || !c.wide || s.archived || s.place === 'sandbox' || !(APP ? c.id === me.id : me.mayApprove) || deskOf(s.id)?.wide) return '';
+  if (s.apart) return c.apart?.free?.includes(s.account) ? 'yes' : '';
+  const f = rightsOf(c, s.folder || ''), r = f && ruleOf(f, s.account); if (!f?.direct || r.desk !== 'ask') return '';
+  return isAuto(f, s.account) && r.run === 'yes' && r.write === 'yes' ? 'yes' : 'asks';
+}
+const WIDE = 'Let this session use the computer', WIDENOT = 'This session asks you for commands, so it also asks for each program.';
+// wideRow says first what that means, and has the button for it once it is open.
+function wideRow(press, menu) {
+  const box = el('div', {class: menu ? 'step' : '', hidden: true}, el('p', {}, 'It can send, delete and buy in every program that is open, and nothing asks you first. It stops when you take this back, or when the session ends.'),
+    el('p', {class: menu ? 'dim sm' : 'sm'}, 'For Enter, Delete and the like DeskDive still wants a click at the computer.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: press}, WIDE)));
+  const open = el('button', {class: 'b', 'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; open.setAttribute('aria-expanded', String(!box.hidden)) }}, WIDE + '…');
+  return el('div', {class: menu ? 'widely' : 'later widely'}, el('div', {class: 'ops'}, open), box);
+}
+// wideKey is that row in the menu of a session. With a question open it is the answer to that.
+function wideKey(s, shut) {
+  const can = wideFor(s); if (!can) return '';
+  if (APP && deskHeld()) return el('p', {class: 'dim sm'}, 'A session uses the mouse on this computer now, so nothing can be approved here. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'You can let this session use the computer on another device.'));
+  if (can === 'asks') return el('p', {class: 'dim sm'}, WIDENOT);
+  return wideRow(e => attempt(async () => {
+    const asked = ses?.id === s.id && [...ses.asks.values()].find(d => d.all && d.matches('.ask'));
+    await (asked ? asked.all() : call('POST', `/api/sessions/${s.id}/desk`, {do: 'all'}));
+    for (let i = 0; i < 50 && !deskOf(s.id)?.wide; i++) await new Promise(done => setTimeout(done, 100));
+    if (!deskOf(s.id)?.wide) throw new Error(`${deskAt(s.id)} did not take this. Look whether Use the desktop is on there, and try it again.`);
+    shut();
+  }, e.currentTarget), true);
+}
 // deskBar stays in sight, wherever a person is in the conversation.
 function deskBar(s) {
-  const d = deskOf(s.id); if (!d || !DESK.includes(d.state)) return '';
+  const d = deskOf(s.id); if (!d || !DESK.includes(d.state) && !d.wide) return '';
+  const may = d.wide && !deskFull() ? [el('span', {}, `May use ${deskAt(s.id)}`), el('button', {class: 'b', onclick: tellDesk(s.id, 'stop')}, 'Take back')] : [];
+  if (!DESK.includes(d.state)) return el('div', {class: 'uses'}, ...may);
   const left = el('span');
-  left.tick = () => { left.textContent = `▣ ${d.state === 'live' ? 'Works' : 'Waits'} in ${d.program}${deskFull() ? '' : ' on ' + deskAt(s.id)} · ${minutesLeft(d)}` }; left.tick();
-  return el('div', {class: 'uses'}, left, el('button', {class: 'b', 'aria-label': 'Stop using the desktop', onclick: tellDesk(s.id, 'stop')}, '■ Stop'), deskFull() ? el('button', {class: 'b', onclick: () => fullDesk(false)}, 'Back') : '');
+  left.tick = () => { left.textContent = `▣ ${d.state === 'live' ? 'Works' : 'Waits'} in ${d.program}${deskFull() ? '' : ' on ' + deskAt(s.id)}${d.until ? ' · ' + minutesLeft(d) : ''}` }; left.tick();
+  return el('div', {class: 'uses'}, left, el('button', {class: 'b', 'aria-label': 'Stop using the desktop', onclick: tellDesk(s.id, 'stop')}, '■ Stop'), deskFull() ? el('button', {class: 'b', onclick: () => fullDesk(false)}, 'Back') : '', may.length ? el('i', {class: 'br'}) : '', ...may);
 }
 // unheard says that the computer does not have yet what somebody pressed. It has the look
 // of the line with Stop, so it is there on the whole screen too.
 function unheard(s) {
-  const what = {stop: 'Stop', resume: 'Go on', skip: 'Skip'}[s.unheard ? 'stop' : deskOf(s.id)?.unheard];
+  const what = deskOf(s.id)?.state === 'rest' && (s.unheard || deskOf(s.id).unheard) ? 'Take back' : {stop: 'Stop', resume: 'Go on', skip: 'Skip'}[s.unheard ? 'stop' : deskOf(s.id)?.unheard];
   // One Stop can also be about a message that never left the server, and that says below that it was not sent.
   const which = s.unheard && s.state === 'running' && s.undone?.some(u => !u.sent) ? 'The Stop for what the agent is doing now' : what;
   return what ? el('div', {class: 'uses bad', role: 'status', 'data-k': 'unheard'}, `${deskAt(s.id)} does not answer. ${which} did not arrive yet, and goes on trying.`) : '';
@@ -2534,7 +2572,7 @@ function deskCard() {
     const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone();
     title.textContent = deskSays(id);
     box.classList.toggle('waits', d.state !== 'live');
-    const now = JSON.stringify([d.state, d.card, d.by, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
+    const now = JSON.stringify([d.state, d.card, d.by, d.wide, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
     if (now !== said) {
       said = now;
       const [text, ...keys] = {
@@ -2543,7 +2581,7 @@ function deskCard() {
         card: [only ? 'Press Resume in the panel of DeskDive on this screen, or stop it. If the card comes again, click it there within 10 seconds.' : `Go to ${deskAt(id)} first, and then ${may ? 'press Go on' : 'press Go on at your phone'}. If the card comes again, click it there within 10 seconds.`, may && button('resume', 'Go on', true), may && button('skip', 'Skip this step')],
         stuck: ['The last steps changed nothing on the screen.' + (may ? '' : only ? ' Stop it, and say in a message what it can do instead.' : ' You can let it try again on your phone.'), may && button('resume', 'Let it try again', true)],
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. ' + (only ? 'Give it that click on this screen, or stop it.' : 'This cannot be done from a phone, but you can skip the step' + from + '.'), may && button('skip', 'Skip this step')],
-        taken: [`“${rowOf(d.by)?.title || 'A session'}” has it. This one waits until it is free, and then asks you.${may || only ? '' : ' You can take over on your phone.'}`, button('stop', 'Go on without it'), may && button('take', 'Take over')],
+        taken: [`“${rowOf(d.by)?.title || 'A session'}” has it. This one waits until it is free, and then ${d.wide ? 'goes on' : 'asks you'}.${may || only ? '' : ' You can take over on your phone.'}`, button('stop', 'Go on without it'), may && button('take', 'Take over')],
         over: ['The model does nothing on the screen any more. It asks again if it still needs it.'],
         ended: [(d.now ? d.now + ' ' : '') + 'The conversation goes on without it. Say so in a message if it may ask again.'],
       }[d.card ? 'card' : d.state] || [''];
@@ -2562,7 +2600,7 @@ function drawDesk() {
   const log = $('log'), d = ses && deskOf(ses.id); if (!log || !ses || ses.of) return;
   if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state) && (me.mayApprove && !me.window || !me.id))) return fullDesk(false);
   const stick = atEnd(log);
-  if (!d) { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
+  if (!d || d.state === 'rest') { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
   if (stick) log.scrollTop = log.scrollHeight;
 }
 function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); drawUnder(); if (stick) log.scrollTop = log.scrollHeight }
@@ -3345,6 +3383,7 @@ function showNow() {
   let kind = '', head = 'Ready', text = 'Your turn', from = 0, rests = s.state === 'idle', time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
+  else if (s.state === 'running' && c.online && deskOf(s.id)?.state === 'taken' && deskOf(s.id).wide) { kind = 'waits'; head = 'Waits for the desktop'; text = 'Goes on when it is free'; time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = 'Not reachable'; text = `Goes on when ${c.name} is back`; time = '' }
   else if (s.limit) {
@@ -3392,7 +3431,7 @@ function showHeld(s) {
 // A time without a date is of today, so all is drawn again when the day changes.
 let day = new Date().toDateString();
 function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
-setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); stay(); document.querySelector('.uses span')?.tick() } }, 1000);
+setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
 function setFocus(on) {
   keep('focus', on); ses.left.clear();
   // What you were reading stays where it was.
@@ -4008,7 +4047,7 @@ function putAway(id) {
   const remove = el('button', {class: 'b', disabled: busy || !mayWipe(), onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), ...quietKey(() => box.close(), id), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), wideKey(s, () => box.close()), ...quietKey(() => box.close(), id), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
     stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (mayWipe() ? files : alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
@@ -5033,7 +5072,7 @@ function folderCard(f, list, change, all, nested, page, c) {
       ...step ? [] : [here.length ? el('p', {class: 'dim sm'}, only ? 'What they may do here.' : 'Who may work here. "Ask first" asks you once in each session.') : '', ...here.map(who),
         only && here.length < list.length ? el('p', {class: 'dim sm'}, `Not here: ${andAll(list.filter(a => !only.has(a.id)).map(a => a.name))}.`) : ''],
       f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command asks, also with "Yes", for an account without auto mode.') : '',
-      all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for some hours or the rest of the session if you choose that. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
+      all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for some hours or the rest of the session if you choose that. A session whose commands go on by themselves can also use every program, once you let it use the computer. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
       change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
@@ -5644,7 +5683,7 @@ function deskSwitch() {
   const d = app.desk || {}, set = on => e => { deskSure = false; act('/app/desk', () => ({on}))(e) };
   if (!d.here) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use the desktop'), el('div', {class: 'dim sm'}, 'Sessions can only do this on Windows for now.')));
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use the desktop'),
-    el('div', {class: 'dim sm'}, d.on ? 'On. A session directly on this computer can ask to see the screen and to click and type. This counts for all accounts and folders, also new ones. Each task asks, for one program. Under Folders you can set an account to Never.' : 'Off. No model sees your screen.'),
+    el('div', {class: 'dim sm'}, d.on ? 'On. A session directly on this computer can ask to see the screen and to click and type. This counts for all accounts and folders, also new ones. Each task asks, for one program, unless you let a session use the computer: then it uses every program that Workmate allows, until you take that back or the session ends. Under Folders you can set an account to Never.' : 'Off. No model sees your screen.'),
     !d.on ? '' : d.busy ? el('div', {class: 'spin sm'}, 'DeskDive is being fetched') : d.problem ? el('div', {class: 'bad sm'}, d.problem) : el('div', {class: 'dim sm'}, 'DeskDive is ready.'),
     d.on && app.mode === 'sandbox' ? el('div', {class: 'dim sm'}, 'Now no session can, because agents only work in the sandbox on this computer.') : '',
     d.on ? el('div', {class: 'dim sm'}, 'A conversation with ChatGPT from before this was on cannot use it. Start a new one.') : ''),
@@ -7751,7 +7790,7 @@ const on = {
     state.desktops ||= {};
     const was = state.desktops[m.session];
     if (m.desk.state) state.desktops[m.session] = m.desk; else delete state.desktops[m.session];
-    if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
+    if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || !was?.wide !== !m.desk.wide || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
     if (was?.state !== m.desk.state) { redrawAsks(); if (APP) { deskHeld() ? hideKeys() : readKeys(); readPrivs() } }
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },

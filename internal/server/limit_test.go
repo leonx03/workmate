@@ -888,6 +888,46 @@ func TestALimitDuringAnUpdate(t *testing.T) {
 	}
 }
 
+// TestAStopTakesTheDesktopToo: also of a session that waits for a limit or whose turn is over, for
+// which the app hears of no Stop, and also while the app is away.
+func TestAStopTakesTheDesktopToo(t *testing.T) {
+	for name, stop := range map[string]func(p *tide, id string){
+		"a person": func(p *tide, id string) { p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil) },
+		"a person while the app is away": func(p *tide, id string) {
+			p.off()
+			p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+		},
+		"a person, twice": func(p *tide, id string) { // the second one is for a turn that is over
+			p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+			p.s.showDesk(p.l.id, id, wire.Desktop{State: wire.DeskRest, Run: 7, Wide: true})
+			p.s.desks.mu.Lock()
+			delete(p.s.desks.pressed, id)
+			p.s.desks.mu.Unlock()
+			p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+		},
+		"the session above it": func(p *tide, id string) {
+			if err := p.s.haltTurn(p.l, id, wire.Lead); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		p := newTide(t)
+		p.l.hello.Presses = true
+		p.used("d", "five_hour", 100, 4*time.Hour)
+		id := p.works("c", false)
+		p.limit(id)
+		p.waits("it waits", id, twoHours, "")
+		p.s.showDesk(p.l.id, id, wire.Desktop{State: wire.DeskRest, Run: 7, Wide: true})
+		stop(p, id)
+		p.s.desks.mu.Lock()
+		x := p.s.desks.pressed[id]
+		p.s.desks.mu.Unlock()
+		if x.Text != wire.DeskStop || x.About != 7 {
+			t.Errorf("%s: the app is not told: %+v", name, x)
+		}
+	}
+}
+
 func TestAPersonAndALimit(t *testing.T) {
 	path := func(id, do string) string { return "/api/sessions/" + id + "/" + do }
 	begin := func(auto bool) (*tide, string) {

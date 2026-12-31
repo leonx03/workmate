@@ -317,6 +317,10 @@ type Said struct {
 	Minutes int  `json:"minutes,omitempty"`
 	Rest    bool `json:"rest,omitempty"` // for the rest of the session, which a person chose with a button of its own
 
+	// All is for every program that Workmate allows, see wire.ThisComputer. It is only in
+	// memory, so an answer that is written down never has it.
+	All bool `json:"-"`
+
 	// Nobody says that no person gave it in time. It is a no, whatever OK says, but
 	// who asked never hears that the user refused.
 	Nobody bool `json:"nobody,omitempty"`
@@ -916,7 +920,13 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 // AnswerFor is Answer for a question that a person answers with a time, or for
 // the rest of the session.
 func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int, rest bool) bool {
-	return h.answer(session, id, Said{OK: ok, Minutes: minutes, Rest: rest && ok}, here, false)
+	return h.AnswerWith(session, id, Said{OK: ok, Minutes: minutes, Rest: rest}, here)
+}
+
+// AnswerWith is Answer with all that a person chose.
+func (h *Host) AnswerWith(session, id string, got Said, here bool) bool {
+	got.Rest, got.All = got.Rest && got.OK, got.All && got.OK
+	return h.answer(session, id, got, here, false)
 }
 
 // LeaveOut refuses an open question because nobody answered it in time, and tells
@@ -937,6 +947,17 @@ func (h *Host) Offers(session, id string) bool {
 	return r.asks[id].rest
 }
 
+// OffersAll reports whether an open question can be answered with wire.ThisComputer.
+func (h *Host) OffersAll(session, id string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].ev.Wide
+}
+
 // Lose takes a question back because its answer cannot be kept. That is a no for who
 // waits, but nobody gave it; see Answered.
 func (h *Host) Lose(session, id string) bool {
@@ -955,6 +976,7 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 		return false
 	}
 	if h.stage.Load() == holds && !lost && asked.keeps(h) {
+		got.All = false // what waits for the end of an update never gives that
 		asked.got = &got
 		r.asks[id] = asked
 		h.Keeper.Keep(session, asked.kept(id)) // if this fails, it is tried again when the agent is stopped
@@ -1112,6 +1134,7 @@ func (h *Host) Answered(session string, ev wire.Event) (got Said, answered bool)
 func (h *Host) AnsweredOr(session, use string, ev wire.Event, no string) (got Said, answered bool) {
 	got, answered = h.askedIn(session, use, ev, false, no)
 	got.OK, got.Rest = got.OK && !got.Nobody, got.Rest && ev.Keep == wire.ThisSession
+	got.All = got.All && got.OK && ev.Wide
 	return got, answered
 }
 

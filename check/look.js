@@ -233,6 +233,21 @@ const putsIt = (p, says) => p.evaluate(says => { const real = fetch; window.pres
 const THROUGH = 'Sessions go on during an update';
 const VAULT = 'A-vault-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space';
 const vaultList = [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}, {id: 'v2', name: VAULT, reads: VAULT + '-2', word: true, tried: NOW, problem: '1Password cannot be reached now; look at the connection and try it again'}, {id: 'v3', name: 'Third'}];
+// wide is a session whose commands go on by themselves, on a computer that it can be let to use as a whole.
+const WIDE = 'Let this session use the computer', WIDENOT = 'This session asks you for commands, so it also asks for each program.';
+const WIDESAYS = ['It can send, delete and buy in every program that is open, and nothing asks you first. It stops when you take this back, or when the session ends.', 'For Enter, Delete and the like DeskDive still wants a click at the computer.', WIDE];
+const ruleHere = d => { const c = d.state.computers[0], f = (c.rights = clone(c.rights)).find(f => f.path === shop); f.who = {...f.who, a1: {...f.who.a1}}; return f.who.a1 };
+const wide = more => d => {
+  d.app.desk = {here: true, on: true}; d.state.computers[0].wide = true; Object.assign(ruleHere(d), rule('yes', 'yes', 'yes', 'yes'), {desk: 'ask'});
+  d.state.computers[0].rights.find(f => f.path === shop).always = {a1: ['auto']}; more?.(d);
+};
+const wideAsk = deskAsk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', wide: true} : more]);
+const wideDone = deskRest(deskTalk).map(([kind, more]) => [kind, kind === 'answer' ? {...more, minutes: undefined, keep: 'computer'} : kind === 'ask' ? {...more, wide: true} : more]);
+// sends presses a button, and gives what goes to the server. Nothing comes of it.
+const wideSends = async (p, b) => {
+  await p.evaluate(() => { window.wideSent = ''; const was = window.fetch; window.fetch = (at, o) => { if (!o || (o.method || 'GET') === 'GET') return was(at, o); window.wideSent = at + ' ' + o.body; window.fetch = was; return Promise.reject(new Error('no server here')) } });
+  await b.click(); await p.waitForFunction(() => window.wideSent && !$('note').hidden); return p.evaluate(() => { note(''); return window.wideSent });
+};
 const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
 
@@ -5997,6 +6012,53 @@ const states = {
   }},
   'desk-unheard-long': {at: 's/s3', data: d => { using('paused', {unheard: 'resume'})(d); d.state.computers[0].name = 'a-computer-with-a-name-that-is-really-too-long-for-a-phone' }, talk: deskTalk, act: p => p.getByText('Go on did not arrive yet').waitFor()},
   'desk-full-unheard': {at: 's/s3', on: 'phone', data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => { await inFull(p); await p.getByText('Stop did not arrive yet').waitFor() }},
+  // One yes for the whole computer: under the question, in the menu, and while it counts.
+  'desk-wide-ask': {at: 's/s3', data: wide(d => { d.state.sessions[2].state = 'asking' }), talk: wideAsk, act: async p => {
+    await p.getByRole('button', {name: WIDE + '…'}).scrollIntoViewIfNeeded(); await says(p, '.ask', 'Approve for 10 minutes', 'Approve for the rest of this session', WIDE + '…');
+    if (await p.getByRole('button', {name: WIDE, exact: true}).count()) throw new Error('one press gives it');
+  }},
+  'desk-wide-open': {at: 's/s3', data: wide(d => { d.state.sessions[2].state = 'asking' }), talk: wideAsk, act: async p => {
+    await p.getByRole('button', {name: WIDE + '…'}).click(); await p.evaluate(() => { state.sessions[2].title += ' now'; draw(); redrawAsks() });
+    const b = p.locator('.ask').getByRole('button', {name: WIDE, exact: true}); await says(p, '.ask', ...WIDESAYS); await b.scrollIntoViewIfNeeded();
+    const sent = await wideSends(p, b); if (!/\/answer .*"id":"d1".*"ok":true.*"keep":"computer"/.test(sent) || sent.includes('minutes')) throw new Error('sent: ' + sent);
+  }},
+  'desk-wide-menu': {at: 's/s3', data: wide(), talk: deskTalk.slice(0, 1), act: async p => {
+    await press('Diagnostics, archive or delete')(p); await p.locator('dialog[open]').getByRole('button', {name: WIDE + '…'}).click(); await says(p, 'dialog[open]', ...WIDESAYS);
+    const sent = await wideSends(p, p.locator('dialog[open]').getByRole('button', {name: WIDE, exact: true})); if (!/\/sessions\/s3\/desk .*"do":"all"/.test(sent)) throw new Error('sent: ' + sent);
+  }},
+  'desk-wide-menu-asked': {at: 's/s3', data: wide(d => { d.state.sessions[2].state = 'asking' }), talk: wideAsk, act: async p => { // with a question open it is the answer to that
+    await press('Diagnostics, archive or delete')(p); await p.locator('dialog[open]').getByRole('button', {name: WIDE + '…'}).click();
+    const sent = await wideSends(p, p.locator('dialog[open]').getByRole('button', {name: WIDE, exact: true})); if (!/\/answer .*"keep":"computer"/.test(sent)) throw new Error('sent: ' + sent);
+  }},
+  'desk-wide-menu-held': {at: 's/s3', on: 'window', data: wide(using('live', {}, 's1')), talk: deskTalk.slice(0, 1), act: async p => { // an agent has the mouse here
+    await press('Diagnostics, archive or delete')(p); await says(p, 'dialog[open]', 'A session uses the mouse on this computer now, so nothing can be approved here.'); if (await p.getByRole('button', {name: WIDE}).count()) throw new Error('an agent could press it');
+  }},
+  'desk-wide-commands': {at: 's/s3', data: d => { onDesk()(d); d.state.computers[0].wide = true; ruleHere(d).desk = 'ask'; d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => {
+    await p.getByText(WIDENOT).first().scrollIntoViewIfNeeded(); await says(p, '.ask', WIDENOT); if (await p.getByRole('button', {name: WIDE}).count()) throw new Error('it is offered');
+  }},
+  'desk-wide-menu-commands': {at: 's/s3', data: d => { onDesk()(d); d.state.computers[0].wide = true; ruleHere(d).desk = 'ask' }, talk: deskTalk.slice(0, 1), act: async p => {
+    await press('Diagnostics, archive or delete')(p); await says(p, 'dialog[open]', WIDENOT); if (await p.getByRole('button', {name: WIDE}).count()) throw new Error('it is offered');
+  }},
+  'desk-wide-older': {at: 's/s3', data: d => { wide()(d); delete d.state.computers[0].wide; d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => { // an app that does not know it
+    await p.getByRole('button', {name: 'Approve for 10 minutes'}).waitFor(); if (await p.getByText(/use the computer|asks for each program/).count()) throw new Error('it says something of it');
+  }},
+  'desk-wide-rest': {at: 's/s3', both: true, data: wide(d => { d.state.desktops = {s3: {state: 'rest', wide: true, run: 5, program: '', task: '', until: 0}}; Object.assign(d.state.sessions[2], {state: 'idle'}) }), talk: wideDone, act: async p => {
+    await says(p, '.uses', 'May use desktop', 'Take back'); await p.getByText('May use desktop until the session ends').waitFor(); if (await p.locator('.desk').count()) throw new Error('a card without a use');
+    const sent = await wideSends(p, p.getByRole('button', {name: 'Take back', exact: true})); if (!/\/sessions\/s3\/desk .*"do":"stop"/.test(sent)) throw new Error('sent: ' + sent);
+    await press('Diagnostics, archive or delete')(p); if (await p.locator('dialog[open]').getByText('use the computer').count()) throw new Error('it is offered again'); await p.keyboard.press('Escape');
+  }},
+  'desk-wide-live': {at: 's/s3', data: wide(using('live', {wide: true, until: 0})), talk: wideDone.slice(0, 5), act: async p => {
+    await says(p, '.uses', '▣ Works in Text Editor on desktop', 'Stop', 'May use desktop', 'Take back'); if (/left|time is over/.test(await p.locator('.uses').textContent())) throw new Error('it has a time');
+    await p.waitForTimeout(1200); await says(p, '.uses', 'Text Editor on desktop'); // the clock of the page went on
+    for (const name of ['Stop using the desktop', 'Take back']) { // the use can be over by now, so it names the session, also in the window there
+      const sent = await wideSends(p, p.getByRole('button', {name, exact: true})); if (!/^\/api\/sessions\/s3\/desk .*"do":"stop"/.test(sent)) throw new Error('sent: ' + sent);
+    }
+  }},
+  'desk-wide-full': {at: 's/s3', on: 'phone', data: wide(using('live', {wide: true, until: 0})), talk: wideDone.slice(0, 5), act: async p => { await inFull(p); await onlyScreen(p); if (await p.getByRole('button', {name: 'Take back'}).count()) throw new Error('two that stop it') }},
+  'desk-wide-taken': {at: 's/s3', data: wide(using('taken', {wide: true, by: 's1', shot: 0, until: 0})), talk: deskTalk.slice(0, 2), act: async p => { await says(p, '.desk', 'This one waits until it is free, and then goes on.'); await says(p, '.now', 'Waits for the desktop'); await says(p, '.uses', 'May use desktop') }},
+  'desk-wide-unheard': {at: 's/s3', both: true, data: wide(d => { d.state.desktops = {s3: {state: 'rest', wide: true, run: 5, program: '', task: '', until: 0, unheard: 'stop'}}; Object.assign(d.state.sessions[2], {state: 'idle', unheard: true}) }), talk: wideDone, act: async p => {
+    await p.getByText('desktop does not answer. Take back did not arrive yet, and goes on trying.').waitFor(); await says(p, '.uses:not(.bad)', 'May use desktop', 'Take back');
+  }},
   'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},
   'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
   'desk-given': {at: 's/s3', talk: deskDone, act: given},

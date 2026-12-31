@@ -406,6 +406,7 @@ type Event struct {
 	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence; of a Got with Has or a Given: see Unread
 	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Wide     bool     `json:"wide,omitempty"`   // of an Ask about the desktop: it can be answered with ThisComputer
 	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
@@ -504,6 +505,10 @@ type Ending struct {
 const (
 	ThisSession = "session"
 	Always      = "always" // in the folder with the rules, for the account; also a thing that a Change is about
+
+	// ThisComputer is for a question about the desktop with Wide: for every program that
+	// Workmate allows, until a person takes it back or the session ends. It is only in memory.
+	ThisComputer = "computer"
 )
 
 // States of a session.
@@ -1232,6 +1237,7 @@ const (
 	DeskResume = "resume" // after a person used the mouse
 	DeskSkip   = "skip"   // the step that waits for a click at the computer
 	DeskTake   = "take"   // from the session that has it now
+	DeskAll    = "all"    // gives what ThisComputer gives, before there is a question; it is sent once, and never kept
 )
 
 // DeskTool is the Tool of the question about the desktop, and DeskUse that of
@@ -1254,7 +1260,7 @@ type Desktop struct {
 	Program string `json:"program"`
 	Task    string `json:"task"`
 	Now     string `json:"now,omitempty"`  // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
-	Until   int64  `json:"until"`          // Unix milliseconds
+	Until   int64  `json:"until"`          // Unix milliseconds; 0 without an end of its own
 	State   string `json:"state"`          // one of the states below; empty means that it is over
 	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
 	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
@@ -1262,6 +1268,7 @@ type Desktop struct {
 	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
 	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
 	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
+	Wide    bool   `json:"wide,omitempty"` // the session may use every program that Workmate allows, see ThisComputer
 
 	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }
@@ -1275,6 +1282,7 @@ const (
 	DeskTaken  = "taken"  // by another session
 	DeskOver   = "over"   // the time
 	DeskEnded  = "ended"  // by a person
+	DeskRest   = "rest"   // nothing happens, and what ThisComputer gave still counts. No driver runs then
 )
 
 // What a session can do on another computer, or on its own outside its folder.
@@ -1729,6 +1737,8 @@ type Hello struct {
 
 	Uses []string `json:"uses,omitempty"` // sessions that use its desktop now, also in a pause
 
+	Wide bool `json:"wide,omitempty"` // it knows ThisComputer and DeskAll, and does not run as administrator
+
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
 	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
@@ -1783,6 +1793,8 @@ var AdminMinutes = []int{0, 60, 4 * 60, 8 * 60}
 type Apart struct {
 	In       string   `json:"in"`       // the folder in which each of those sessions gets one of its own
 	Accounts []string `json:"accounts"` // their IDs; without any it is off
+
+	Free []string `json:"free,omitempty"` // those whose commands go on by themselves there, and that may ask for the desktop
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no
@@ -2216,6 +2228,7 @@ type Computer struct {
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
 	Offer    *Offer    `json:"offer,omitempty"`
 	Admin    *Admin    `json:"admin,omitempty"` // nothing while it is off, or where it cannot be
+	Wide     bool      `json:"wide,omitempty"`  // a session on it can get what ThisComputer gives
 }
 
 // Device is anything that was, or wants to be, linked.

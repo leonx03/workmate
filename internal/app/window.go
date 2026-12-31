@@ -49,6 +49,12 @@ var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
 
 var messagePath = regexp.MustCompile(`^/api/sessions/[^/]+/messages$`)
 
+// wordPath is where a person says what a session may do with the desktop.
+var wordPath = regexp.MustCompile(`^/api/sessions/([^/]+)/desk$`)
+
+// haltPath is where a person stops the turn of a session.
+var haltPath = regexp.MustCompile(`^/api/sessions/([^/]+)/stop$`)
+
 const maxMessage = 1 << 20 // more than the server takes
 
 // Window serves the page to the app's own window. It must never be put on a
@@ -146,6 +152,39 @@ func (a *App) Window(d Desktop) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		// With the desktop in use a Stop goes on here, and a yes does not. Both go straight to a
+		// session of this computer: the server takes no yes from a computer, and a Stop also
+		// counts while there is no server. That hears it from the app.
+		if m := wordPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+			var q struct{ Do string }
+			if err != nil || json.Unmarshal(b, &q) != nil {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			if q.Do == wire.DeskAll && a.guarded() {
+				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
+				return
+			}
+			if here := a.works.get(m[1]).Account != ""; here && q.Do == wire.DeskStop {
+				a.deskWord(m[1], q.Do, 0)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			} else if here && q.Do == wire.DeskAll {
+				if err := a.letAll(m[1]); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		// A Stop of the turn goes on to the server. What the session may do on the desktop ends
+		// here already, because the server can be away, or can think that the turn is over.
+		if m := haltPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			a.deskWord(m[1], wire.DeskStop, 0)
 		}
 		proxy.ServeHTTP(w, r)
 	})
@@ -390,15 +429,6 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		json.NewEncoder(w).Encode(out)
-	})
-	mux.HandleFunc("POST /app/desk/stop", func(w http.ResponseWriter, r *http.Request) {
-		a.desks.mu.Lock()
-		t := a.desks.task
-		a.desks.mu.Unlock()
-		if t != nil {
-			a.deskWord(t.session, wire.DeskStop, 0)
-		}
-		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /app/accounts/{id}/sees", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -750,7 +780,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Whoever has the mouse of this computer could be an agent. Only these
 		// go on then; each of them takes something away or changes nothing.
-		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live", "/app/admin"}, r.URL.Path) {
+		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/live", "/app/admin"}, r.URL.Path) {
 			http.Error(w, a.guardedText("stop it first, or do this on another device"), http.StatusForbidden)
 			return
 		}

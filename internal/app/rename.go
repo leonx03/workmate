@@ -1240,6 +1240,7 @@ func (a *App) follows() error {
 	m.mu.Unlock()
 	a.forgets(x)
 	a.enforce(old, a.Config().Folders)
+	a.recheckDesk()
 	if x.crosses() {
 		a.tellsClosed(told)
 	}

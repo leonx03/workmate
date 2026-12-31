@@ -578,7 +578,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -597,7 +597,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets, c.Renames, c.Moves, c.Admin, c.AnyFiles = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Moves, l.hello.Admin, l.hello.AnyFiles
+			c.Offer, c.Gets, c.Renames, c.Moves, c.Admin, c.AnyFiles, c.Wide = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Moves, l.hello.Admin, l.hello.AnyFiles, l.hello.Wide
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -1220,7 +1220,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this gives more rights, which is only possible in the Workmate window on that computer", http.StatusForbidden)
 		return
 	}
-	if q.Keep != "" && (q.Keep != wire.ThisSession || !q.OK) {
+	if q.Keep != "" && (q.Keep != wire.ThisSession && q.Keep != wire.ThisComputer || !q.OK) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
@@ -1250,6 +1250,16 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 	if far != "" && !s.fars.asks(id, q.ID) {
 		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
+	}
+	if q.Keep == wire.ThisComputer {
+		if q.Minutes != 0 || far != "" || !s.store.Asked(id, q.ID).Wide {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if err := s.mayGiveAll(c, sum); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	if far == "" && s.heldFor(sum.Computer) && !sum.Parked && !s.keeps(sum.Computer) && !s.updates.get().asksWithin(q.ID) {
 		http.Error(w, errUpdating.Error(), http.StatusConflict)
@@ -1312,6 +1322,7 @@ func (s *Server) halt(l *link, id, by string) error {
 // haltTurn is that for another session that leads this one. What a person wrote there stays.
 func (s *Server) haltTurn(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
+	s.deskDrop(id)
 	evs, err := s.store.HaltTurn(id, by)
 	return s.halted(l, was, evs, err)
 }
@@ -1357,6 +1368,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
 	l := s.linkOf(sum.Computer)
 	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 {
 		off(w)
@@ -1438,6 +1450,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 		s.unland(sum)
 		if q.OK {
 			s.adminDrop(s.linkOf(sum.Computer), sum.ID)
+			s.deskDrop(sum.ID)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1577,6 +1590,8 @@ func (l *link) send(c wire.Command) {
 // Two devices can write at the same moment, and the one whose message is second in the log can
 // be the first to come here. So with a message goes all that is before it and did not go yet,
 // in the order of the log, and who is later finds nothing. An answer takes no message along.
+// Only here one goes out with wire.ThisComputer: it is for now, so what is sent later is an
+// ordinary yes.
 func (s *Server) deliver(id string, evs []wire.Event) {
 	s.pass(id, func() []wire.Event {
 		list, upTo := s.store.Unsent(id), 0
@@ -1586,14 +1601,25 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 			}
 		}
 		answers := slices.DeleteFunc(slices.Clone(evs), func(ev wire.Event) bool { return ev.Kind != wire.Answer })
-		return append(answers, list[:upTo]...)
+		return append(answers, once(list[:upTo])...)
 	})
 }
 
 // deliverAgain passes on all that the computer of a session did not confirm, also what went
 // before.
 func (s *Server) deliverAgain(id string) {
-	s.pass(id, func() []wire.Event { return s.store.Pending(id) })
+	s.pass(id, func() []wire.Event { return once(s.store.Pending(id)) })
+}
+
+// once gives events as they go out again, so without wire.ThisComputer.
+func once(list []wire.Event) []wire.Event {
+	list = slices.Clone(list)
+	for i := range list {
+		if list[i].Kind == wire.Answer && list[i].Keep == wire.ThisComputer {
+			list[i].Keep = ""
+		}
+	}
+	return list
 }
 
 func (s *Server) pass(id string, list func() []wire.Event) {

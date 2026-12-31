@@ -23,14 +23,15 @@ var statePlaces = map[string]string{
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
-	"addrsAt": isAgain, // each app says its own addresses with its hello
-	"gave":    isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there
-	"lookUp":  isAgain, // only a test has one
-	"diskOf":  isAgain, // the same
-	"brought": isAgain, // the same
-	"through": isAgain, // the switch is on disk
-	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
-	"keys":    isAgain, // on disk; its keeper goes on by itself, and the next app sees that
+	"addrsAt":   isAgain, // each app says its own addresses with its hello
+	"wideThere": isAgain, // the server says it with each new line. The yes itself is in desks
+	"gave":      isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there
+	"lookUp":    isAgain, // only a test has one
+	"diskOf":    isAgain, // the same
+	"brought":   isAgain, // the same
+	"through":   isAgain, // the switch is on disk
+	"vaults":    isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
+	"keys":      isAgain, // on disk; its keeper goes on by itself, and the next app sees that
 
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain, "newest": isAgain, "laid": isAgain,
 	"lives": isAgain, "boxes": isAgain, "lands": isAgain, "admins": isAgain,
