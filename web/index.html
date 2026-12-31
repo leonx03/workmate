@@ -3357,7 +3357,7 @@ function turnLine(key) {
   const b = el('button', {onclick: () => { if (box.hidden) mine.shown.add(key); else mine.shown.delete(key); moves(open) }}, name, bad), d = el('div', {class: 'turnline by'}, b, box);
   const open = () => { box.hidden = !mine.shown.has(key); b.setAttribute('aria-expanded', String(!box.hidden)); d.name?.() };
   const about = q => { const all = (q.threads || []).filter(id => id !== mine.id).map(id => { const s = rowOf(id); return s ? calledHere(s) : 'A deleted thread' }); return all.slice(0, 3).join(', ') + (all.length > 3 ? ` and ${all.length - 3} more` : '') };
-  d.box = box; open();
+  d.box = box; d.ends = key || Infinity; open();
   d.show = ({tools, end, quiet}) => {
     d.classList.toggle('quiet', !!quiet); d.hidden = !!quiet && !mine.quietToo;
     const n = tools.filter(x => x.ok === false).length; bad.textContent = n ? n + ' failed' : ''; bad.hidden = !n;
@@ -3367,7 +3367,8 @@ function turnLine(key) {
 }
 // goesHome puts a step back between the others, in front of the line that held it.
 function goesHome(d, line) {
-  let to = line; while (to.previousSibling && !(to.previousSibling.at < d.at)) to = to.previousSibling;
+  const at = e => e.at ?? (e.matches('.turnline') ? e.ends : undefined); // a line of an earlier turn stays above it
+  let to = line; while (to.previousSibling && !(at(to.previousSibling) < at(d))) to = to.previousSibling;
   to.before(d);
 }
 // inHand says whether somebody unfolded, selected or has the focus on one of these steps, in sight.
@@ -3396,7 +3397,8 @@ function calmTurns(log, on) {
     if (!isStep(d) && !d.card && !(d.small && d !== t.text)) { if (d.parentNode === log) t.stands = d; continue }
     t.steps.push(d); if (d.card) { d.card.at = d.at; d.card.held = true } // it goes where its step goes
   }
-  for (const t of turns) {
+  // A turn that cannot be drawn as one line keeps its steps as they are, and the other turns go on.
+  for (const t of turns) try {
     const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
     const nothing = on && ses.quiet.get(key);
     if (on && !had && inHand(nothing ? [...t.steps, ...t.texts] : t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
@@ -3412,13 +3414,13 @@ function calmTurns(log, on) {
     if (!line) ses.lines.set(key, line = turnLine(key));
     lines.add(line); line.show(t);
     const {last, stands} = t, to = stands?.more?.isConnected ? stands.more : stands;
-    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected) (t.steps[0] || t.texts[0])?.before(line);
+    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected || !key) (t.steps[0] || t.texts[0])?.closest('#log>*')?.before(line); // its steps can be in the line of when it had no end yet
     if (quiet) for (const d of t.texts) { d.classList.remove('clamp'); d.more?.remove(); if (!t.steps.includes(d)) t.steps.push(d) }
     const list = t.steps.sort((a, b) => a.at - b.at).flatMap(withCard);
     for (const d of t.steps) { d.hidden = !!d.card; d.run = null; d.classList.remove('late'); d.side?.classList.remove('spin') }
     for (const d of [...line.box.children]) if (!list.includes(d)) goesHome(d, line);
     if (list.some((d, i) => line.box.children[i] !== d)) line.box.replaceChildren(...list);
-  }
+  } catch (e) { reportError(e); lines.delete(ses.lines.get(t.end?.seq || 0)) }
   for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
   for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d) && !d.contains(ses.reply?.d)) d.remove();
   const texts = turns.flatMap(t => t.quiet ? [] : t.texts.filter(d => d.parentNode === log)), last = texts.pop();
@@ -3562,7 +3564,16 @@ const atEnd = l => !replyShows(l) && l.scrollHeight - l.scrollTop - l.clientHeig
 // subagent. The server gives only those, but an older one and the live ones do
 // not. An open question of a subagent is with the session too, to be answered.
 const isHere = e => ses.of ? e.parent === ses.of || e.id === ses.of || /^(answer|done|stopped)$/.test(e.kind) : !e.parent || e.kind === 'ask';
-const stepAt = e => { const d = !isHere(e) || ses.of && isEdge(e) ? null : step(e); if (d) d.at = e.seq; return d };
+// A step that cannot be drawn gets a line that says so. All around it still shows, and nothing is kept
+// of it that is not on the page: what is drawn later would look for that.
+function stepAt(e) {
+  const known = ses.flow.length, cards = ses.cards.length; let d = null;
+  try { d = !isHere(e) || ses.of && isEdge(e) ? null : step(e) } catch (err) {
+    reportError(err); d = el('div', {class: 'bad sm'}, 'One step could not be shown.');
+    ses.flow.push(...ses.flow.splice(known).filter(x => !x.tool && !x.text)); ses.cards.length = cards; if (e.kind === 'ask') ses.asks.delete(e.id);
+  }
+  if (d) d.at = e.seq; return d;
+}
 function add(events) {
   // An answer to a reply comes at a moment of its own, so it moves nothing for who types or is about to press.
   const log = $('log'), own = events.every(e => e.kind === 'told' && e.told?.how), stick = own ? goesAlong(log) : atEnd(log), live = ses.last > 0; let marks = false, tall = false;
@@ -3611,8 +3622,8 @@ async function readBack(mine) {
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
-      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
+      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
       for (const d of log.querySelectorAll('.end')) d.tell();
       if (past.some(d => d.rows)) drawBelow(); // the newest list can be further back
       drawUndone(); tidy();
