@@ -587,6 +587,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('A made-up summary').waitFor();
   must(true, 'a person has the conversation compacted, and reads the summary');
   await shot(p, 'compacted');
+  must(await p.evaluate(() => { // the line about what was asked, without a step that the server does not have
+    const text = 'Asked: **this** [one](https://example.com)\n' + 'word '.repeat(2000), d = gaveLine({ok: true, text, more: 2}), [b, box] = d.children; $('log').append(d);
+    const shut = box.hidden; b.click(); const is = shut && !box.hidden && box.textContent === text && b.textContent === 'Your question was given back · with 2 later messages' && document.documentElement.scrollWidth <= innerWidth && box.clientHeight <= innerHeight / 2 + 1;
+    d.remove(); return is;
+  }), 'what was given back is one line, which opens and shows exactly that text');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
   const edges = await p.evaluate(() => ['#log>.a', '#log>.end', '.who', '.cmp', '#log'].map(q => {
