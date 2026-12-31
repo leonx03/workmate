@@ -55,8 +55,14 @@ func (q asking) head() string {
 
 func (q asking) cut() bool { return q.shown != "" && q.shown != q.words }
 
-// questions gives what was asked before a message, in the words that the model of that message may have.
-func (s *Server) questions(me wire.Session, ev wire.Event) (list []asking, err error) {
+// questions gives what was asked before a message, without what a person struck out.
+func (s *Server) questions(me wire.Session, ev wire.Event) ([]asking, error) {
+	list, err := s.askedAll(me, ev)
+	return slices.DeleteFunc(list, func(q asking) bool { return q.Off }), err
+}
+
+// askedAll gives all that was asked before a message, in the words that the model of that message may have.
+func (s *Server) askedAll(me wire.Session, ev wire.Event) (list []asking, err error) {
 	me.Own = ev.Own
 	asked, err := s.store.Questions(me.ID, ev.Seq, s.store.CutWith(me.ID, ev)...)
 	stops := s.store.Stops(me.ID)
@@ -139,6 +145,9 @@ func choose(list []asking, room int) {
 	for i := range list {
 		list[i].shown = ""
 	}
+	if len(list) == 0 { // of a lead, all of it is struck out
+		return
+	}
 	last := len(list) - 1
 	// In a small room the lines of its own take more, and the shares stay the same.
 	share := min(room*5/9, (free-utf8.RuneCountInString(list[0].head()+list[last].head()))*5/7)
@@ -180,6 +189,18 @@ func askedText(list []asking, below []int64) (text string, n int) {
 	return askedHead + strings.TrimSuffix(text, "\n\n"), n
 }
 
+// againText chooses what is given back in a text of at most room characters: what was asked, and of a lead
+// its state. Below is as in askedText.
+func (s *Server) againText(me wire.Session, list []asking, room int, below []int64) (text string, n int) {
+	state := s.leadText(me, room-utf8.RuneCountInString(askedHead))
+	if state != "" {
+		room = min(room-utf8.RuneCountInString(state), forAsked+utf8.RuneCountInString(askedHead))
+	}
+	choose(list, room)
+	text, n = askedText(list, below)
+	return text + state, n
+}
+
 // historyOf is what a session that is no coordinator gets at the start of a new conversation, with the
 // message that begins it: the end of the conversation, and before that what was asked if a part of it
 // is not whole in there. Back is the step that says so.
@@ -217,7 +238,7 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 	text, whole = s.store.HistoryFor(ev.Own, me.ID, before, max(min(s.historyFor(l, ev.Account, ev.Model, less), size-less), 0), above, skip...)
 	asked, n := askedText(list, whole)
 	asked += skills
-	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: n - 1, From: leader(list)}
+	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: max(n-1, 0), From: leader(list)}
 	if text != "" {
 		asked += askedEnd + text
 	}

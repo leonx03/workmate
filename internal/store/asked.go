@@ -13,6 +13,7 @@ type Question struct {
 	wire.Event
 	Led  bool // the session that leads this one wrote it, and no person
 	Open bool // its turn did not end, so the agent was at work on it
+	Off  bool // a person struck it out in the state of a lead, so no model gets it
 }
 
 // Stamp is a time as an agent reads it with a message, in UTC.
@@ -26,7 +27,7 @@ func (s *Store) Questions(id string, before int64, skip ...int64) (list []Questi
 	if err != nil {
 		return nil, err
 	}
-	never := s.Never(id)
+	never, struck := s.Never(id), s.LeadState(id).Struck
 	ses.mu.Lock()
 	open := ses.working()
 	for _, p := range ses.pending {
@@ -40,7 +41,8 @@ func (s *Store) Questions(id string, before int64, skip ...int64) (list []Questi
 		if ev.Again > 0 {
 			list = slices.DeleteFunc(list, func(q Question) bool { return q.Seq == ev.Again })
 		}
-		list = append(list, Question{Event: ev, Led: ev.From != "", Open: open[ev.Seq]})
+		_, off := struck[OfMessage(ev.Seq)]
+		list = append(list, Question{Event: ev, Led: ev.From != "", Open: open[ev.Seq], Off: off})
 	})
 	return list, err
 }

@@ -278,7 +278,7 @@ func stepFine(me wire.Session, ev wire.Event) bool {
 		return x != nil && !x.Unsure && !x.Fault && (x.State == wire.LandAsked || x.State == wire.LandWaits || x.State == wire.LandMerged && x.Why == "")
 	case wire.PRs: // also if it is repaired by now, or not in the list any more
 		return ev.Raw == nil && prsFine(ev.PRs)
-	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.Measured, wire.Compacting, wire.Tasks, wire.Stands:
+	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.Measured, wire.Compacting, wire.Tasks, wire.KeptLine, wire.Stands:
 		return ev.Raw == nil
 	}
 	return false

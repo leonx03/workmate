@@ -113,6 +113,7 @@ type told struct {
 func (s *session) begin(msg wire.Event, sure bool) {
 	halt := s.halts[CommandID(msg)]
 	delete(s.halts, CommandID(msg))
+	s.hearsStruck(msg)
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
 		s.now.turns = append(s.now.turns, msg.Seq)
