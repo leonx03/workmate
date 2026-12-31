@@ -138,10 +138,17 @@ func (x *tooled) sets(v toolbox.View) (toolbox.View, toolbox.Rules) {
 	x.t.Helper()
 	r := rulesOf(v)
 	x.window("POST", "/api/tools/"+v.ID, r, &v)
-	if err := x.app.sayYes(v, r); err != nil {
+	x.yes(v, r)
+	return v, r
+}
+
+// yes is what a person says in the window of this computer.
+func (x *tooled) yes(v toolbox.View, r toolbox.Rules) {
+	x.t.Helper()
+	y := toolbox.YesTo(v, r, slices.Contains(r.Direct, x.app.ownID()))
+	if err := x.app.yesHere.set(x.app.toolLink(), v.ID, &y); err != nil {
 		x.t.Fatal(err)
 	}
-	return v, r
 }
 
 // starts begins a session in the sandbox, that is at work after this.
@@ -333,39 +340,39 @@ func TestSessionsWithoutTools(t *testing.T) {
 	x.starts("c", "think")
 	w := x.app.works.get(x.id)
 	o := x.app.toolsOffered(t.Context(), x.id, w, 0).offers[0]
-	if !x.app.mayHere(w, o) {
+	if x.app.mayHere(w, o) == toolbox.Off {
 		t.Fatal("not even as it should be")
 	}
 	for name, change := range map[string]func(*work, *toolbox.Offer){
-		"no folder":        func(w *work, _ *toolbox.Offer) { w.Apart = true },
-		"no folder here":   func(w *work, _ *toolbox.Offer) { w.Folder = filepath.Dir(w.Folder) },
-		"another computer": func(w *work, _ *toolbox.Offer) { w.list = []wire.Folder{} },
-		"directly":         func(w *work, _ *toolbox.Offer) { w.Place = wire.Direct },
-		"no place":         func(w *work, _ *toolbox.Offer) { w.Place = "" },
-		"an unknown model": func(w *work, _ *toolbox.Offer) { w.Real = "" },
-		"another model":    func(w *work, _ *toolbox.Offer) { w.Real = "small-1" },
-		"another account":  func(w *work, _ *toolbox.Offer) { w.Account = "d" },
-		"no account":       func(w *work, _ *toolbox.Offer) { w.Account = "x" },
-		"another address":  func(_ *work, o *toolbox.Offer) { o.At = "x" },
-		"another sign-in":  func(_ *work, o *toolbox.Offer) { o.Round++ },
-		"another action":   func(_ *work, o *toolbox.Offer) { o.Action.Sum = "x" },
-		"another tool":     func(_ *work, o *toolbox.Offer) { o.Tool = "x" },
+		"no folder":             func(w *work, _ *toolbox.Offer) { w.Apart = true },
+		"no folder here":        func(w *work, _ *toolbox.Offer) { w.Folder = filepath.Dir(w.Folder) },
+		"another computer":      func(w *work, _ *toolbox.Offer) { w.list = []wire.Folder{} },
+		"directly":              func(w *work, _ *toolbox.Offer) { w.Place = wire.Direct },
+		"no place":              func(w *work, _ *toolbox.Offer) { w.Place = "" },
+		"an unknown model":      func(w *work, _ *toolbox.Offer) { w.Real = "" },
+		"another model":         func(w *work, _ *toolbox.Offer) { w.Real = "small-1" },
+		"another account":       func(w *work, _ *toolbox.Offer) { w.Account = "d" },
+		"no account":            func(w *work, _ *toolbox.Offer) { w.Account = "x" },
+		"another address":       func(_ *work, o *toolbox.Offer) { o.At = "x" },
+		"another account there": func(_ *work, o *toolbox.Offer) { o.Round, o.Since = o.Round+1, o.Round+1 },
+		"another action":        func(_ *work, o *toolbox.Offer) { o.Action.Sum = "x" },
+		"another tool":          func(_ *work, o *toolbox.Offer) { o.Tool = "x" },
 	} {
 		w, o := w, o
 		change(&w, &o)
-		if x.app.mayHere(w, o) {
+		if x.app.mayHere(w, o) != toolbox.Off {
 			t.Errorf("%s: it may", name)
 		}
 	}
 	// An older server, and one that says that there is nothing.
-	x.app.toolsThere.Store(false)
+	x.app.toolRules.Store(0)
 	if got := x.app.toolsFor(t.Context(), x.id, w, 0); len(got) != 0 {
 		t.Errorf("an older server: %+v", got)
 	}
 	if r := x.hears(x.uses(seeks, `{}`)); r.OK || r.Text != toolOff {
 		t.Errorf("an older server: %+v", r)
 	}
-	x.app.toolsThere.Store(true)
+	x.app.toolRules.Store(wire.ToolRules)
 	if got := x.app.toolsFor(t.Context(), "nothing", w, 0); len(got) != 0 {
 		t.Errorf("a session that the server does not know: %+v", got)
 	}
@@ -385,7 +392,7 @@ func TestSessionsWithoutTools(t *testing.T) {
 	own := x.app.comes.own
 	x.app.comes.own = "another"
 	x.app.comes.mu.Unlock()
-	if x.app.toolLink() == was || x.app.mayHere(w, o) {
+	if x.app.toolLink() == was || x.app.mayHere(w, o) != toolbox.Off {
 		t.Error("a yes stays after another link")
 	}
 	x.app.comes.mu.Lock()
@@ -403,7 +410,7 @@ func TestSessionsWithoutTools(t *testing.T) {
 		} else {
 			os.WriteFile(path, []byte(text), 0o600)
 		}
-		if x.app.mayHere(w, o) || len(x.app.toolsFor(t.Context(), x.id, w, 0)) != 0 {
+		if x.app.mayHere(w, o) != toolbox.Off || len(x.app.toolsFor(t.Context(), x.id, w, 0)) != 0 {
 			t.Errorf("a yes with %q", text)
 		}
 		if r := x.hears(x.uses(seeks, `{}`)); r.OK || r.Text != toolOff {
@@ -411,7 +418,7 @@ func TestSessionsWithoutTools(t *testing.T) {
 		}
 	}
 	os.WriteFile(path, good, 0o600)
-	if !x.app.mayHere(w, o) {
+	if x.app.mayHere(w, o) == toolbox.Off {
 		t.Error("the file that was there does not count")
 	}
 	x.calls(0)

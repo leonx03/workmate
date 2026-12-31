@@ -388,3 +388,47 @@ func TestADamagedToolFile(t *testing.T) {
 		t.Error("it was written over")
 	}
 }
+
+// What a computer says of its own half is for the pages only: it gives nothing, and it goes when
+// that computer is unlinked.
+func TestWhatAComputerSaysOfItsHalf(t *testing.T) {
+	n := newToolNet(t)
+	v := n.tool("Notes")
+	on := func() toolbox.On { return n.list().Tools[0].On[n.pc] }
+	if got := on(); got.Is != toolbox.IsUnknown {
+		t.Errorf("%+v", got)
+	}
+	half := toolbox.Half{Names: []string{"shop"}, Accounts: []toolbox.Who{{Kind: wire.Claude, Name: "Work"}}}
+	says := func(peer, key string, want int) {
+		t.Helper()
+		if code, text := n.says(peer, key, "POST", "/api/app/tools/here", half, nil); code != want {
+			t.Fatal(peer, code, text)
+		}
+	}
+	seq := n.srv.state().Tools
+	says("phone", "", 403)
+	says("pc", "key", 204)
+	if got := on(); got.Is != toolbox.IsWaits || n.srv.state().Tools == seq {
+		t.Errorf("%+v", got)
+	}
+	half.Tools = map[string]toolbox.Yes{v.ID: toolbox.YesTo(v, n.rules(v, "shop"), true)}
+	says("pc", "key", 204)
+	if got := on(); got.Is != toolbox.IsOn || got.Direct {
+		t.Errorf("%+v", got)
+	}
+	// The laptop is not on the list, whatever it says.
+	half.All = true
+	says("laptop", "key2", 204)
+	id := n.working(n.laptop, "/home/me/Shop", "a", "big", wire.Sandbox)
+	var out toolbox.Offers
+	n.says("laptop", "key2", "GET", "/api/app/tools?session="+id, nil, &out)
+	if len(out.Offers) != 0 || len(n.list().Tools[0].On) != 1 {
+		t.Errorf("%+v", out)
+	}
+	if code := n.do("phone", "", "DELETE", "/api/devices/"+n.pc, nil); code != 204 {
+		t.Fatal(code)
+	}
+	if _, ok := n.srv.toolHalves.get(n.pc); ok {
+		t.Error("it stays after unlinking")
+	}
+}

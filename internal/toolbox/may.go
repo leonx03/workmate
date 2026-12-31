@@ -343,11 +343,6 @@ func (b *Box) Renamed(from, to string, stays func(FolderChoice) bool) error {
 	})
 }
 
-func inName(folder, name string) (rest string, in bool) {
-	rest, in = strings.CutPrefix(name, folder)
-	return rest, in && folder != "" && (rest == "" || rest[0] == '/')
-}
-
 // ---- A call ----
 
 // How a call ended.

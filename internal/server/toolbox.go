@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/toolbox"
@@ -57,11 +58,70 @@ func toolFail(w http.ResponseWriter, err error) {
 
 // ToolList is what a page gets.
 type toolList struct {
-	Tools  []toolbox.View `json:"tools"`
-	Broken string         `json:"broken,omitempty"`
-	Rules  int            `json:"rules"` // the number of the rules that this server knows
-	May    bool           `json:"may"`   // this device may change them, as far as the server can tell
-	Places []toolPlace    `json:"places"`
+	Tools  []toolRow   `json:"tools"`
+	Broken string      `json:"broken,omitempty"`
+	Rules  int         `json:"rules"` // the number of the rules that this server knows
+	May    bool        `json:"may"`   // this device may change them, as far as the server can tell
+	Places []toolPlace `json:"places"`
+}
+
+// toolRow is a tool, with how it is on each computer where it is on.
+type toolRow struct {
+	toolbox.View
+	On map[string]toolbox.On `json:"on"`
+}
+
+// toolHalves are what the computers allow, by ID, as each of them said since this server started.
+// Only pages go by it: the app looks at its own half before each call, and May never asks for it.
+type toolHalves struct {
+	mu  sync.Mutex
+	all map[string]toolbox.Half
+}
+
+func (t *toolHalves) get(computer string) (toolbox.Half, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, ok := t.all[computer]
+	return h, ok
+}
+
+func (t *toolHalves) put(computer string, h *toolbox.Half) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if delete(t.all, computer); h == nil {
+		return
+	}
+	if t.all == nil {
+		t.all = map[string]toolbox.Half{}
+	}
+	t.all[computer] = *h
+}
+
+// hearsTools takes what a computer says of its own half.
+func (s *Server) hearsTools(w http.ResponseWriter, r *http.Request, c caller) {
+	var h toolbox.Half
+	if !read(w, r, 1<<20, &h) {
+		return
+	}
+	s.toolHalves.put(c.id, &h)
+	s.tools.News()
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) toolRows() []toolRow {
+	out := []toolRow{}
+	for _, v := range s.tools.Views() {
+		x := toolRow{v, map[string]toolbox.On{}}
+		for _, id := range v.Computers {
+			x.On[id] = toolbox.On{Is: toolbox.IsUnknown}
+			if h, ok := s.toolHalves.get(id); ok {
+				x.On[id] = h.On(v, id)
+			}
+		}
+		out = append(out, x)
+	}
+	return out
 }
 
 // toolPlace is a linked folder by the name that the rules of a tool have for it. The same name on
@@ -97,7 +157,7 @@ func (s *Server) toolPlaces() []toolPlace {
 
 // listTools is for every linked device. There is no sign-in and no whole address in it.
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request, c caller) {
-	out := toolList{Tools: s.tools.Views(), Rules: wire.ToolRules, May: s.maySetTools(c), Places: s.toolPlaces()}
+	out := toolList{Tools: s.toolRows(), Rules: wire.ToolRules, May: s.maySetTools(c), Places: s.toolPlaces()}
 	if err := s.tools.Broken(); err != nil {
 		out.Broken = err.Error()
 	}

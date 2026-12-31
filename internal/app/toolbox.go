@@ -82,7 +82,7 @@ func (t *toolLists) drop(session string) {
 // each call is looked at anyway. The server goes by who began the turn, so without the steps before
 // this there is no list at all.
 func (a *App) toolsOffered(ctx context.Context, session string, w work, room int) toolList {
-	if !a.toolsThere.Load() || w.Apart || w.Place != wire.Sandbox || !a.anyHere(w) {
+	if a.toolRules.Load() == 0 || !a.anyHere(w) {
 		a.toolLists.drop(session)
 		return toolList{}
 	}
@@ -110,7 +110,7 @@ func (a *App) toolsOffered(ctx context.Context, session string, w work, room int
 		if json.NewDecoder(resp.Body).Decode(&got) != nil {
 			return had
 		}
-		l.offers = got.Offers
+		l.offers = offersOf(got)
 	}
 	if a.own(w.Account) {
 		l.most = toolText
@@ -120,6 +120,17 @@ func (a *App) toolsOffered(ctx context.Context, session string, w work, room int
 	}
 	a.toolLists.put(session, l)
 	return l
+}
+
+// offersOf gives what a server of part 1 offers the form of now: there a yes was for one sign-in, and
+// only what reads could be on.
+func offersOf(got toolbox.Offers) []toolbox.Offer {
+	for i := range got.Offers {
+		if o := &got.Offers[i]; got.Rules < 2 {
+			o.Since, o.Group = o.Round, toolbox.Reads
+		}
+	}
+	return got.Offers
 }
 
 // stepsAreThere waits at most this long until the server has the steps of a session until now.
@@ -149,7 +160,7 @@ func (a *App) during(session string) (context.Context, context.CancelFunc) {
 // toolsFor gives an agent the actions that both halves allow.
 func (a *App) toolsFor(ctx context.Context, session string, w work, room int) (out []agent.Tool) {
 	for _, o := range a.toolsOffered(ctx, session, w, room).offers {
-		if !a.mayHere(w, o) {
+		if a.mayHere(w, o) != toolbox.Once {
 			continue
 		}
 		in := map[string]any{}
@@ -218,7 +229,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 	ctx, done := a.during(session)
 	defer done()
 	o, most, ok := a.offer(ctx, session, was, name)
-	if !ok || !a.mayHere(was, o) {
+	if !ok || a.mayHere(was, o) != toolbox.Once {
 		return agent.Reply{Text: toolOff}
 	}
 	if len(input) == 0 {
@@ -230,7 +241,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 	// It can have waited long for a person, so all is looked at again.
 	still := func() bool {
 		w := a.works.get(session)
-		return w.Account == was.Account && w.Real == was.Real && w.Folder == was.Folder && w.Place == was.Place && a.mayHere(w, o)
+		return w.Account == was.Account && w.Real == was.Real && w.Folder == was.Folder && w.Place == was.Place && a.mayHere(w, o) == toolbox.Once
 	}
 	what := cmp.Or(line(o.Action.Title), o.Action.Name)
 	ask := wire.Event{Tool: o.As, Text: o.Name + ": " + what, Detail: shownInput(input), Of: o.Tool + ":" + o.Action.Sum}
@@ -277,7 +288,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 func (a *App) reading(session string, w work, o toolbox.Offer) (sums, names []string) {
 	l, _ := a.toolLists.get(session)
 	for _, x := range l.offers {
-		if x.Tool == o.Tool && x.Round == o.Round && a.mayHere(w, x) {
+		if x.Tool == o.Tool && x.Round == o.Round && a.mayHere(w, x) == toolbox.Once {
 			sums, names = append(sums, x.Action.Sum), append(names, cmp.Or(line(x.Action.Title), x.Action.Name))
 		}
 	}

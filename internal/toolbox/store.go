@@ -320,6 +320,13 @@ func (b *Box) Seq() int {
 	return b.seq
 }
 
+// News gives another number for something else that a page shows with the tools.
+func (b *Box) News() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq++
+}
+
 func (b *Box) tool(id string) *Tool { // with b.mu
 	if i := slices.IndexFunc(b.rules.Tools, func(t *Tool) bool { return t.ID == id }); i >= 0 {
 		return b.rules.Tools[i]
@@ -626,6 +633,7 @@ type View struct {
 	Host      string   `json:"host"`
 	At        string   `json:"at"` // a hash of the address
 	State     string   `json:"state"`
+	Looked    bool     `json:"looked"` // a person looked at its actions
 	Port      int      `json:"port,omitempty"`
 	Computers []string `json:"computers"`
 	Direct    []string `json:"direct"`
@@ -640,7 +648,7 @@ type View struct {
 }
 
 func (b *Box) view(t *Tool) View { // with b.mu
-	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Port: t.Port, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
+	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
 	for i := range v.Actions {
 		a := &v.Actions[i]
 		a.Action = a.shown()

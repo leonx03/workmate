@@ -345,8 +345,27 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 	if err := a.replace(by, "", now, text); err != nil {
 		return err
 	}
+	if here {
+		if err := a.linkedHere(changes); err != nil {
+			return err
+		}
+	}
 	if spread {
 		a.spread(old, changes)
+	}
+	return nil
+}
+
+// linkedHere takes over that a person linked folders in the window of this computer, whatever a phone
+// did with them before.
+func (a *App) linkedHere(changes []wire.Change) error {
+	by := a.Config().ByPhone
+	for _, c := range changes {
+		if _, is := by[c.Folder]; is && c.What == wire.Link && c.To == wire.Yes {
+			if err := a.keep(func(now *Config) { now.madeByPhone(c.Folder, false) }); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -616,6 +635,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	go func() {
 		a.tellFolders(context.Background())
 		a.tellMissing(context.Background(), false)
+		a.tellTools(context.Background())
 	}()
 	a.startRepos()
 	a.readyAhead()
@@ -1250,6 +1270,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	old := a.Config().Folders
 	a.unlinks(q.Changes)
 	if err := a.replace("approved in a session", session, now, text); err != nil {
+		return err.Error(), false
+	}
+	if err := a.linkedHere(q.Changes); err != nil {
 		return err.Error(), false
 	}
 	a.spread(old, q.Changes)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/toolbox"
+	"github.com/leonx03/workmate/internal/wire"
 )
 
 // The page Tools in the window. Adding a tool, signing in and all that gives more goes by these
@@ -36,6 +37,7 @@ var (
 	errToolTime   = errors.New("nobody signed in within 5 minutes. Begin again")
 	errToolStop   = errors.New("stopped")
 	errToolYes    = errors.New("this computer cannot write down that you said yes, so the tool stays off here")
+	errToolWaits  = errors.New("something of this tool that was changed on another computer still waits here. Use it here first, and then switch this on")
 	errToolListen = errors.New("Workmate cannot listen for the answer of the browser on this computer")
 )
 
@@ -83,24 +85,29 @@ func (a *App) toolAsk(ctx context.Context, method, path string, body, out any) (
 
 type toolPage struct {
 	Tools  []toolRow         `json:"tools"`
+	Places json.RawMessage   `json:"places"` // linked folders by name, with their computers
+	All    bool              `json:"all"`    // what is added or changed on another computer may work here too
+	Asked  bool              `json:"asked"`  // a person said something about that
 	Broken string            `json:"broken,omitempty"`
 	Me     string            `json:"me"`    // what the server calls this computer
 	Names  map[string]string `json:"names"` // of the linked folders, as the rules of a tool have them
 	Sign   *toolSign         `json:"sign,omitempty"`
 }
 
+// toolRow is a tool with how it is on each computer, by its ID.
 type toolRow struct {
 	toolbox.View
-	Here bool `json:"here"` // a person said yes to all of it in this window
+	On map[string]toolbox.On `json:"on"`
 }
 
 func (a *App) toolPage(ctx context.Context) (p toolPage, code int, err error) {
-	if !a.toolsThere.Load() && a.LinkState() == Linked {
+	if a.toolRules.Load() < wire.ToolRules && a.LinkState() == Linked {
 		return p, http.StatusNotImplemented, errToolOld
 	}
 	var got struct {
-		Tools  []toolbox.View
+		Tools  []toolRow
 		Broken string
+		Places json.RawMessage
 	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
@@ -110,18 +117,20 @@ func (a *App) toolPage(ctx context.Context) (p toolPage, code int, err error) {
 		}
 		return p, http.StatusBadGateway, err
 	}
-	link, ids := a.toolLink(), []string{}
-	p.Tools, p.Broken, p.Names = []toolRow{}, got.Broken, map[string]string{}
-	for _, v := range got.Tools {
-		ids = append(ids, v.ID)
-		p.Tools = append(p.Tools, toolRow{v, a.saidHere(link, v)})
+	link, half, ids := a.toolLink(), a.toolHalf(), []string{}
+	p.Tools, p.Broken, p.Places, p.Names, p.Me = []toolRow{}, got.Broken, got.Places, map[string]string{}, a.ownID()
+	for _, x := range got.Tools {
+		if ids = append(ids, x.ID); x.On == nil {
+			x.On = map[string]toolbox.On{}
+		}
+		x.On[p.Me] = half.On(x.View, p.Me) // of this computer the server knows it no better
+		p.Tools = append(p.Tools, x)
 	}
 	if got.Broken == "" {
 		a.yesHere.only(link, ids)
 	}
-	a.comes.mu.Lock()
-	p.Me = a.comes.own
-	a.comes.mu.Unlock()
+	f := a.yesHere.of(link)
+	p.All, p.Asked = f.All, f.Asked
 	list := a.Config().Folders
 	for _, f := range list {
 		p.Names[f.Path] = rights.Name(list, f.Path)
@@ -135,25 +144,116 @@ func (a *App) toolPage(ctx context.Context) (p toolPage, code int, err error) {
 	return p, http.StatusOK, nil
 }
 
-// saidHere reports whether the yes of this computer covers all that is on for a tool.
-func (a *App) saidHere(link string, v toolbox.View) bool {
-	y, ok := a.yesHere.get(link, v.ID)
-	if !ok || y.At != v.At || y.Round != v.Round {
-		return false
+func (a *App) ownID() string {
+	a.comes.mu.Lock()
+	defer a.comes.mu.Unlock()
+	return a.comes.own
+}
+
+// toolNow gives a tool as the server has it now, as the person saw it.
+func (a *App) toolNow(ctx context.Context, id string, seen int) (v toolbox.View, code int, err error) {
+	p, code, err := a.toolPage(ctx)
+	if err != nil {
+		return v, code, err
 	}
-	for _, f := range v.Folders {
-		if !slices.Contains(y.Folders, f) {
-			return false
+	i := slices.IndexFunc(p.Tools, func(x toolRow) bool { return x.ID == id })
+	if i < 0 {
+		return v, http.StatusNotFound, toolbox.ErrNoTool
+	}
+	if v = p.Tools[i].View; v.Seq != seen {
+		return v, http.StatusConflict, toolbox.ErrOld
+	}
+	return v, http.StatusOK, nil
+}
+
+// setTool sends what a person chose for a tool in this window. If nothing waited here before, or this
+// computer gets its tick with it, that is also the yes of this computer. That yes is what the person
+// chose, and not what the server says of it. Without the tick the yes goes.
+func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbox.View, code int, err error) {
+	was, code, err := a.toolNow(ctx, id, q.Seen)
+	if err != nil {
+		return v, code, err
+	}
+	me, link := a.ownID(), a.toolLink()
+	on, y := a.toolHalf().On(was, me), a.yesHere.of(link).Tools[id]
+	waits := was.Looked && (on.Is == toolbox.IsWaits || on.Is == toolbox.IsMore && !on.Only)
+	direct := slices.Contains(q.Direct, me)
+	if direct && !on.Direct && waits {
+		return v, http.StatusConflict, errToolWaits
+	}
+	if code, err := a.toolAsk(ctx, http.MethodPost, "/api/tools/"+url.PathEscape(id), q, &v); err != nil {
+		return v, code, err
+	}
+	// The rules can already count when this fails. Then the tool stays here as it was, and the page says
+	// what waits.
+	now := (*toolbox.Yes)(nil)
+	switch {
+	case !slices.Contains(q.Computers, me):
+	case waits:
+		if y.Direct = y.Direct && direct; y.At != "" {
+			now = &y
+		}
+	default:
+		x := toolbox.YesTo(v, q, direct)
+		if now = &x; a.keep(func(c *Config) { c.saysYesByPhone(id) }) != nil {
+			return v, http.StatusInternalServerError, errToolYes
 		}
 	}
-	for _, w := range v.Who {
-		if !slices.ContainsFunc(y.Who, func(x toolbox.Who) bool {
-			return x.Kind == w.Kind && x.Name == w.Name && !slices.ContainsFunc(w.Models, func(m string) bool { return !slices.Contains(x.Models, m) })
-		}) {
-			return false
+	if err := a.yesHere.set(link, id, now); err != nil {
+		return v, http.StatusInternalServerError, errToolYes
+	}
+	go a.tellTools(context.Background())
+	return v, http.StatusOK, nil
+}
+
+// useHere is the yes of this computer to a tool as the page showed it. That it works directly on this
+// computer is never a part of it: a person says that apart.
+func (a *App) useHere(ctx context.Context, id string, q toolbox.Rules) (code int, err error) {
+	if a.guarded() {
+		return http.StatusForbidden, errors.New(whyGuarded)
+	}
+	v, code, err := a.toolNow(ctx, id, q.Seen)
+	if err != nil {
+		return code, err
+	}
+	if !v.Looked || !slices.Contains(v.Computers, a.ownID()) {
+		return http.StatusConflict, toolbox.ErrOld
+	}
+	y, has := a.toolHalf().Of(id, v.At, v.Since)
+	y = toolbox.YesTo(v, q, has && y.Direct)
+	if a.yesHere.set(a.toolLink(), id, &y) != nil || a.keep(func(c *Config) { c.saysYesByPhone(id) }) != nil {
+		return http.StatusInternalServerError, errToolYes
+	}
+	go a.tellTools(context.Background())
+	return http.StatusOK, nil
+}
+
+// allTools sets whether what is added or changed on another computer may work here too. On, it also
+// takes what waits here now, but nothing directly on this computer.
+func (a *App) allTools(ctx context.Context, on bool) (code int, err error) {
+	if a.guarded() {
+		return http.StatusForbidden, errors.New(whyGuarded)
+	}
+	p, code, err := a.toolPage(ctx)
+	if err != nil {
+		return code, err
+	}
+	if on {
+		ids := []string{}
+		for _, x := range p.Tools {
+			if !x.On[p.Me].Direct {
+				ids = append(ids, x.ID)
+			}
+		}
+		if a.keep(func(c *Config) { c.saysYesByPhone(ids...) }) != nil {
+			return http.StatusInternalServerError, errToolYes
 		}
 	}
-	return !slices.ContainsFunc(v.Actions, func(r toolbox.Rule) bool { return r.Use != toolbox.Off && !slices.Contains(y.Sums, r.Sum) })
+	if a.yesHere.change(a.toolLink(), func(f *toolFile) bool { f.All, f.Asked = on, true; return true }) != nil {
+		return http.StatusInternalServerError, errToolYes
+	}
+	go a.tellTools(context.Background())
+	return http.StatusOK, nil
 }
 
 func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
@@ -227,24 +327,30 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		if !reads(w, r, &q) {
 			return
 		}
-		var v toolbox.View
-		id := r.PathValue("id")
-		if code, err := a.toolAsk(r.Context(), http.MethodPost, "/api/tools/"+url.PathEscape(id), q, &v); err != nil {
-			says(w, code, err, nil)
+		v, code, err := a.setTool(r.Context(), r.PathValue("id"), q)
+		says(w, code, err, v)
+	})
+	mux.HandleFunc("POST /app/tools/{id}/here", func(w http.ResponseWriter, r *http.Request) {
+		var q toolbox.Rules
+		if !reads(w, r, &q) {
 			return
 		}
-		// The rules can already count when this fails. Then the tool stays off here, and the page
-		// says that it waits for a yes.
-		a.comes.mu.Lock()
-		own := a.comes.own
-		a.comes.mu.Unlock()
-		if v.ID == id && slices.Contains(v.Computers, own) {
-			if err := a.sayYes(v, q); err != nil {
-				says(w, http.StatusInternalServerError, errToolYes, nil)
-				return
-			}
+		code, err := a.useHere(r.Context(), r.PathValue("id"), q)
+		says(w, code, err, struct{}{})
+	})
+	mux.HandleFunc("POST /app/tools/all", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			On *bool `json:"on"`
 		}
-		says(w, http.StatusOK, nil, v)
+		if !reads(w, r, &q) {
+			return
+		}
+		if q.On == nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		code, err := a.allTools(r.Context(), *q.On)
+		says(w, code, err, struct{}{})
 	})
 	mux.HandleFunc("POST /app/tools/{id}/same", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -257,15 +363,6 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		var v toolbox.View
 		id := r.PathValue("id")
 		code, err := a.toolAsk(r.Context(), http.MethodPost, "/api/tools/"+url.PathEscape(id)+"/same", q, &v)
-		// It is the same account, so what a person said yes to here stays as it was.
-		if link := a.toolLink(); err == nil && q.Same && v.ID == id {
-			if y, ok := a.yesHere.get(link, id); ok && y.At == v.At {
-				y.Round = v.Round
-				if a.yesHere.set(link, id, &y) != nil {
-					code, err = http.StatusInternalServerError, errToolYes
-				}
-			}
-		}
 		says(w, code, err, v)
 	})
 	pass := func(method, end string) http.HandlerFunc {
