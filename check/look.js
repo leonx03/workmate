@@ -549,6 +549,23 @@ const andBack = async (p, open, back, what, focus) => {
   const now = await spotOf(p, 'Answer 40.'); if (Math.abs(now - was) > 2) throw new Error(`${what}: the place was ${was} and is ${now}`);
   const on = await p.evaluate(() => document.activeElement.dataset.k || document.activeElement.id); if (focus && on !== focus) throw new Error(`${what}: the focus is on ${on || 'nothing'}`);
 };
+// typesAll types up to eight lines and takes them away again, a few letters at a time, and gives each time
+// that the conversation went another way than its own edge: the lower one at the end, the upper one further up.
+// What counts is what stands on the screen, so after a picture and not before it. An observer tells that: the clock of these pages is not the real one.
+const typesAll = async ([works, up]) => {
+  const log = $('log'), input = document.querySelector('.cmp textarea'), wrong = [], frame = () => new Promise(r => new IntersectionObserver((_, o) => { o.disconnect(); r() }).observe(log)), left = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+  log.scrollTop = log.scrollHeight - log.clientHeight - up; await frame(); await frame();
+  const top = log.getBoundingClientRect().top, one = [...log.querySelectorAll('.a')].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top), at = () => one.getBoundingClientRect().top, edge = () => log.getBoundingClientRect()[up ? 'top' : 'bottom'];
+  const key = async (does, what) => {
+    const was = at(), from = edge(); document.execCommand(...does); if (works) on.delta({session: ses.id, text: 'word '});
+    for (let i = 0; i < 2; i++) { await frame(); const moved = at() - was, want = edge() - from; if (up || !works ? Math.abs(moved - want) > 1 : left() > 1) { wrong.push(`${what}, a box of ${input.offsetHeight}: moved ${Math.round(moved)} and not ${Math.round(want)}, ${Math.round(left())} from the end`); break } }
+  };
+  const text = 'a few words of a message that goes on and on '.repeat(20);
+  for (let i = 0; i < text.length && input.scrollHeight < 190; i += 5) await key(['insertText', false, text.slice(i, i + 5)], 'typing');
+  if (input.scrollHeight < 190) wrong.push('the text is too short to fill the box');
+  while (input.value) { input.setSelectionRange(Math.max(0, input.value.length - 12), input.value.length); await key(['delete'], 'deleting') }
+  if (works) partial(''); return wrong;
+};
 const upBar = p => p.locator('main .upto').click(), rowOf = p => p.locator('#crew .row', {hasText: 'Look at the slow'}).click();
 const asEnd = p => p.locator('#log').evaluate(l => l.scrollHeight - l.scrollTop - l.clientHeight < 2);
 // What two threads told a coordinator, the second one while it was at work.
@@ -2815,6 +2832,12 @@ const states = {
     await p.getByLabel('Message', {exact: true}).fill('half a sentence'); await p.evaluate(() => { window.old = true; renew('new') }); await p.locator('#newer').getByRole('button', {name: 'Reload'}).click();
     await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last); await inBox(p, 'half a sentence');
   }},
+  // While somebody types, the conversation moves once with each line that the box gets or loses, by that line. Scrolled up it stands still, unless the head gives way.
+  ...Object.fromEntries([['', undefined], ['-low', 420]].map(([name, height]) => ['composer-typing' + name, {at: 's/s2', ...(height && {on: 'phone', width: 360, height}), past: much.slice(0, -120), talk: much.slice(-120), act: async p => {
+    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await p.getByLabel('Message', {exact: true}).focus();
+    const all = []; for (const works of [false, true]) for (const up of [0, 160]) { const wrong = await p.evaluate(typesAll, [works, up]); if (wrong.length) all.push(`${works ? 'at work' : 'at rest'}, ${up} from the end: ${wrong.length} keys, first ${wrong[0]}`) }
+    if (all.length) throw new Error(all.join('; '));
+  }}])),
   // What was typed before is there again in a box that fits it.
   'composer-draft': {at: 's/s2', act: async p => {
     await p.getByLabel('Message', {exact: true}).fill('one\ntwo\nthree\nfour\nfive\nsix'); const high = () => p.locator('.cmp textarea').evaluate(e => e.clientHeight), was = await high();
