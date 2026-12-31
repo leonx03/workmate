@@ -163,10 +163,11 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	if err != nil {
 		return "", err
 	}
-	if err := git.Hide(ctx, filepath.Dir(filepath.Dir(dir))); err != nil {
+	base := filepath.Dir(filepath.Dir(dir))
+	if err := git.Hide(ctx, base); err != nil {
 		return "", err
 	}
-	if err := keepAt(dir, x.Name, resp.Body); err != nil {
+	if err := keepAt(base, dir, x.Name, resp.Body); err != nil {
 		return "", err
 	}
 	return "It is in " + filepath.Join(dir, x.Name), nil
@@ -178,21 +179,21 @@ func nameless(x wire.File) bool { return x.Name == wire.PrivateName(x.ID) }
 // plainExt is what may stay behind such a name, so that programs know what it is.
 var plainExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,5}$`)
 
-// keepAt writes a file in a folder that may not be a link to elsewhere. A link
-// with the name of the file is replaced, not followed.
-func keepAt(dir, name string, from io.Reader) error {
-	return keepWith(dir, name, func(out *os.File) error { _, err := io.Copy(out, from); return err })
+// keepAt writes a file in a folder that may not be a link to elsewhere, and neither may what is
+// between that and base, the folder that a person chose. A link with the name of the file is
+// replaced, not followed.
+func keepAt(base, dir, name string, from io.Reader) error {
+	return keepWith(base, dir, name, func(out *os.File) error { _, err := io.Copy(out, from); return err })
 }
 
 const newFile = ".new-*" // of what is not whole yet
 
 // keepWith is keepAt for who writes the file in more than one step.
-func keepWith(dir, name string, write func(*os.File) error) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if now, err := filepath.EvalSymlinks(dir); err != nil || now != dir {
+func keepWith(base, dir, name string, write func(*os.File) error) error {
+	if err := plainWay(base, dir, true); errors.Is(err, errDetour) {
 		return errors.New("the folder for shared files is a link to another one")
+	} else if err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(dir, newFile)
 	if err != nil {

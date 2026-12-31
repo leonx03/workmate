@@ -436,7 +436,7 @@ func TestAFileThatComesInIsInUse(t *testing.T) {
 	at = filepath.Join(at, addedID)
 	a.diskOf = func(string) (store.Disk, error) {
 		if half := pathsLike(at, newFile); len(half) == 1 {
-			a.dropHalf(at)
+			a.dropHalf(filepath.Dir(filepath.Dir(filepath.Dir(at))), at)
 			_, err := os.Stat(half[0])
 			_, now := a.adding.Load(at)
 			seen = err == nil && now

@@ -29,7 +29,7 @@ const addedTemp = "added-*" // in the folder of the app, on the way to a sandbox
 
 // takenAt is the folder on this computer for the files that a session took.
 func takenAt(folder, session string) (string, error) {
-	real, err := filepath.EvalSymlinks(folder)
+	real, err := baseOf(folder)
 	if err != nil {
 		return "", err
 	}
@@ -48,7 +48,7 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		return nil, done, errors.New("these are not files of this session")
 	}
 	// There is no time limit on the whole: a large file can take hours, and a person can stop it.
-	var dir string
+	var base, dir string
 	need := int64(0)
 	for _, f := range c.Files {
 		if !goodID.MatchString(f.ID) || f.Size < 0 {
@@ -64,8 +64,9 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	}
 	if c.Place == wire.Sandbox {
 		a.sweepAdded()
-		if dir, err = os.MkdirTemp(a.opt.Dir, addedTemp); err == nil {
-			dir, err = filepath.EvalSymlinks(dir)
+		if base, err = baseOf(a.opt.Dir); err == nil {
+			dir, err = os.MkdirTemp(a.opt.Dir, addedTemp)
+			dir = filepath.Join(base, filepath.Base(dir)) // the same folder, by its real path
 		}
 		if err != nil {
 			return nil, done, err
@@ -76,6 +77,7 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		if dir, err = takenAt(c.Folder, c.Session); err != nil {
 			return nil, done, err
 		}
+		base = filepath.Dir(filepath.Dir(dir))
 		if !c.Apart { // its folder has nothing to do with the git around it
 			if err := git.Hide(ctx, c.Folder); err != nil {
 				return nil, done, err
@@ -91,7 +93,7 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		}
 	})
 	for _, f := range c.Files {
-		x, err := a.fetchAdded(ctx, c.Session, dir, f)
+		x, err := a.fetchAdded(ctx, c.Session, base, dir, f)
 		if err == nil && c.Place == wire.Sandbox {
 			x.Path = boxShared + f.ID + "/" + f.Name
 			err = a.putAdded(ctx, in, x)
@@ -166,12 +168,12 @@ func (r *roomy) Read(p []byte) (int, error) {
 
 // sweepAdded removes what a crash left of files on their way to a sandbox.
 func (a *App) sweepAdded() {
-	for _, dir := range pathsLike(a.opt.Dir, addedTemp) {
-		real, err := filepath.EvalSymlinks(dir)
-		if _, now := a.adding.Load(real); err != nil || now { // that can take hours
+	own, _ := baseOf(a.opt.Dir)
+	for _, dir := range pathsLike(own, addedTemp) {
+		if _, now := a.adding.Load(dir); now { // that can take hours
 			continue
 		}
-		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour {
+		if st, err := os.Lstat(dir); err == nil && time.Since(st.ModTime()) > time.Hour {
 			os.RemoveAll(dir)
 		}
 	}
@@ -193,11 +195,13 @@ func pathsLike(dir, name string) (list []string) {
 // file stays, and so does one that comes in by now.
 func (a *App) dropHalves() {
 	// These are in the folder of the app, and nothing is on its way before it connects.
-	own, _ := filepath.EvalSymlinks(a.opt.Dir)
+	own, _ := baseOf(a.opt.Dir)
 	for _, dir := range pathsLike(own, addedTemp) {
-		for _, at := range pathsLike(dir, "*") {
-			a.dropHalf(at)
-			os.Remove(at) // only if nothing is left in it
+		if plainWay(own, dir, false) == nil { // of a link only that itself goes
+			for _, at := range pathsLike(dir, "*") {
+				a.dropHalf(own, at)
+				os.Remove(at) // only if nothing is left in it
+			}
 		}
 		os.Remove(dir)
 	}
@@ -217,7 +221,7 @@ func (a *App) dropHalves() {
 			}
 			for _, f := range w.Added {
 				if goodID.MatchString(f) {
-					a.dropHalf(filepath.Join(dir, f))
+					a.dropHalf(filepath.Dir(filepath.Dir(dir)), filepath.Join(dir, f))
 				}
 			}
 		}
@@ -225,8 +229,9 @@ func (a *App) dropHalves() {
 }
 
 // dropHalf removes what is not whole in the folder of one file, unless that comes in now.
-func (a *App) dropHalf(at string) {
-	if real, err := filepath.EvalSymlinks(at); err != nil || real != at { // a link leads elsewhere
+// base is as in keepAt.
+func (a *App) dropHalf(base, at string) {
+	if plainWay(base, at, false) != nil { // a link leads elsewhere
 		return
 	}
 	left := pathsLike(at, newFile)
@@ -242,7 +247,7 @@ func (a *App) dropHalf(at string) {
 
 // fetchAdded gets one file. What the server says of it is checked, because the
 // names become paths here.
-func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) (agent.File, error) {
+func (a *App) fetchAdded(ctx context.Context, session, base, dir string, f wire.File) (agent.File, error) {
 	x := agent.File{}
 	if !goodID.MatchString(f.ID) || !filepath.IsLocal(f.Name) || f.Name != filepath.Base(f.Name) || f.Name != path.Base(f.Name) || strings.HasPrefix(f.Name, ".") {
 		return x, errors.New("this name cannot be used here")
@@ -250,7 +255,7 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 	at := filepath.Join(dir, f.ID)
 	a.adding.Store(at, true)
 	defer a.adding.Delete(at)
-	err := keepWith(at, f.Name, func(out *os.File) error {
+	err := keepWith(base, at, f.Name, func(out *os.File) error {
 		for _, old := range pathsLike(at, newFile) { // of a start that broke off
 			if old != out.Name() {
 				os.Remove(old)
@@ -379,10 +384,12 @@ func (a *App) dropAdded(ctx context.Context, session string, w work) error {
 	} else if err != nil {
 		return err
 	}
-	if now, err := filepath.EvalSymlinks(dir); errors.Is(err, os.ErrNotExist) {
+	if err := plainWay(filepath.Dir(filepath.Dir(dir)), dir, false); errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil || now != dir {
+	} else if errors.Is(err, errDetour) {
 		return errors.New("the folder for added files is a link to another one")
+	} else if err != nil {
+		return err
 	}
 	problems := []error{}
 	for _, id := range w.Added {

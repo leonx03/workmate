@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,6 +139,50 @@ func below(dir, path string) []string {
 	}
 	rel, _ := filepath.Rel(dir, real)
 	return strings.Split(filepath.ToSlash(rel), "/")
+}
+
+// baseOf is the real path of a folder that a person chose, such as that of the settings. On
+// Windows some links do not show in a real path, and one further up gives an error. Then it is
+// the path as it was given: a person may put their folder behind a link.
+func baseOf(dir string) (string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if err == nil {
+		return real, nil
+	}
+	if st, err2 := os.Stat(dir); err2 == nil && st.IsDir() {
+		return filepath.Clean(dir), nil
+	}
+	return "", err
+}
+
+var errDetour = errors.New("this is a link or something else, and no folder")
+
+// plainWay says whether each folder on the way from base to dir is a folder itself, and no
+// link, with dir and without base. With made it makes those that are not there, so nothing is
+// made behind a link either. It looks at each one, because on Windows some links do not show
+// in the real path.
+func plainWay(base, dir string, made bool) error {
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return errDetour
+	}
+	at := base
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, name)
+		st, err := os.Lstat(at)
+		if made && errors.Is(err, fs.ErrNotExist) {
+			if err := os.Mkdir(at, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			st, err = os.Lstat(at)
+		}
+		if err != nil {
+			return err
+		} else if linked(st.Mode()) || !st.IsDir() {
+			return errDetour
+		}
+	}
+	return nil
 }
 
 func linked(m os.FileMode) bool { return m&(os.ModeSymlink|os.ModeIrregular) != 0 }
