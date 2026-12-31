@@ -215,7 +215,7 @@ func (thisWindows) Send(list []input) (int, error) {
 		return 0, err
 	}
 	defer back()
-	const left, top, wide, high = 76, 77, 78, 79 // of all screens together
+	const left, top, wide, high, swaps = 76, 77, 78, 79, 23 // the first four of all screens together
 	size := func(what uintptr) int { n, _, _ := sizeOf.Call(what); return int(int32(n)) }
 	x0, y0, w, h := size(left), size(top), size(wide), size(high)
 	if w < 1 || h < 1 {
@@ -230,7 +230,7 @@ func (thisWindows) Send(list []input) (int, error) {
 		case moves:
 			*m = sentMouse{x: part(x.x, x0, w), y: part(x.y, y0, h), flags: 0x0001 | 0x8000 | 0x4000, extra: mark} // to a place on all screens
 		case clicks:
-			flags := map[string]uint32{"left": 0x0002, "right": 0x0008, "middle": 0x0020}[x.name]
+			flags := map[string]uint32{"left": 0x0002, "right": 0x0008, "middle": 0x0020}[side(x.name, size(swaps) != 0)]
 			if flags == 0 {
 				return 0, errors.New("the mouse has no button " + x.name)
 			}

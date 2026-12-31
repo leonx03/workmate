@@ -44,11 +44,19 @@ type Hands struct {
 
 	busy sync.Mutex // held during a step or a picture. Close waits for that
 	held string     // the button of the mouse that is down
+	drag *grab      // what it drags, until all is well at the end
 
 	bounds Rect    // of the last picture of a whole screen
 	last   Picture // that one
 	base   Picture // what it was before the steps that changed nothing so far
 	idle   int     // how many those are
+}
+
+// grab is where a drag began. A drag that goes wrong ends there, so that nothing is dropped in a
+// window that came under the mouse.
+type grab struct {
+	x, y int
+	in   Window
 }
 
 // system is what Hands needs of Windows. A test has one of its own.
@@ -379,13 +387,34 @@ func (h *Hands) send(list []input) error {
 }
 
 // lets lets go of the button of the mouse. It runs at the end of each step, however that comes.
+// A drag that went wrong is called off first, all in one go: back to where it began, and with
+// Escape if another window is there by now.
 func (h *Hands) lets() {
 	if h.held == "" {
 		return
 	}
-	name := h.held
-	h.held = ""
-	h.on.Send([]input{{kind: clicks, name: name, up: true}})
+	name, from := h.held, h.drag
+	h.held, h.drag = "", nil
+	var list []input
+	if from != nil {
+		if w, err := h.on.At(from.x, from.y); err != nil || w.ID != from.in.ID {
+			list = append(list, input{kind: strikes, code: escapeCode}, input{kind: strikes, code: escapeCode, up: true})
+		}
+		list = append(list, input{kind: moves, x: from.x, y: from.y})
+	}
+	h.on.Send(append(list, input{kind: clicks, name: name, up: true}))
+}
+
+// side is the button that has to go down for a click. Windows counts what is sent as the button on
+// that side of the mouse, and a person can have swapped what the two do.
+func side(name string, swapped bool) string {
+	switch {
+	case swapped && name == "left":
+		return "right"
+	case swapped && name == "right":
+		return "left"
+	}
+	return name
 }
 
 type sender func(to func() (Window, error), list ...input) error
@@ -395,10 +424,14 @@ func (h *Hands) drags(ctx context.Context, s Step, send sender, at func(x, y int
 		return err
 	}
 	h.rests(ctx, settle)
+	in, err := h.on.At(s.X, s.Y)
+	if err != nil {
+		return err
+	}
 	if err := h.clear(ctx, at(s.X, s.Y)); err != nil {
 		return err
 	}
-	h.held = "left" // before it goes down, so that it always comes up
+	h.held, h.drag = "left", &grab{s.X, s.Y, in} // before it goes down, so that it always comes up
 	if err := h.send([]input{{kind: moves, x: s.X, y: s.Y}, {kind: clicks, name: "left"}}); err != nil {
 		return err
 	}
@@ -412,7 +445,11 @@ func (h *Hands) drags(ctx context.Context, s Step, send sender, at func(x, y int
 		h.rests(ctx, dragRest)
 	}
 	h.rests(ctx, settle)
-	return h.clear(ctx, at(s.ToX, s.ToY)) // the button comes up in lets
+	if err := h.clear(ctx, at(s.ToX, s.ToY)); err != nil {
+		return err
+	}
+	h.drag = nil // the button comes up here, in lets
+	return nil
 }
 
 // chord is keys that go down together and up again, the last one first.
@@ -457,8 +494,9 @@ func (h *Hands) chord(keys []string) ([]input, error) {
 }
 
 const (
-	enterKey = 0x0d
-	tabKey   = 0x09
+	enterKey   = 0x0d
+	tabKey     = 0x09
+	escapeCode = 0x1b
 )
 
 // types sends a text in pieces. Before each it looks whether the text may still go on.

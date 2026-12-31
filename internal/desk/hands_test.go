@@ -328,6 +328,41 @@ func TestHands(t *testing.T) {
 		}
 	}
 
+	t.Run("a drag that goes wrong is called off", func(t *testing.T) {
+		escape := []input{{kind: strikes, code: 0x1b}, {kind: strikes, code: 0x1b, up: true}}
+		back := []input{{kind: moves, x: 150, y: 150}, {kind: clicks, name: "left", up: true}}
+		for name, x := range map[string]struct {
+			do   func(m *madeUpWindows)
+			want []input
+		}{
+			"a person":       {func(m *madeUpWindows) { m.last = time.Now() }, back},
+			"another window": {func(m *madeUpWindows) { m.front = other }, append(slices.Clone(escape), back...)},
+		} {
+			for _, halfway := range []int{3, 5, 2 + dragParts} { // the last one is at the end, before the button comes up
+				m, h := madeUpHands(t, nil)
+				time.Sleep(time.Millisecond)
+				m.each = func(n int) {
+					if n == halfway {
+						m.set(func() { x.do(m) })
+					}
+				}
+				err := h.Do(t.Context(), drag)
+				if last := m.sent[len(m.sent)-1]; err == nil || len(m.sent) != halfway+1 || !slices.Equal(last, x.want) {
+					t.Errorf("%s at %d: %v, and it ends with %v", name, halfway, err, last)
+				}
+				h.Close()
+			}
+		}
+	})
+
+	t.Run("swapped buttons", func(t *testing.T) {
+		for name, other := range map[string]string{"left": "right", "right": "left", "middle": "middle"} {
+			if side(name, false) != name || side(name, true) != other {
+				t.Errorf("%s: %s, and swapped %s", name, side(name, false), side(name, true))
+			}
+		}
+	})
+
 	t.Run("no input after Close", func(t *testing.T) {
 		m, h := madeUpHands(t, nil)
 		began := make(chan bool, 1)
