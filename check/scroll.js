@@ -72,6 +72,12 @@ function stand({talk, row, size}) {
       const tasks = [...Array(count)].map((_, i) => ({text: `Step ${i + 1}: look at page ${i + 1}`, state: i < busy ? 'done' : i === busy ? 'busy' : 'todo', ...(i === busy && {since: Date.now() - 6e4})}));
       W.row({tasks, list: {id: 5}, now: W.now('Bash', 'npm test', {subs: subs.map((state, i) => ({id: 'b' + i, name: 'Read part ' + i, state, since: Date.now() - 5e3, for: tasks[busy]?.text}))})});
     },
+    // Three sessions below a lead: the open one, or one below the open coordinator. Each is at work, but for what is said of it.
+    below(...rows) {
+      const one = (id, title, parent, more) => ({id, title, parent, state: 'running', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: Date.now(), last: 1, ...more}), boss = state.sessions.find(s => s.id === 's1').role === 'coordinator' ? 'l1' : 's1';
+      if (boss === 'l1') on.session(one('l1', 'Lead the shop', 's1', {role: 'manager'}));
+      rows.forEach((more, i) => on.session(one('w' + i, `Look at page ${i + 1}`, boss, more)));
+    },
     blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
   };
 }
@@ -279,6 +285,26 @@ const cases = {
     }
     await t.rest(); await below('running'); await t.atEnd('a session below begins');
   }, {row: {role: 'manager', state: 'idle', now: undefined}}],
+  // The line of the sessions below a lead opens when one needs help and folds when it does not, and so does the box with the coordinator.
+  ...Object.fromEntries([0, 2, 10, 150].flatMap(px => [['under', {role: 'manager'}], ['under-rests', {role: 'manager', state: 'idle', now: undefined}], ['help-box', {role: 'coordinator'}]].map(([name, row]) => [`${name}-${px || 'end'}`, [async t => {
+    const box = name === 'help-box', shows = () => t.do(() => document.querySelectorAll('.team .s').length), all = {
+      'they begin': [() => { if (rowOf('s1').role === 'manager') W.list(4, 1); W.below({}, {}, {}) }, 0], 'one asks': [() => W.below({}, {state: 'asking'}, {}), box ? 0 : 1], 'one stops': [() => W.below({state: 'failed'}, {state: 'asking'}, {}), box ? 1 : 2], 'a text': [() => W.news.text(), box ? 1 : 2],
+      'a third one': [() => W.below({state: 'failed'}, {state: 'failed'}, {state: 'idle', prs: [{repo: 'example/shop', number: 7, state: 'review', title: 'The cart', checks: 'failed'}]}), 3], 'an action': [() => W.news.step(), 3],
+      'one is helped': [() => W.below({}, {state: 'failed'}, {}), 1], 'all are helped': [() => W.below({}, {}, {}), 0], 'a remark': [() => W.news.remark(), 0], 'one stops again': [() => W.below({state: 'failed'}, {}, {}), 1], 'the turn ends': [() => W.news.ends(), 1], 'that is helped too': [() => W.below({}, {}, {}), 0],
+    };
+    await t.rest(); if (px) await t.up(px);
+    for (const [what, [f, n]] of Object.entries(all)) {
+      if (box && what === 'the turn ends') continue; // the case of the coordinator has that
+      await t.do(f); await t.settle(what === 'the turn ends' ? 20 : 4); if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what); const now = await shows(); t.must(now === n, `${what}: ${now} sessions show, not ${n}`);
+    }
+  }, {row}]]))),
+  'under-press': [async t => { // what is pressed stays under the finger, and so does the text
+    for (const px of [0, 5]) for (const help of [false, true]) {
+      await t.do(async ([help]) => { W.list(4, 1); W.below(help ? {state: 'failed'} : {}, {}, {}); await W.frames(3) }, help); await t.rest(); if (px) await t.up(px); else await t.do(() => W.mark());
+      const off = await t.do(async () => { const b = document.querySelector('.block [data-k=team]'), top = () => b.getBoundingClientRect().top; let most = 0; for (let i = 0; i < 2; i++) { const was = top(); b.click(); await W.frames(4); most = Math.max(most, Math.abs(top() - was)) } return most });
+      t.worst = Math.max(t.worst, off); t.must(off <= 1, `${px} px up, the line moves ${Math.round(off)} px from under the finger`); await t.still(`${px} px up, the line is pressed`);
+    }
+  }, {row: {role: 'manager'}}],
   'coordinator': [async t => {
     for (const px of [2, 40, 150]) for (const what of ['text', 'step']) { await t.rest(); await t.up(px); await comes(t, what); await t.still(`${px} px up, ${what}`) }
     await t.rest(); await t.up(40); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still('40 px up, the turn ends');

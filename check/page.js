@@ -869,6 +869,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must((await p.locator('#log > .block .s').evaluateAll(l => l.map(e => e.className.split(' ')[1]))).join() === 'done,busy,todo' && await p.locator('.block .done[title="It is clean."]').count() === 1, 'the steps of a lead are one block under its newest answer');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'and fits');
   must(!/manager/i.test(await p.locator('body').innerText()), 'and no text says manager');
+  must(!await p.getByRole('button', {name: /^Who works/}).count(), 'a lead without a coordinator has no page with who works');
   await shot(p, 'lead');
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
