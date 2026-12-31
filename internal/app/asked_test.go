@@ -23,15 +23,16 @@ type askedTest struct {
 	a             *App
 	stop          func()
 	home, dir, id string
+	kind          string // of the agent
 }
 
-func newAskedTest(t *testing.T, older bool) *askedTest {
+func newAskedTest(t *testing.T, kind string, older bool) *askedTest {
 	n, phone := newNetwork(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &askedTest{network: n, phone: phone, home: home, dir: folder(t, home, "work")}
+	x := &askedTest{network: n, phone: phone, home: home, dir: folder(t, home, "work"), kind: kind}
 	if err := os.WriteFile(x.heard()+".asks", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func (x *askedTest) boot(older bool) {
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=" + x.heard()}, GiveTime: 300 * time.Millisecond, GiveEvery: 50 * time.Millisecond}
+	host := &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + x.heard()}, GiveTime: 300 * time.Millisecond, GiveEvery: 50 * time.Millisecond}
 	x.a, err = Open(Options{Dir: filepath.Join(x.home, "app"), Client: &http.Client{Transport: peer{"pc", x.url}}, Agent: host,
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
 	if err != nil {
@@ -73,7 +74,7 @@ func (x *askedTest) boot(older bool) {
 		host.GiveBack = nil
 	}
 	x.a.keep(func(c *Config) {
-		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(x.t, x.home, "seat")}}
+		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: x.kind, Dir: folder(x.t, x.home, "seat")}}
 	})
 	x.stop = x.run(x.a)
 }
@@ -130,7 +131,7 @@ func words(file string) (list []string) {
 }
 
 func TestAskedComesBackAfterEachSummary(t *testing.T) {
-	x := newAskedTest(t, false)
+	x := newAskedTest(t, wire.Claude, false)
 	x.says("Paint it blue instead (packs twice)")
 	given := words(x.heard() + ".given")
 	if len(given) != 2 {
@@ -161,7 +162,7 @@ func TestAskedComesBackAfterEachSummary(t *testing.T) {
 func TestAskedWithTheServerAway(t *testing.T) {
 	for _, how := range []string{"lost", "silent", "the app starts again", "the server starts again"} {
 		t.Run(how, func(t *testing.T) {
-			x := newAskedTest(t, false)
+			x := newAskedTest(t, wire.Claude, false)
 			quiet := make(chan struct{})
 			x.loses.Store(func(path string) bool {
 				if path != "/api/app/asked" {
@@ -205,9 +206,45 @@ func TestAskedWithTheServerAway(t *testing.T) {
 	}
 }
 
+// The turn of Codex goes on at once, so it can end before the server answered. The next message then
+// brings the text, or Codex has it already. Either way it comes once.
+func TestAskedThatComesAfterTheTurn(t *testing.T) {
+	for _, away := range []bool{true, false} {
+		x := newAskedTest(t, wire.OpenAI, false)
+		asked, ended := make(chan struct{}, 9), make(chan struct{})
+		x.loses.Store(func(path string) bool {
+			if path == "/api/app/asked" {
+				asked <- struct{}{}
+				<-ended
+				return away
+			}
+			return false
+		})
+		x.a.opt.Agent.GiveTime = inTime // this test says itself when the server answers
+		x.says("Paint it blue (packs)")
+		<-asked
+		close(ended)
+		want := map[bool]string{true: "summary, not given", false: "summary, given"}[away]
+		eventually(t, "the line behind the end of the turn", func() bool { return x.kinds() == want })
+		if evs := x.events(x.phone, x.id); evs[len(evs)-1].Kind != wire.GaveBack {
+			t.Errorf("the last is %s", evs[len(evs)-1].Kind)
+		}
+		x.says("go on")
+		x.says("and on")
+		all, given := words(x.heard()), words(x.heard()+".given")
+		if with := strings.Contains(all[len(all)-2], "]\nPaint it blue (packs)"); with != away || len(given) != map[bool]int{false: 1}[away] || all[len(all)-1] != "and on" {
+			t.Errorf("away %v: %q, and by itself %q", away, all, given)
+		}
+		if away {
+			want += ", given"
+		}
+		eventually(t, "it was given once", func() bool { return x.kinds() == want })
+	}
+}
+
 // With an app from before this all is as it was, and there is no line.
 func TestAskedOfAnOlderApp(t *testing.T) {
-	x := newAskedTest(t, true)
+	x := newAskedTest(t, wire.Claude, true)
 	x.says("Paint it blue (packs)")
 	x.says("go on")
 	if all := words(x.heard()); all[len(all)-1] != "go on" || len(words(x.heard()+".given")) != 0 {
