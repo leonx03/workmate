@@ -110,12 +110,21 @@ func TestStoppingEndsAllOfIt(t *testing.T) {
 			mark := filepath.Join(dir, "child")
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			end := make(chan error, 1)
+			end, said := make(chan error, 1), ""
 			go func() {
-				_, err := h.Run(ctx, Task{"s1", "Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-Command','while(1){[IO.File]::WriteAllText(''" + mark + "'',(Get-Date).Ticks);Start-Sleep -Milliseconds 100}'; Start-Sleep 60", dir})
+				text, err := h.Run(ctx, Task{"s1", "Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-Command','while(1){[IO.File]::WriteAllText(''" + mark + "'',(Get-Date).Ticks);Start-Sleep -Milliseconds 100}'; Start-Sleep 600", dir})
+				said = text
 				end <- err
 			}()
-			until(t, "the child began", func() bool { _, err := os.Stat(mark); return err == nil })
+			until(t, "the child began", func() bool {
+				select {
+				case err := <-end:
+					t.Fatalf("the command ended before its child began: %v, %q", err, said)
+				default:
+				}
+				_, err := os.Stat(mark)
+				return err == nil
+			})
 			if how == "cancel" {
 				stop()
 			} else {
@@ -126,7 +135,7 @@ func TestStoppingEndsAllOfIt(t *testing.T) {
 				if err == nil {
 					t.Error("a command that was stopped went well")
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("it is not stopped")
 			}
 			// It writes ten times a second. What it wrote last can be cut off in the middle.
@@ -155,9 +164,11 @@ func TestAStopAtTheStart(t *testing.T) {
 	}
 }
 
+// until waits long: the first PowerShell of a computer alone can need more than 10 seconds to
+// start, and here one starts another.
 func until(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if ok() {
 			return
 		}

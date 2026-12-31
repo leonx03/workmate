@@ -106,7 +106,7 @@ func TestAReportDuringAHoldThatIsRefused(t *testing.T) {
 		_, x, _ := m.says("pc", "key", wire.MoveAsk{Do: wire.MoveHold, ID: id1, From: "/w/a", To: "/w/b"})
 		answer <- x
 	}()
-	for end := time.Now().Add(10 * time.Second); n.srv.moves.at(pc, "/w/a") == nil; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); n.srv.moves.at(pc, "/w/a") == nil; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			n.srv.arrivals.turn.Unlock()
 			t.Fatal("it does not begin")

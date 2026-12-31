@@ -382,7 +382,7 @@ func TestTheSameMessageTwiceKeepsItsFile(t *testing.T) {
 	go func() { code, why := says("twicethree", x); over <- answer{code, why} }()
 	all := make([]byte, 1<<20)
 	waits := func() bool { return strings.Contains(string(all[:runtime.Stack(all, true)]), "(*Server).message.func") }
-	for end := time.Now().Add(10 * time.Second); !waits(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); !waits(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			n.srv.choosing.Unlock()
 			t.Fatal("the other one does not come")

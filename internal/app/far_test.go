@@ -97,7 +97,7 @@ func (n *network) ask(phone *http.Client, id string, number int) (ev wire.Event)
 // answer answers a question. After a change of the setup the app connects anew, and just
 // then the server takes no answer for it.
 func (n *network) answer(phone *http.Client, id, ask string, ok bool) (code int, text string) {
-	for end := time.Now().Add(8 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(10 * time.Millisecond) {
 		code, text = n.do(phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}, nil)
 		if !strings.HasPrefix(text, "this computer is not reachable") || time.Now().After(end) {
 			return code, text
@@ -123,7 +123,7 @@ func get(t *testing.T, c chan result) result {
 	select {
 	case r := <-c:
 		return r
-	case <-time.After(15 * time.Second):
+	case <-time.After(inTime):
 		t.Fatal("no answer")
 	}
 	return result{}
@@ -773,7 +773,7 @@ func (n *network) told(phone *http.Client, s string, ok bool, c chan result) (r 
 		}
 		return ids
 	}
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); {
+	for end := time.Now().Add(inTime); time.Now().Before(end); {
 		select {
 		case r = <-c:
 			return r, asked

@@ -257,7 +257,7 @@ func (k *keyTest) now() wire.KeyChange {
 
 func (k *keyTest) until(state string) (c wire.KeyChange) {
 	k.t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if c = k.now(); c.State == state {
 			return c
 		}

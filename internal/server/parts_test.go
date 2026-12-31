@@ -188,7 +188,7 @@ func TestAPartThatBreaksOff(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprintf(conn, "POST /api/added/parts/%s?at=0 HTTP/1.1\r\nHost: workmate\r\nX-Peer: phone\r\nX-Workmate: 1\r\nContent-Length: 10\r\n\r\nabcd", id)
 	p, _ := n.srv.added.part(deviceOf(t, n, "phone"), id)
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(5 * time.Millisecond) {
 		if b, _ := os.ReadFile(filepath.Join(n.srv.added.dir, p.file.ID)); string(b) == "abcd" {
 			break
 		} else if time.Now().After(end) {

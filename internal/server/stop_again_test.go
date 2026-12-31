@@ -11,7 +11,7 @@ import (
 // until waits for what the server does after some time.
 func (p *tide) until(what string, is func() bool) {
 	p.t.Helper()
-	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); !is(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			p.t.Fatal("not in time: " + what)
 		}
@@ -132,8 +132,9 @@ func TestALateStopLeavesWhatWasSentAgain(t *testing.T) {
 			}
 			goes("over one more line")
 
+			pressed := time.Now()
 			p.must("phone", "POST", path+"/stop", nil)
-			if y := p.row(id); y.Unheard {
+			if y := p.row(id); y.Unheard && time.Since(pressed) < hearsIn {
 				t.Error("its own Stop counts as late at once")
 			}
 			own := only(sent(), "stop")

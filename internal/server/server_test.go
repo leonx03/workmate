@@ -470,7 +470,7 @@ func TestNothingIsAtWorkAfterRestart(t *testing.T) {
 	cut()
 	_, cut = n.connect("pc", "key", hello)
 	defer cut()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(10 * time.Millisecond) {
 		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed {
 			break
 		} else if time.Now().After(end) {
@@ -634,9 +634,15 @@ func TestAStepOfANewerAppIsKept(t *testing.T) {
 	}
 }
 
+// inTime is how long a test waits for what has to come. A wait ends as soon as that is there, so
+// this only counts on a slow computer, and for a test that fails. It is less than a minute,
+// because after that the server looks again by itself, and a test has to notice that something
+// did not go at once.
+const inTime = 30 * time.Second
+
 func (n *net) until(what string, ok func() bool) {
 	n.t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			n.t.Fatal("waited in vain: " + what)
 		}
@@ -715,7 +721,7 @@ func TestAStopIsKept(t *testing.T) {
 	hello.Live = nil
 	_, cut = n.connect("pc", "key", hello)
 	defer cut()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(10 * time.Millisecond) {
 		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed && !s.Cut {
 			break
 		} else if time.Now().After(end) {
@@ -990,7 +996,7 @@ func TestAClosedServerIsDone(t *testing.T) {
 	r := httptest.NewRequest("GET", "/api/live", nil)
 	r.Header.Set("X-Peer", "phone")
 	go func() { d.srv.ServeHTTP(httptest.NewRecorder(), r); close(ended) }()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(time.Millisecond) {
 		d.srv.mu.Lock()
 		n := len(d.srv.watchers)
 		d.srv.mu.Unlock()

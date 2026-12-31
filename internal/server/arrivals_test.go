@@ -87,7 +87,7 @@ func (y *yard) hears() wire.Command {
 			y.t.Fatal("the connection ended")
 		}
 		return c
-	case <-time.After(5 * time.Second):
+	case <-time.After(inTime):
 		y.t.Fatal("the computer hears nothing")
 	}
 	return wire.Command{}

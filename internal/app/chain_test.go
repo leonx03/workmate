@@ -136,6 +136,7 @@ func (c *chain) starts() {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	stopsItself(c.t, a)
 	c.a, a.boxes.ready = a, true // no Docker
 	a.keep(func(x *Config) {
 		x.Server, x.Home, x.Accounts = "server", HomeServer, []agent.Account{{ID: "c", Name: "Seat", Kind: c.kind, Dir: folder(c.t, c.dir, "seat")}}
@@ -766,8 +767,16 @@ func TestAPressWhileMessagesComeAgain(t *testing.T) {
 				}
 			}
 			if x[1] != "d" {
-				eventually(t, "it asks about d", func() bool { return c.row().State == wire.Asking })
-				c.a.answered(c.id, asking(t, c.a), true, true)
+				// It can have asked before d went back. The page still shows that for a moment, and an answer to it counts for nothing.
+				eventually(t, "d came again", func() bool {
+					return c.a.held.anew(c.id, "user:"+long("d")) && !c.a.works.comesAgain(c.id, "user:"+long("d"))
+				})
+				id := asking(t, c.a)
+				eventually(t, "the page asks about d", func() bool {
+					i := slices.IndexFunc(c.log(), func(ev wire.Event) bool { return ev.Kind == wire.Ask && ev.ID == id })
+					return i >= 0 && c.row().State == wire.Asking
+				})
+				c.a.answered(c.id, id, true, true)
 			}
 			eventually(t, "the models read them all", func() bool { return len(c.lines("")) >= len(want) })
 			c.settles("all")

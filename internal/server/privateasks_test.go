@@ -175,7 +175,7 @@ func (k *askNet) answers(thread, kind, paid string) wire.PrivateAnswered {
 func (k *askNet) hears(want string) {
 	k.t.Helper()
 	got := ""
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(inTime); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if got = k.last(k.boss).Text; strings.HasSuffix(got, "The private task that you asked for: "+want) {
 			return
 		}

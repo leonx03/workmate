@@ -509,12 +509,6 @@ func TestNothingStaysOfAnAppWithAHolder(t *testing.T) {
 func inTheHolder(t *testing.T, tests map[string]func(*testing.T)) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			// An agent waits up to 10 seconds for the holder and 12 for its own start in there,
-			// and all other sessions wait behind it. Who gives up sooner takes a message that is
-			// on its way for one that is lost.
-			was := inTime
-			inTime = 30 * time.Second
-			t.Cleanup(func() { inTime = was })
 			c := carrying(t, true)
 			t.Cleanup(func() { // after the test, or it says nothing
 				if c.told("starts") == "" || c.told("problems") != "" {

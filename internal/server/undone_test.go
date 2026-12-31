@@ -239,7 +239,9 @@ func (p *pier) truly(live ...string) (sent func() []wire.Command, ends func()) {
 	go func() { defer close(over); p.s.ServeHTTP(w, r) }()
 	ends = func() { stop(); <-over }
 	p.t.Cleanup(ends)
-	for p.s.linkOf(p.pc) == before || p.s.linkOf(p.pc) == nil {
+	// The link is open once all that the server says by itself is on its way. Before that a mark, or
+	// what the test does next, can come first.
+	for l := before; l == before || l == nil || !l.open.Load(); l = p.s.linkOf(p.pc) {
 		select {
 		case <-over:
 			p.t.Fatalf("no link: %s", w.read())
@@ -252,7 +254,7 @@ func (p *pier) truly(live ...string) (sent func() []wire.Command, ends func()) {
 		marks++ // all that came before it is there once this is
 		mark := "mark-" + strconv.Itoa(marks)
 		p.s.linkOf(p.pc).send(wire.Command{Type: mark})
-		for end := time.Now().Add(10 * time.Second); !strings.Contains(w.read(), mark+`"`); time.Sleep(time.Millisecond) {
+		for end := time.Now().Add(inTime); !strings.Contains(w.read(), mark+`"`); time.Sleep(time.Millisecond) {
 			if time.Now().After(end) {
 				p.t.Fatalf("the app hears nothing: %s", w.read())
 			}

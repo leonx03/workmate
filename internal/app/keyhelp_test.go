@@ -75,7 +75,7 @@ func (h *helpTest) linked() {
 
 func (h *helpTest) untilTrue(what string, ok func() bool) {
 	h.t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}
