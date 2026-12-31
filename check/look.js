@@ -6414,6 +6414,11 @@ const states = {
     for (const [name, word] of [['Approve this step', 'approve'], ['Skip this step', 'skip']]) { const sent = await wideSends(p, cardKey(p, name)); if (!/^\/api\/sessions\/s3\/desk /.test(sent) || !sent.includes(`{"do":"${word}","wait":41}`)) throw new Error('sent: ' + sent) }
   }},
   'desk-card-text': {at: 's/s3', both: true, data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async (p, on) => { if (on === 'phone') await seen(p); await says(p, '.desk', 'Type this in Text Editor?', `This is all of it: ${[...CARDTEXT].length} characters on 41 lines.`, 'U+202E'); await cardWhole(p) }},
+  // A Tab goes to the next field, so it has a sign as a line break has. What shows nothing or turns text shows by its number.
+  'desk-card-tab': {at: 's/s3', both: true, data: cardOf({type: 'Mill Lane 4\t12 breads\t\tpaid\nNo\u00a0space, \u2800blank, \u2067turned and \u21e5 typed\n'}), talk: deskTalk, act: async (p, on) => {
+    if (on === 'phone') await seen(p); await says(p, '.desk', 'Type this in Text Editor?', 'characters on 3 lines.', 'No U+00A0 space', 'U+2800 blank', 'U+2067 turned', 'U+21E5 typed');
+    const signs = await p.locator('.desk pre i').allTextContents(); if (signs.join('') !== '⇥⇥⇥↵↵') throw new Error('the signs are ' + signs); await cardWhole(p);
+  }},
   // One line without an end, of the longest that a step can have, and a name that does not fit either.
   'desk-card-text-long': {at: 's/s3', both: true, data: cardOf({type: 'x'.repeat(1499) + '\n', program: 'A program with a really long name for a title of a window'}), talk: deskTalk, act: cardWhole},
   'desk-card-full': {at: 's/s3', on: 'phone', data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async p => { await inFull(p); await onlyScreen(p); await cardWhole(p); if (await p.locator('.desk img').evaluate(i => i.offsetHeight < 120)) throw new Error('no picture is left') }},

@@ -1795,14 +1795,19 @@ function added(files, id = ses.id) {
 // Characters that can hide or reorder text are shown by their number, so that
 // what you approve is what you see.
 const ODD = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb]|\udb40[\udc00-\udfff]/g;
-function honest(text) {
+function honest(text, odd = ODD) {
   const out = []; let at = 0;
-  for (const m of text.matchAll(ODD)) {
+  for (const m of text.matchAll(odd)) {
     out.push(text.slice(at, m.index), el('span', {class: 'odd'}, 'U+' + m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')));
     at = m.index + m[0].length;
   }
   return [...out, text.slice(at)];
 }
+// typedLine shows a line of a text that a program gets key by key. There a Tab goes to the next field,
+// so it has a sign, as the end of a line has. Every other character that shows nothing, looks like a
+// plain space or turns text around shows by its number, and so do those two signs themselves.
+const HIDES = /(?![ \t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800\u{1d159}\u21b5\u21e5]/gu;
+const typedLine = line => line.split('\t').flatMap((part, i) => [...i ? [el('i', {}, '⇥'), '\t'] : [], ...honest(part, HIDES)]);
 // brief is the name of a subagent, as long as the server makes it for a row.
 const brief = name => [...name].length > 80 ? [...name].slice(0, 79).join('').trimEnd() + '…' : name;
 // ---- Markdown ----
@@ -2719,7 +2724,7 @@ function deskCard() {
     if (now !== said) {
       said = now;
       const lines = step && d.type ? d.type.split('\n') : [];
-      typed.hidden = !lines.length; typed.replaceChildren(...lines.flatMap((line, i) => [...i ? [el('i', {}, '↵'), '\n'] : [], ...honest(line)])); typed.scrollTop = 0;
+      typed.hidden = !lines.length; typed.replaceChildren(...lines.flatMap((line, i) => [...i ? [el('i', {}, '↵'), '\n'] : [], ...typedLine(line)])); typed.scrollTop = 0;
       const [text, ...keys] = {
         live: [(d.missed ? 'The step with your yes was not done, because the window was not as you saw it any more. The agent looks again. ' : '') + (here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : may ? '' : 'The live picture only shows on a device that may approve, such as your phone.')],
         step: [(d.type ? `This is all of it: ${many([...d.type].length, 'character')}${lines.length > 1 ? ` on ${many(lines.length, 'line')}` : ''}. ` : '') + (yes ? 'A yes is for this one step. Nothing else happens until you answer.' : `You can approve it on a phone, or in the Workmate window on ${deskAt(id)}.`),
