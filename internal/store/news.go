@@ -109,14 +109,15 @@ func (s *session) unhears(seq int64) {
 // Workmate lets nothing go on here.
 func (s *session) stoppedLead() bool { return s.sum.Role == wire.Lead && s.sum.Halter != "" }
 
-// toldNow names what Workmate itself wrote to a lead and no model read yet. That goes with each Stop of
-// the lead, or it would begin the next turn by itself. A note about what an update ended is not told again.
+// toldNow names what Workmate itself wrote to a lead, or somebody pressed in its state, and no model read
+// yet. That goes with each Stop of the lead, or it would begin the next turn by itself. A note about what
+// an update ended is not told again.
 func (s *session) toldNow() (names []string) {
 	if s.sum.Role != wire.Lead {
 		return nil
 	}
 	for _, p := range s.pending {
-		if name := CommandID(p); p.Kind == wire.User && (p.ByWorkmate() || p.Cut != "") && !s.halts[name] {
+		if name := CommandID(p); p.Kind == wire.User && (p.ByWorkmate() || p.Cut != "" || p.OfState()) && !s.halts[name] {
 			names = append(names, name)
 		}
 	}

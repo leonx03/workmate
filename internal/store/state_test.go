@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -211,6 +212,63 @@ func TestStatePressesLeaveTheWorkAsItIs(t *testing.T) {
 	}
 	if x.Asker != was.Asker || x.Aside != was.Aside || x.Wrote != was.Wrote || s.Unheard(id) != about {
 		t.Errorf("%+v, and it was %+v", x, was)
+	}
+}
+
+// Only a message lets a lead go on that was stopped, and no press in its state. What was struck out comes
+// with that message then.
+func TestStatePressesLetNoStoppedLeadGoOn(t *testing.T) {
+	for what, halt := range map[string]func(s *Store, id string) ([]wire.Event, error){
+		"by a person":         func(s *Store, id string) ([]wire.Event, error) { return s.Halt(id, "phone") },
+		"with all that waits": func(s *Store, id string) ([]wire.Event, error) { return s.HaltAll(id, "phone") },
+		"by the coordinator":  func(s *Store, id string) ([]wire.Event, error) { return s.HaltTurn(id, wire.Coordinator) },
+	} {
+		s, dir, id := aLead(t)
+		var first int64 // the message that was stopped can be sent again, and no press
+		s.Walk(id, func(ev wire.Event) {
+			if ev.Kind == wire.User {
+				first = ev.Seq
+			}
+		})
+		puts(t, s, id, line("k1", wire.LineDecided, "blue", ""), line("k2", wire.LineDecided, "green", ""))
+		strike := func(line string) (n int) {
+			t.Helper()
+			evs, err := s.Strike(id, wire.Event{Kind: wire.Struck, ID: line, OK: true, By: "phone"}, false, aPress)
+			if err != nil {
+				t.Fatal(what, err)
+			}
+			return len(evs)
+		}
+		if strike("k1") != 2 {
+			t.Fatalf("%s: no press while it is at work", what)
+		}
+		evs, err := halt(s, id)
+		if err != nil || len(evs) != 1 || len(evs[0].Names) != 1 {
+			t.Fatalf("%s: %+v %v", what, evs, err)
+		}
+		if n := strike("k2"); n != 1 {
+			t.Errorf("%s: %d steps for a strike after the stop", what, n)
+		}
+		if _, err := s.PressKeep(id, aPress); !errors.Is(err, ErrRests) {
+			t.Errorf("%s: asked to bring it up to date: %v", what, err)
+		}
+		if _, err := s.SettleHere(id); err != nil {
+			t.Fatal(err)
+		}
+		puts(t, s, id, wire.Event{Kind: wire.Done})
+		if s, err = Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		if x, _ := s.Session(id); x.State != wire.Idle || x.Halter == "" || len(x.Undone) != 1 || x.Undone[0].Seq != first || len(s.Pending(id)) != 0 {
+			t.Errorf("%s: %s, stopped by %q, %+v can be sent again, %+v waits", what, x.State, x.Halter, x.Undone, s.Pending(id))
+		}
+		next := puts(t, s, id, wire.Event{Kind: wire.User, ID: "next", Text: "go on", By: "phone", Account: "a", Model: "m"})[0]
+		if got := s.StruckBefore(id, next); len(got) != 2 {
+			t.Errorf("%s: the next message brings %+v", what, got)
+		}
+		if x, _ := s.Session(id); x.Halter != "" || x.State != wire.Running {
+			t.Errorf("%s: a message does not let it go on: %+v", what, x)
+		}
 	}
 }
 

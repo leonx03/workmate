@@ -527,7 +527,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 						s.reopens(p.Seq, ev.Seq)
 					}
 				}
-				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() {
+				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() && !p.OfState() {
 					s.sum.Halter = "" // somebody wrote this before it was stopped, and it goes on with it
 				}
 				s.begin(p, ev.OK)

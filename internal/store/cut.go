@@ -537,7 +537,12 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	halt, lead := wire.Event{Kind: wire.Halt, By: by, Names: append(names(ses), ses.toldNow()...)}, ses.sum.Role == wire.Lead
+	halt, lead := wire.Event{Kind: wire.Halt, By: by, Names: names(ses)}, ses.sum.Role == wire.Lead
+	for _, name := range ses.toldNow() {
+		if !slices.Contains(halt.Names, name) {
+			halt.Names = append(halt.Names, name)
+		}
+	}
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}

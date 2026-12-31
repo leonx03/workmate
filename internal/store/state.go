@@ -197,7 +197,7 @@ func (s *Store) StruckBefore(id string, ev wire.Event) (list []StruckNow) {
 
 // Strike strikes something out of the state of a lead, or takes that back. If that is so already nothing
 // happens. Is says that it is a message that counts as what was asked, and else it has to be a line. While
-// the lead is at work it hears of it by press, and at rest nothing begins.
+// the lead is at work it hears of it by press. At rest nothing begins, and a lead that was stopped does not go on.
 func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Session) wire.Event) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -226,7 +226,7 @@ func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Sessio
 		return nil, ErrReplaced
 	}
 	evs := []wire.Event{ev}
-	if AtWork(ses.sum) {
+	if AtWork(ses.sum) && !ses.stoppedLead() {
 		evs = append(evs, press(ses.sum))
 	}
 	return ses.addLocked(evs)
@@ -236,7 +236,7 @@ func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Sessio
 func AtWork(x wire.Session) bool { return x.State == wire.Running || x.State == wire.Asking }
 
 // PressKeep asks a lead that is at work to bring its state up to date. If that waits already nothing
-// happens, and at rest it says ErrRests.
+// happens, and at rest or once it was stopped it says ErrRests.
 func (s *Store) PressKeep(id string, press func(wire.Session) wire.Event) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -247,7 +247,7 @@ func (s *Store) PressKeep(id string, press func(wire.Session) wire.Event) ([]wir
 	switch {
 	case ses.gone:
 		return nil, ErrUnknown
-	case ses.lead == nil || !AtWork(ses.sum):
+	case ses.lead == nil || !AtWork(ses.sum) || ses.stoppedLead():
 		return nil, ErrRests
 	case slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return p.OfState() && p.Pressed == wire.PressedKeep }):
 		return nil, nil
