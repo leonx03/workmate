@@ -248,7 +248,7 @@ func (c *carded) begins(t *testing.T, on Desk, d DeskDriver) (*task, context.Con
 
 func soon(t *testing.T, what string, is func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); !is(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("not in time: " + what)
 		}
@@ -307,7 +307,7 @@ func modelHears(t *testing.T, out chan agent.Reply) string {
 	select {
 	case r := <-out:
 		return r.Text
-	case <-time.After(10 * time.Second):
+	case <-time.After(inTime):
 		t.Fatal("the model hears nothing")
 		return ""
 	}
@@ -701,8 +701,11 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 	const broke = "the connection with the server broke"
 	pops := func(c *carded) { c.set(func() { c.front = mailOpen }) }
 	types := func(c *carded) {
+		c.set(func() { c.upto = 30 }) // it does not come to its end first
 		c.yes <- true
-		soon(t, "it types", func() bool { return c.typed() > 20 })
+		// The app has to see the click before the window comes. If it sees both at once, it goes by
+		// when somebody used the mouse, and this click is not of a mouse.
+		soon(t, "it types, and the app knows that", func() bool { return c.typed() > 20 && c.shows() == wire.DeskLive })
 		pops(c)
 	}
 	for _, x := range []struct {
@@ -796,6 +799,7 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 		t.Parallel()
 		c, _, _ := waitsAt(t, command, 20*time.Millisecond)
 		c.set(func() { c.tells = &desk.Halt{State: desk.Paused} })
+		soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
 		types(c)
 		soon(t, "it waits for Go on", func() bool { return c.now().Now == otherFront })
 		time.Sleep(2 * deskHand)

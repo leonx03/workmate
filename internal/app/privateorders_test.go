@@ -29,8 +29,21 @@ func (p *privateTest) takesOrders() {
 	p.t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	x := &p.App.orders
 	go func() { defer close(done); p.startsPrivates(ctx) }()
-	p.t.Cleanup(func() { stop(); p.threads.close(); <-done })
+	p.t.Cleanup(func() {
+		// First what is under way: a thread rests for a moment before its first message goes out.
+		// Closed in that moment it still gets its agent, which with a real Docker ends with its
+		// sandbox. With this one it goes on, and holds the folder of the test.
+		stop()
+		<-done
+		p.until("the orders are over", func() bool { // besides those that never had their turn
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			return len(x.busy) == len(x.waits)
+		})
+		p.threads.close()
+	})
 	p.set(func() { p.App.orders.knows.Store(true); p.orders = p.orderPrivate })
 }
 

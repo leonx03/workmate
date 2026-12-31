@@ -70,9 +70,30 @@ func (n *network) approveAll() {
 	}
 }
 
-// inTime is how long a test waits for what has to come. Where the app itself may take longer,
-// a test sets it to more; see inTheHolder.
-var inTime = 8 * time.Second
+// inTime is how long a test waits for what has to come. A wait ends as soon as that is there, so
+// this only counts on a slow computer, and for a test that fails. An agent may take 10 seconds to
+// wait for the holder and 12 to start in there, with all other sessions behind it. It is less
+// than a minute, because after that the server or the app looks again by itself, and a test has
+// to notice that something did not go at once.
+const inTime = 30 * time.Second
+
+// stopsItself fails a test in which Workmate had to end an agent, because that did not stop when
+// asked. The turn ends then too, but only after 10 seconds, so who waits for its end sees nothing.
+func stopsItself(t *testing.T, a *App) {
+	var ended atomic.Bool
+	emit := a.opt.Agent.Emit
+	a.opt.Agent.Emit = func(session string, ev wire.Event) {
+		if strings.HasPrefix(ev.Text, "The agent did not stop by itself") {
+			ended.Store(true)
+		}
+		emit(session, ev)
+	}
+	t.Cleanup(func() {
+		if ended.Load() {
+			t.Error("a Stop did not reach the agent, and Workmate ended it after a while")
+		}
+	})
+}
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()

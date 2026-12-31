@@ -625,7 +625,7 @@ func TestAFileThatComesDuringAMove(t *testing.T) {
 		code <- resp.StatusCode
 	}()
 	w.Write([]byte("one"))
-	for deadline := time.Now().Add(5 * time.Second); m.fileCount() < 4; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(inTime); m.fileCount() < 4; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("it did not begin")
 		}

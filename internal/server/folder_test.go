@@ -754,7 +754,7 @@ func TestAChoiceOfModelsForEachComputer(t *testing.T) {
 		}
 	}
 	cut()
-	for until := time.Now().Add(5 * time.Second); n.srv.linkOf(one) != nil && time.Now().Before(until); {
+	for until := time.Now().Add(inTime); n.srv.linkOf(one) != nil && time.Now().Before(until); {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if got := pick(two); got != 409 {

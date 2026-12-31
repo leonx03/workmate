@@ -46,6 +46,18 @@ func busy(t *testing.T, dir, who string) string {
 	return holding(t, dir)
 }
 
+// tryMoving is Moving for a test that runs beside others. Those are at work on copies too, of other
+// repositories, and on a busy computer together for longer than Moving tries. So it asks again, as
+// a person would. See TestMovingDoesNotWaitWithoutEnd for the limit itself.
+func tryMoving(t *testing.T, f func() error) (err error) {
+	t.Helper()
+	for end := time.Now().Add(2 * time.Minute); ; {
+		if err = Moving(f); !errors.Is(err, ErrBusy) || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
 // knows is what Workmate knows if these are all copies that it has.
 func knows(at ...string) func() Known { return func() Known { return Known{At: at} } }
 
@@ -539,7 +551,7 @@ func TestMovedTellsGitOfEachCopy(t *testing.T) {
 				}
 				shift(t, from, to)
 				top := now(x.top)
-				if err := Moving(func() error { return Moved(t.Context(), top, from, to, known) }); err != nil {
+				if err := tryMoving(t, func() error { return Moved(t.Context(), top, from, to, known) }); err != nil {
 					t.Fatal(err)
 				}
 				files := func() (out string) {
@@ -551,7 +563,7 @@ func TestMovedTellsGitOfEachCopy(t *testing.T) {
 					return out + string(b)
 				}
 				was := files()
-				if err := Moving(func() error { return Moved(t.Context(), top, from, to, known) }); err != nil || files() != was {
+				if err := tryMoving(t, func() error { return Moved(t.Context(), top, from, to, known) }); err != nil || files() != was {
 					t.Errorf("a second time it is\n%s\nand it was\n%s\n%v", files(), was, err)
 				}
 				if _, err := Worktree(t.Context(), top, filepath.Join(top, Dir, "next"), "workmate/next", known); err != nil {
@@ -582,7 +594,7 @@ func TestMovedGivesNoCopyToAnotherOne(t *testing.T) {
 	top := filepath.Join(x.home, "store")
 	own, other := filepath.Join(top, Dir, "one"), filepath.Join(top, Dir, "two")
 	shift(t, x.top, top)
-	if err := Moving(func() error { return Moved(t.Context(), top, x.top, top, knows(other)) }); err != nil {
+	if err := tryMoving(t, func() error { return Moved(t.Context(), top, x.top, top, knows(other)) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := Mend(t.Context(), top, knows(other), other); err == nil {
@@ -769,7 +781,7 @@ func TestMovedKnowsWhichRepositoryMoved(t *testing.T) {
 				known.At = []string{own}
 			}
 			ask := func() Known { return known }
-			if err := Moving(func() error { return Moved(t.Context(), to, from, to, ask) }); err != nil {
+			if err := tryMoving(t, func() error { return Moved(t.Context(), to, from, to, ask) }); err != nil {
 				t.Fatal(err)
 			}
 			if !sound(own) {
@@ -825,7 +837,7 @@ func TestTheRepositoryAroundAFolderIsAnotherOne(t *testing.T) {
 				return string(a) + string(b) + string(c)
 			}
 			was := files()
-			if err := Moving(func() error { return Moved(t.Context(), to, from, to, nil) }); !errors.Is(err, errNoTop) {
+			if err := tryMoving(t, func() error { return Moved(t.Context(), to, from, to, nil) }); !errors.Is(err, errNoTop) {
 				t.Errorf("moved: %v", err)
 			}
 			if err := Mend(t.Context(), to, nil, own); !errors.Is(err, errNoTop) {
@@ -1019,7 +1031,7 @@ func TestMovedForARepositoryWithoutFiles(t *testing.T) {
 	was := busy(t, copy, "main")
 	from, to := filepath.Join(x.home, "all"), filepath.Join(x.home, "every")
 	shift(t, from, to)
-	ok(t, Moving(func() error { return Moved(t.Context(), filepath.Join(to, "shop.git"), from, to, nil) }))
+	ok(t, tryMoving(t, func() error { return Moved(t.Context(), filepath.Join(to, "shop.git"), from, to, nil) }))
 	if got := holding(t, filepath.Join(to, "main")); got != was {
 		t.Errorf("the work changed:\n%s\nwas\n%s", got, was)
 	}

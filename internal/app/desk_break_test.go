@@ -108,7 +108,7 @@ func (b *breaking) hears(out chan agent.Reply) agent.Reply {
 	select {
 	case r := <-out:
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(inTime):
 		b.t.Fatalf("the model hears nothing, and the page has %+v", b.now())
 		return agent.Reply{}
 	}

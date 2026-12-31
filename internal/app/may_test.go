@@ -52,7 +52,7 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 		select {
 		case err := <-done:
 			return err
-		case <-time.After(5 * time.Second):
+		case <-time.After(inTime):
 			t.Fatal("no end")
 			return nil
 		}
@@ -704,19 +704,15 @@ func TestAHostIsApprovedOnce(t *testing.T) {
 // asking waits until Workmate asks something before a turn, and gives its name.
 func asking(t *testing.T, a *App) (id string) {
 	t.Helper()
-	for range 1000 {
+	eventually(t, "something is asked", func() bool {
 		a.mu.Lock()
+		defer a.mu.Unlock()
 		for x := range a.asks {
 			id = x
 		}
-		a.mu.Unlock()
-		if id != "" {
-			return id
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("nothing is asked")
-	return ""
+		return id != ""
+	})
+	return id
 }
 
 // What Workmate asks by itself ends too when nobody answers, and says that.

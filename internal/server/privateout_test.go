@@ -73,7 +73,7 @@ func TestWhoTakesSomethingOut(t *testing.T) {
 			if x.code != code || !strings.Contains(x.text, why) {
 				t.Errorf("%s: %d %s", what, x.code, x.text)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(inTime):
 			t.Errorf("%s: it goes to the app", what)
 		}
 	}
