@@ -109,6 +109,16 @@ var (
 		})}})}
 )
 
+// listing is keeping for a session without a role. That has no tool that gives the list back, and nothing
+// else that tells it when to keep one. A conversation of Codex from before this has the line without the tool.
+func listing() agent.Tool {
+	t := keeping
+	t.Description = "Keeps the list of steps of your work. The user sees it, and it stays when this conversation is shortened or another model goes on. Always give the whole list, because it replaces the old one, and keep the text of a step the same as long as it is the same step."
+	t.Brief = "If you have the tool keep_tasks and the work takes three steps or more, give the whole list before you begin, and again each time a step begins or ends, with one busy at a time. Not for a question or one small change. Never list what you will not do."
+	t.Always = true
+	return t
+}
+
 // The role in the input of start_session. It is no stored value: a coordinator whose
 // conversation began before the role was called lead can still say manager.
 const roleLead, roleManager = "lead", "manager"
@@ -167,7 +177,7 @@ func roleNote(role string) string {
 	return map[string]string{wire.Coordinator: coordinatorNote, wire.Lead: leadNote}[role]
 }
 
-// roleTools are the tools that come with a role.
+// roleTools are the tools that come with a role, and the one of a session without a role.
 func roleTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
@@ -183,6 +193,8 @@ func roleTools(role string) []agent.Tool {
 		keep := keeping
 		keep.Always = true // its text on the role begins with this one
 		return append(append([]agent.Tool{}, supervising...), ownMerging(), keep)
+	case "":
+		return []agent.Tool{listing()}
 	}
 	return nil
 }
@@ -239,6 +251,10 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		ask.Do, ask.Text = do, q.Search
 	}
 	got, err := a.askAsSupervisor(ask)
+	for n := 0; do == "tasks" && n < 10 && err != nil && err.Error() == "this session is not at work"; n++ {
+		time.Sleep(200 * time.Millisecond) // the step with which the turn began goes another way, and can still come
+		got, err = a.askAsSupervisor(ask)
+	}
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
 			return err.Error(), false
@@ -248,6 +264,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 		return "The server is older than Workmate on this computer and cannot start a lead yet, so nothing started. Tell the user to update the server.", false
+	}
+	if do == "tasks" && err != nil && err.Error() == "this session does not lead others" { // the same, and no error: the work is as good without it
+		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", true
 	}
 	if do == "step" && err != nil && err.Error() == "unknown request" { // the same
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
