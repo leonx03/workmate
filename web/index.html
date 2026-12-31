@@ -3583,7 +3583,8 @@ async function openSession(id, back, from) {
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
     oninput: () => { grow(); keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
-  const grow = () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px' };
+  // The box is small for a moment, to measure its text. What it stands in keeps its height meanwhile: else the conversation gets that room, and is no longer at its end.
+  const grow = () => { const row = input.parentElement; if (row) row.style.minHeight = row.getBoundingClientRect().height + 'px'; input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; if (row) row.style.minHeight = '' };
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
