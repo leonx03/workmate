@@ -268,9 +268,9 @@ func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
-		// Forget a copy that somebody deleted by hand. This also sees whether the repository is in
-		// this folder itself, so it is before anything is written.
-		if err := prune(ctx, folder, path, branch, true, known); err != nil {
+		// Forget the copy of this place if somebody deleted it by hand. This also sees whether the
+		// repository is in this folder itself, so it is before anything is written.
+		if err := makeWay(ctx, folder, path, branch, known); err != nil {
 			return "", err
 		}
 		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
@@ -345,7 +345,7 @@ func Remove(ctx context.Context, folder, path, branch string, known func() Known
 		if err := takeAway(ctx, folder, path); err != nil {
 			return err
 		}
-	} else if err := prune(ctx, folder, path, branch, false, known); err != nil {
+	} else if err := makeWay(ctx, folder, path, branch, known); err != nil {
 		return err
 	}
 	if known, err := has(ctx, folder, "refs/heads/"+branch); err != nil || !known {
