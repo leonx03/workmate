@@ -792,7 +792,7 @@ A model that reads pictures can see the screen of a Windows computer and use its
 - A task on it has no time of its own, and still ends with the turn. The model goes to another program with `start`, or by what a click brings up; a click or a key in a program that is not in front is refused as always. A program that does not come to the front calls nobody: the model hears it and can try another one.
 - What can never be used stays closed, at each change of program. A program that runs as administrator is not used either.
 - For Enter, Delete and the like DeskDive still wants a click at the computer.
-- While it counts, the page has a line with **Take back**, also when the agent rests. It ends with that, and with Stop, Escape twice, another session that you let take over, putting the session away or deleting it, the switch, Never, another account, and rules under which the session has to ask for its commands, also when its folder moves there.
+- While it counts, the page has a line with **Take back**, also when the agent rests and while its computer is away: the app gets that as soon as it is back. It ends with that, and with Stop, Escape twice, another session that you let take over, putting the session away or deleting it, the switch, Never, another account, and rules under which the session has to ask for its commands, also when its folder moves there.
 - It is only in memory. After a restart or an update Workmate asks once again. An answer that has to wait for the end of an update, or for a computer that was away, counts for one program.
 - It is given by a device that may approve, never from a browser on a computer in use, nor in the window there meanwhile. The server passes it on once and does not send it again.
 
@@ -885,7 +885,7 @@ After 15 seconds without the server the task ends.
 
 **After a restart** of Workmate nothing is approved any more. A turn that used the desktop never [goes on by itself](#never-lose-anything): it waits for **Go on**, also if no step was open. Then, and for a message that was kept, the desktop needs a new question.
 
-**One session at a time.** A second one waits, and its page says who has the desktop. It gets its question when the desktop is free. You can let it take over, or go on without.
+**One session at a time.** A second one waits, and its page says who has the desktop. It gets its question when the desktop is free; one that may use the computer goes on by itself then, and its wait calls nobody. You can let it take over, or go on without.
 
 What this does not stop is under [Safety](#safety).
 

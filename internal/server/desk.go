@@ -199,20 +199,21 @@ func (s *Server) press(l *link, c wire.Command) {
 	}
 }
 
-// deskDrop takes from a session that is put away that it may use all of the desktop. If its
-// computer is away, the Stop waits for that.
-func (s *Server) deskDrop(session string) {
+// deskDrop takes back that a session may use all of the desktop, if it may. If its computer
+// is away, the Stop waits for that.
+func (s *Server) deskDrop(session string) bool {
 	s.desks.mu.Lock()
 	x, ok := s.desks.wide[session]
 	s.desks.mu.Unlock()
 	if !ok {
-		return
+		return false
 	}
 	l := s.linkOf(x.computer)
 	if l == nil {
 		l = &link{id: x.computer, hello: wire.Hello{Presses: true}} // each app that knows of this does
 	}
 	s.press(l, x.Command)
+	return true
 }
 
 // pressAgain sends over a new connection what the app did not confirm on the one before. An
@@ -500,15 +501,22 @@ func (s *Server) deskOff(computer string) {
 		s.desks.mu.Lock()
 		x := s.desks.all[id]
 		gone := x != nil && x.by != s.linkOf(computer)
-		if gone {
+		now := wire.Desktop{}
+		if gone && x.Wide && s.linkOf(computer) == nil { // it still may, as far as anybody knows, so it can be taken back
+			now = wire.Desktop{State: wire.DeskRest, Run: x.Run, Wide: true}
+			now.Unheard = s.desks.unheard(id, now)
+			s.desks.all[id] = &desktop{Desktop: now, by: x.by}
+		} else if gone {
 			delete(s.desks.all, id)
+		}
+		if gone {
 			if x.seq > 0 {
 				s.desks.was[id] = waited{x.State, x.seq, x.Wait}
 			}
 		}
 		s.desks.mu.Unlock()
 		if gone {
-			s.pushDesk(id, wire.Desktop{})
+			s.pushDesk(id, now)
 		}
 	}
 }
@@ -661,6 +669,10 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 	}
 	l := s.linkOf(sum.Computer)
+	if l == nil && q.Do == wire.DeskStop && s.deskDrop(sum.ID) { // it waits for that computer
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if l == nil {
 		off(w)
 		return

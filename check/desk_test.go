@@ -165,9 +165,27 @@ func TestDeskTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	if pc.shut.IsZero() {
+	shut := pc.shut
+	pc.mu.Unlock()
+	if shut.IsZero() {
 		t.Error("nothing closed")
+	}
+
+	// Where its commands go on by themselves, one yes counts for each next turn.
+	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		r.set("own", what, wire.Yes)
+	}
+	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: "own", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	before := pc.did()
+	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+" then: call: use_desktop "+string(act), "wide").CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := pc.did() - before; n != 30 {
+		t.Errorf("%d steps in three turns", n)
 	}
 }
 

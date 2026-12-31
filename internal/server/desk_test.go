@@ -495,13 +495,23 @@ func TestWhoGivesTheWideYes(t *testing.T) {
 	if got := n.do("phone", "", "POST", web+"/desk", all); got != 409 {
 		t.Errorf("while the computer is away: %d", got)
 	}
+	n.srv.desks.mu.Lock() // the Stop of before is out of the way
+	delete(n.srv.desks.pressed, id)
+	n.srv.desks.mu.Unlock()
+	if d := n.srv.desks.list()[id]; d.State != wire.DeskRest || !d.Wide {
+		t.Errorf("the page forgets it while the computer is away: %+v", d)
+	}
+	if got := n.do("phone", "", "POST", web+"/desk", map[string]string{"do": wire.DeskStop}); got != 204 {
+		t.Errorf("taking it back while the computer is away: %d", got)
+	}
 	if got := n.do("phone", "", "POST", web+"/answer", give(open)); got != 409 {
 		t.Errorf("an answer while the computer is away: %d", got)
 	}
 	hello.Live = []string{id}
 	cmds, cut = n.connect("pc", "key", hello)
 	n.do("phone", "", "POST", web+"/desk", map[string]string{"do": wire.DeskTake}) // the last of what comes
-	for answers, last := 0, false; answers < 2 || !last; {                         // the answers of before come as a yes for one program
+	back := false
+	for answers, last := 0, false; answers < 2 || !last; { // the answers of before come as a yes for one program
 		c := next(wire.UseDesk, wire.Answer)
 		if c.Text == wire.DeskAll || c.Keep == wire.ThisComputer {
 			t.Errorf("sent again: %+v", c)
@@ -509,6 +519,13 @@ func TestWhoGivesTheWideYes(t *testing.T) {
 		if last = last || c.Text == wire.DeskTake; c.Type == wire.Answer {
 			answers++
 		}
+		back = back || c.Text == wire.DeskStop && c.About == 7
+	}
+	if !back {
+		t.Error("what was taken back while it was away did not arrive")
+	}
+	if d, there := n.srv.desks.list()[id]; there {
+		t.Errorf("the page still has what the app did not say again: %+v", d)
 	}
 
 	// Putting it away takes it back, also from a computer that is away.

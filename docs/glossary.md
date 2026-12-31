@@ -19,4 +19,5 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Sandbox** | A container of its own in which a session can work, with its own copy and no folder of the computer. This is a wall. |
 | **Vault** | A password manager to which Workmate brings a new key, such as 1Password. |
 | **Keeper** | The program that uses a vault, apart from the app and from every agent. It runs for one task. |
+| **Wide yes** | A yes of a person with which one session uses the desktop of its computer in every program that Workmate allows, until it is taken back or the session ends. It is only in memory. The page does not use this word; it says that the session may use the computer. |
 | **Direct** | A session that works on the computer itself, without a wall. Workmate asks or refuses, but a command that runs can reach what you can. |
