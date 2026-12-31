@@ -91,4 +91,13 @@ func TestAddedFiles(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*-files", "*", "page.html")); len(left) != 2 {
 		t.Errorf("not beside the folder's own files: %v", left)
 	}
+	large, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*-files", "*", "plants.json"))
+	for _, path := range large {
+		if b, err := os.ReadFile(path); err != nil || string(b) != strings.Repeat("plum", 10<<20) {
+			t.Errorf("the large file is not as it was: %d bytes, %v", len(b), err)
+		}
+	}
+	if len(large) != 2 {
+		t.Errorf("large files: %v", large)
+	}
 }
