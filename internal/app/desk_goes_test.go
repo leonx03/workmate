@@ -60,6 +60,9 @@ func newGoing(t *testing.T, wide bool, home string) *going {
 	d.mu.Lock()
 	b.task.person = b.who
 	b.task.wide.Store(wide)
+	if b.task.hands = wide; wide {
+		b.task.driver = breakHands{b.task.driver.(breakDriver), func(w desk.Window) error { return a.handsMay(b.task, w) }, b.who, time.Now()}
+	}
 	b.task.marked = home == "" // as a server of now does it
 	d.gives("s", grant{all: wide, account: "c", program: notesOpen.Program})
 	d.mu.Unlock()

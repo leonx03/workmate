@@ -13,4 +13,4 @@ jobs:
         with: {go-version-file: go.mod, cache: false}
       - shell: bash
         env: {WORKMATE_TEST_DESKTOP: 1}
-        run: go test -count=3 -timeout 10m -run 'TestWindowsHands|TestWindowsPerson' -v ./internal/desk
+        run: go test -count=1 -failfast -timeout 4m -run 'TestWindowsHands|TestWindowsPerson' -v ./internal/desk

@@ -34,6 +34,8 @@ type madeUp struct {
 	moved  int
 	steps  []desk.Step
 	runs   int // drivers now
+	hands  int // how many of all that began are Hands
+	dives  int // and how many a DeskDive
 	most   int
 	state  string // that a driver is in
 	slow   bool   // a step takes until the driver closes
@@ -52,6 +54,7 @@ type madeUp struct {
 	bare     bool   // no sign can be shown
 	sign     *madeUpSign
 	somebody *somebody
+	locked   error // why nobody can use the screen
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -147,12 +150,72 @@ type madeUpDriver struct {
 }
 
 func (m *madeUp) Start(context.Context) (DeskDriver, error) {
+	m.set(func() { m.dives++ })
+	return m.begins(), nil
+}
+
+func (m *madeUp) begins() *madeUpDriver {
 	var starts func()
 	m.set(func() { m.runs++; m.most = max(m.most, m.runs); m.state = "running"; starts = m.starts })
 	if starts != nil {
 		starts()
 	}
-	return &madeUpDriver{m: m, gone: make(chan struct{})}, nil
+	return &madeUpDriver{m: m, gone: make(chan struct{})}
+}
+func (m *madeUp) Locked() (err error) { m.set(func() { err = m.locked }); return err }
+
+// madeUpHands is a madeUpDriver that asks before each step, and before each letter of a text, as
+// Hands does. It gives way to a person by itself.
+type madeUpHands struct {
+	*madeUpDriver
+	who  DeskPerson
+	may  desk.May
+	from time.Time
+}
+
+func (m *madeUp) Hands(_ context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	m.set(func() { m.hands++ })
+	from := time.Now() // so a touch while it starts is one
+	return &madeUpHands{m.begins(), who, may, from}, nil
+}
+func (d *madeUpHands) State(ctx context.Context) (string, error) {
+	if d.who.Last().After(d.from) {
+		return desk.Paused, nil
+	}
+	return d.madeUpDriver.State(ctx)
+}
+func (d *madeUpHands) asks(ctx context.Context, s desk.Step) error {
+	select {
+	case <-d.gone:
+		return errors.New("this was stopped")
+	default:
+	}
+	if state, _ := d.State(ctx); state != "running" {
+		return &desk.Halt{State: state}
+	}
+	w, _ := d.m.Front()
+	if s.Do != desk.Type && s.Do != desk.Key {
+		w, _ = d.m.At(s.X, s.Y)
+	}
+	if err := d.may(w); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+func (d *madeUpHands) Do(ctx context.Context, s desk.Step) error {
+	if err := d.asks(ctx, s); err != nil {
+		return err
+	}
+	slow := false
+	d.m.set(func() { d.m.steps = append(d.m.steps, s); slow = d.m.slow })
+	for ; slow; time.Sleep(time.Millisecond) {
+		if err := d.asks(ctx, s); err != nil {
+			return err
+		}
+	}
+	var fails error
+	d.m.set(func() { fails = d.m.fails })
+	return fails
 }
 func (d *madeUpDriver) halt() error {
 	d.m.mu.Lock()
@@ -1852,6 +1915,10 @@ func (u *untouched) Fetch(ctx context.Context) error {
 func (u *untouched) Start(ctx context.Context) (DeskDriver, error) {
 	u.called("start")
 	return u.madeUp.Start(ctx)
+}
+func (u *untouched) Hands(ctx context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	u.called("hands")
+	return u.madeUp.Hands(ctx, who, may)
 }
 func (u *untouched) Programs() ([]desk.Program, error) {
 	u.called("programs")

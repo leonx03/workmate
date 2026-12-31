@@ -78,6 +78,8 @@ func (d *display) size(t *testing.T, width, height uint32) bool {
 	return code == 0
 }
 
+var translate = user32.NewProc("TranslateMessage") // of keys into letters
+
 // paper is a window to write in, on a thread of its own.
 type paper struct {
 	t  *testing.T
@@ -103,7 +105,7 @@ func newPaper(t *testing.T, at Rect, knows bool) *paper {
 		p.w = windows.HWND(w)
 		sendMessage.Call(w, 0x00c5, 1<<20, 0) // EM_SETLIMITTEXT
 		return nil
-	}, func(*message) {}, func() { destroyWindow.Call(uintptr(p.w)) })
+	}, func(m *message) { translate.Call(uintptr(unsafe.Pointer(m))) }, func() { destroyWindow.Call(uintptr(p.w)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +140,24 @@ func (p *paper) soon(what string, is func() bool) {
 	for end := time.Now().Add(5 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			from, to := p.selected()
-			p.t.Errorf("not in time: %s; selected %d to %d of %.80q", what, from, to, p.says())
-			return
+			p.t.Fatalf("not in time: %s; selected %d to %d of %.80q", what, from, to, p.says())
 		}
 	}
+}
+
+// private is what this program has of the memory, in MB.
+func private(t *testing.T) float64 {
+	t.Helper()
+	var m struct {
+		size, _ uint32
+		_       [8]uintptr
+		private uintptr
+	}
+	m.size = uint32(unsafe.Sizeof(m))
+	if ok, _, err := windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo").Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&m)), unsafe.Sizeof(m)); ok == 0 {
+		t.Fatal(err)
+	}
+	return float64(m.private) / (1 << 20)
 }
 
 func shade(t *testing.T, p Picture, x, y int) uint32 {
@@ -202,6 +218,11 @@ func TestWindowsHands(t *testing.T) {
 }
 
 func handsWork(t *testing.T, knows bool) {
+	back, err := real() // each test has a thread of its own
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back()
 	p := newPaper(t, Rect{120, 90, 500, 300}, knows)
 	who, err := Listen()
 	if err != nil {
@@ -334,6 +355,19 @@ func handsWork(t *testing.T, knows bool) {
 	}
 	if s, _ := h.State(t.Context()); s != "running" {
 		t.Errorf("its own input counts as a person: %s", s)
+	}
+
+	// What a task costs that looks all the time.
+	sees()
+	was, began := private(t), time.Now()
+	for range 60 {
+		pic := sees()
+		Changed(pic, pic, b) // as after each click
+	}
+	now := private(t)
+	t.Logf("60 pictures in %v; memory of its own %.1f MB, and %.1f MB before", time.Since(began), now, was)
+	if now-was > 40 {
+		t.Errorf("60 pictures take %.1f MB", now-was)
 	}
 
 	// Halfway a text.
