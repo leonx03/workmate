@@ -334,19 +334,52 @@ func (s *Server) giveFiles(w http.ResponseWriter, session string, list []wire.Fi
 
 // backFiles lets a device send files again that were for a message that was refused, without
 // bringing them anew.
-func (s *Server) backFiles(c caller, list []wire.File) {
-	if err := s.added.back(c.id, list); err != nil {
+func (s *Server) backFiles(c caller, session string, list []wire.File) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	if err := s.added.back(c.id, s.unnamed(session, list)); err != nil {
 		log.Printf("storage: %v", err)
 	}
 	s.later(waitTime+time.Second, s.added.old)
 }
 
-func (s *Server) dropFiles(list []wire.File) {
+func (s *Server) dropFiles(session string, list []wire.File) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	list = s.unnamed(session, list)
 	if err := s.added.drop(func(x wire.File) bool {
 		return slices.ContainsFunc(list, func(y wire.File) bool { return x.ID == y.ID })
 	}); err != nil {
 		log.Printf("storage: %v", err)
 	}
+}
+
+// unnamed are those files that no stored message of a session names. The same message can come
+// twice at once, and then the other one can have been stored with them. It is for who holds
+// s.choosing, under which messages with files are stored.
+func (s *Server) unnamed(session string, list []wire.File) []wire.File {
+	if len(list) == 0 {
+		return nil
+	}
+	list = slices.Clone(list)
+	err := s.store.Walk(session, func(ev wire.Event) {
+		list = slices.DeleteFunc(list, func(x wire.File) bool {
+			return slices.ContainsFunc(ev.Files, func(y wire.File) bool { return x.ID == y.ID })
+		})
+	})
+	if err != nil && !errors.Is(err, store.ErrUnknown) { // then they stay until the session goes
+		log.Printf("storage: %v", err)
+		return nil
+	}
+	return list
+}
+
+// has says whether all these files are still with a session.
+func (f *files) has(session string, list []wire.File) bool {
+	return !slices.ContainsFunc(list, func(x wire.File) bool {
+		now, ok := f.get(x.ID)
+		return !ok || now.Session != session
+	})
 }
 
 // inMessage leaves out what only the server needs to know.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -331,5 +332,123 @@ func TestAddedFilesThatDoNotFitOnTheDisk(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*")); len(left) != 0 {
 		t.Errorf("something was made: %v", left)
+	}
+}
+
+// Something else can fill the disk while a file comes in, such as the files of another message.
+func TestTheDiskFillsUpWhileAFileComesIn(t *testing.T) {
+	a, asked := breaksOff(t, 80<<20, 80<<20, false)
+	folder := t.TempDir()
+	at, _ := takenAt(folder, addedTo)
+	at = filepath.Join(at, addedID)
+	came := int64(0)
+	a.diskOf = func(string) (store.Disk, error) {
+		for _, half := range pathsLike(at, newFile) {
+			if st, err := os.Stat(half); err == nil {
+				came = max(came, st.Size())
+			}
+		}
+		if came >= 32<<20 {
+			return store.Disk{Free: 1<<30 + 5e6, Total: 100 << 30}, nil
+		}
+		return store.Disk{Free: 50 << 30, Total: 100 << 30}, nil
+	}
+	_, _, err := a.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: 80 << 20}), nil)
+	if err == nil || !strings.Contains(err.Error(), "has room for 5.0 MB, and this needs 16.8 MB; make room, and send this again") {
+		t.Error(err)
+	}
+	if came != 32<<20 || asked.Load() != 1 {
+		t.Errorf("it stopped after %d MB and %d tries", came>>20, asked.Load())
+	}
+	if left, _ := os.ReadDir(at); len(left) != 0 {
+		t.Errorf("half files stay: %v", left)
+	}
+}
+
+// The same on the way into a sandbox, where the file is a second time.
+func TestAStretchThatDoesNotFit(t *testing.T) {
+	looks := []int64{}
+	r := &roomy{Reader: io.LimitReader(&pattern{}, 40<<20), rest: 40 << 20, fits: func(need int64) error {
+		if looks = append(looks, need); len(looks) == 3 {
+			return &store.Short{Need: need}
+		}
+		return nil
+	}}
+	n, err := io.Copy(io.Discard, r)
+	if n != 32<<20 || err == nil || r.full != err || fmt.Sprint(looks) != fmt.Sprint([]int64{16 << 20, 16 << 20, 8 << 20}) {
+		t.Errorf("%d bytes, %v, looks %v", n, err, looks)
+	}
+}
+
+// A crash can leave a file of many GB half. It goes at the next start, and nothing else does. A
+// folder can have a [ in its name.
+func TestHalfFilesOfACrashGoAtTheStart(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "work [old] [")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := serving(t, "hello")
+	at, err := takenAt(folder, addedTo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := filepath.EvalSymlinks(a.opt.Dir)
+	a.works.change(addedTo, func(w *work) { w.Folder, w.Place, w.Added = folder, wire.Direct, []string{addedID, "comesin"} })
+	gone := []string{
+		putFile(t, filepath.Join(at, addedID, ".new-1")),
+		putFile(t, filepath.Join(own, "added-1", addedID, ".new-1")),
+	}
+	stays := []string{
+		putFile(t, filepath.Join(at, addedID, "whole.bin")),
+		putFile(t, filepath.Join(at, "comesin", ".new-2")),   // now
+		putFile(t, filepath.Join(at, "ofanother", ".new-3")), // Workmate does not know it
+		putFile(t, filepath.Join(own, "added-2", addedID, "whole.bin")),
+	}
+	a.adding.Store(filepath.Join(at, "comesin"), true)
+	ctx, cancel := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { a.Run(ctx); close(over) }()
+	defer func() { cancel(); <-over }()
+	there := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+	for end := time.Now().Add(10 * time.Second); there(gone[0]) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, path := range gone {
+		if there(path) {
+			t.Errorf("%s stays", path)
+		}
+	}
+	for _, path := range stays {
+		if !there(path) {
+			t.Errorf("%s went", path)
+		}
+	}
+	if there(filepath.Join(own, "added-1")) {
+		t.Error("an empty folder stays")
+	}
+}
+
+// What comes in is known as such, so that nothing clears it up.
+func TestAFileThatComesInIsInUse(t *testing.T) {
+	a, _ := breaksOff(t, 1<<20, 1<<20, false)
+	folder, seen := t.TempDir(), false
+	at, _ := takenAt(folder, addedTo)
+	at = filepath.Join(at, addedID)
+	a.diskOf = func(string) (store.Disk, error) {
+		if half := pathsLike(at, newFile); len(half) == 1 {
+			a.dropHalf(at)
+			_, err := os.Stat(half[0])
+			_, now := a.adding.Load(at)
+			seen = err == nil && now
+		}
+		return store.Disk{Free: 50 << 30, Total: 100 << 30}, nil
+	}
+	got, _, err := a.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: 1 << 20}), nil)
+	if err != nil || !seen {
+		t.Fatal(err, seen)
+	}
+	isPattern(t, got[0].Path, 1<<20)
+	if _, now := a.adding.Load(at); now {
+		t.Error("it counts as in use for ever")
 	}
 }
