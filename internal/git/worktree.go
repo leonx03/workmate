@@ -600,12 +600,18 @@ func half(path string) bool {
 }
 
 // putAside makes room for a whole copy in the place of a half one. An earlier version let
-// sessions work in such a one, so its files stay, beside it.
-func putAside(path string) error {
+// sessions work in such a one, so its files stay, beside it. What the copy names can be of
+// another repository, so only an entry of this one goes.
+func putAside(ctx context.Context, folder, path string) error {
 	entry, err := pointer(filepath.Join(path, ".git"))
 	if err != nil {
 		return err
 	}
+	common, err := commonDir(ctx, folder)
+	if err != nil {
+		return err
+	}
+	ours := sameFile(filepath.Dir(entry), filepath.Join(common, "worktrees"))
 	to := path + ".half"
 	for n := 2; ; n++ {
 		if _, err := os.Lstat(to); err != nil {
@@ -613,7 +619,7 @@ func putAside(path string) error {
 		}
 		to = fmt.Sprintf("%s.half%d", path, n)
 	}
-	if err := os.Rename(path, to); err != nil {
+	if err := os.Rename(path, to); err != nil || !ours {
 		return err
 	}
 	return os.RemoveAll(entry)

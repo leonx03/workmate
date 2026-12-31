@@ -72,16 +72,13 @@ func away(path string) (err error) {
 // be empty. It is made at temp first, so half a clone never shows. It takes as long
 // as something moves. However it ends, nothing of it goes on or stays at temp.
 func Clone(ctx context.Context, url, temp, path, token string) error {
-	clears := func() error {
-		if err := straightTo(temp); err != nil {
-			return err
-		}
-		return away(temp)
-	}
-	if err := clears(); err != nil {
+	if err := Plain(temp); err != nil {
 		return err
 	}
-	defer clears()
+	if err := Away(temp); err != nil {
+		return err
+	}
+	defer Away(temp)
 	if err := os.MkdirAll(filepath.Dir(temp), 0o755); err != nil {
 		return whyNot(err)
 	}

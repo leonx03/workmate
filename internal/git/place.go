@@ -17,33 +17,25 @@ import (
 // folder around it, so on the same disk, and where no session looks.
 func Aside(folder, name string) string { return filepath.Join(folder, Dir, name) }
 
-// straight says so if a folder of Workmate, or one in it on the way to path, is a link or
-// something else than a folder. Git goes on behind a link, so what it makes or removes would be
+// Beside is where a deleted folder waits that is in no other one: in the folder around it.
+const Beside = Dir + "-deleted"
+
+// ErrLink says that there is a link where Workmate has a folder of its own. A person can put
+// that right, so another try can help.
+var ErrLink = errors.New("is a link or something else than a folder, so Workmate changes nothing there. First move all that is in it into a normal folder, and then put that folder there instead")
+
+// Plain says so if a folder of Workmate, or one in it on the way to path, is a link or something
+// else than a folder. Git and the system go on behind a link, so what is made or removed would be
 // somewhere else. The folder that Dir is in can be a link, or lie behind one: a person chose
-// that. What is not there yet is fine.
-func straight(path string) error {
-	if err := straightTo(path); err != nil {
-		return err
-	}
-	if st, err := os.Lstat(path); err == nil && !st.IsDir() {
-		return notStraight(path)
-	}
-	return nil
-}
-
-func notStraight(at string) error {
-	return fmt.Errorf("%s is a link or something else than a folder, so Workmate changes nothing there", at)
-}
-
-// straightTo is straight without path itself, for who removes what is there first.
-func straightTo(path string) error {
+// that. What is not there yet is fine. It says nothing of path itself.
+func Plain(path string) error {
 	parts := []string{} // from Dir on
 	for at := filepath.Dir(path); ; at = filepath.Dir(at) {
 		if filepath.Dir(at) == at { // not in a folder of Workmate
 			return nil
 		}
 		parts = append(parts, at)
-		if filepath.Base(at) == Dir {
+		if name := filepath.Base(at); name == Dir || name == Beside {
 			break
 		}
 	}
@@ -53,8 +45,19 @@ func straightTo(path string) error {
 		} else if err != nil {
 			return err
 		} else if !st.IsDir() { // on Windows, a junction is none either
-			return notStraight(at)
+			return fmt.Errorf("%s %w", at, ErrLink)
 		}
+	}
+	return nil
+}
+
+// straight is Plain with path itself.
+func straight(path string) error {
+	if err := Plain(path); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); err == nil && !st.IsDir() {
+		return fmt.Errorf("%s %w", path, ErrLink)
 	}
 	return nil
 }
@@ -133,5 +136,13 @@ func Untouched(ctx context.Context, dir, print string) bool {
 	return err == nil && waits == ""
 }
 
-// Away removes a folder that was made aside, with all that is in it.
-func Away(path string) error { return away(path) }
+// Away removes a folder that was made aside, with all that is in it, and nothing behind a link.
+func Away(path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := Plain(path); err != nil {
+		return err
+	}
+	return away(path)
+}

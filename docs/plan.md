@@ -1158,6 +1158,7 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 Two sessions in one folder must not get in each other's way. In a folder with git, each new session therefore gets a worktree and a branch of its own, at its first message.
 
 - The copy is in `.workmate` inside the linked folder, and git does not see it. It starts at the commit the folder is on. Changes there that are not committed yet do not come along, and neither do ignored files such as `.env` and installed packages.
+- `.workmate` is a normal folder. If it is a link to another place, Workmate makes and removes nothing there, and a session with a copy stops with a message that says what to do. The linked folder itself can be behind a link.
 - The branch is called `workmate/` and eight characters, not the words of your message, because a branch often ends up in public. An agent may rename it or start another.
 - If the copy cannot be made, the session stops and says why. It never goes to work in the shared folder without telling.
 - Directly on the computer, a folder without git, or without a first commit, works as before: all sessions share it. The same goes for a folder deeper in a repository, because a copy would show the agent more than the linked folder. Sessions that began in the folder itself stay there.

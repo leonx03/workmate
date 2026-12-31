@@ -263,7 +263,7 @@ func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known
 		return "", err
 	}
 	if half(path) { // nobody makes it now, for that needs the turn
-		if err := putAside(path); err != nil {
+		if err := putAside(ctx, folder, path); err != nil {
 			return "", err
 		}
 	}
