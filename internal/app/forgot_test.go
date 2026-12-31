@@ -15,38 +15,24 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// besideOthers does moves or back for a test whose parts go at the same time. Those are apps in
-// one program, where git lets one folder go at a time, so on a busy computer it is refused before
-// anything changed. Then it asks again, as a person would.
-func (x *renaming) besideOthers(do func() (int, Moved)) (code int, out Moved) {
-	x.t.Helper()
-	eventually(x.t, "git is done with the folders of the others", func() bool {
-		code, out = do()
-		return !slices.ContainsFunc(out.InWay, func(h Hurdle) bool { return strings.Contains(h.Text, "still at work on a copy of a repository") })
-	})
-	return code, out
-}
-
 // A server that lost a move is asked to hold the folder once more. However that is cut off, the folder does
 // not stay held, and what a phone took away meanwhile, by the old name, counts.
 func TestAForgottenMoveAlwaysEnds(t *testing.T) {
-	sideBySide(t)
 	for _, back := range []bool{false, true} {
 		for _, how := range []string{"the app closes while it waits", "the answer is lost", "it forgets that too", "another hold is in the way", "the computer is removed"} {
-			t.Run(strings.ReplaceAll(how, " ", "-")+map[bool]string{true: "-back"}[back], func(t *testing.T) {
-				t.Parallel()
+			sideBySide(t, strings.ReplaceAll(how, " ", "-")+map[bool]string{true: "-back"}[back], func(t *testing.T) {
 				x := newRenaming(t)
 				if back {
-					if code, out := x.besideOthers(x.moves); code != 200 {
+					if code, out := x.moves(); code != 200 {
 						t.Fatalf("%d %+v", code, out.InWay)
 					}
 					x.settled()
 				}
 				x.cuts("there")
 				if back {
-					x.besideOthers(x.back)
+					x.back()
 					x.turnsRound()
-				} else if code, out := x.besideOthers(x.moves); len(out.InWay) > 0 {
+				} else if code, out := x.moves(); len(out.InWay) > 0 {
 					t.Fatalf("it is refused before it began: %d %+v", code, out.InWay)
 				}
 				going, is := x.app.moves.get()

@@ -143,19 +143,13 @@ func noAgents(a *App) bool {
 	return h.Busy()+h.Idle() == 0 && len(h.Memory()) == 0
 }
 
-// oneHome is that the parts of a test share the home folder of that test. A part that sets its own
-// cannot go at the same time as another one.
-var oneHome bool
-
 func ownHome(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
 }
 
 func newNetwork(t *testing.T) (*network, *http.Client) {
-	if !oneHome {
-		ownHome(t)
-	}
+	ownHome(t)
 	n := &network{t: t, dir: t.TempDir()}
 	n.open()
 	t.Cleanup(func() { n.srv.Close() }) // the last one, after a test has told what it saw there

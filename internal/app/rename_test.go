@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -74,13 +76,38 @@ func quickShifts(t *testing.T) {
 	t.Cleanup(func() { shiftAgain, shiftTry = was, was2 })
 }
 
-// sideBySide sets what the parts of a test share before they begin, as they go at the same time.
-func sideBySide(t *testing.T) {
+// sideBySide runs a part of a test beside the other parts, in a program of its own. So it has for
+// itself what there is once in a program: the settings of this package, the home folder, and the
+// lock under which git lets a folder go to another place. With one lock for all, a busy computer
+// refused the move of one part for as long as another was at work.
+func sideBySide(t *testing.T, name string, part func(t *testing.T)) {
 	t.Helper()
-	quickShifts(t)
-	ownHome(t)
-	t.Cleanup(func() { oneHome = false })
-	oneHome = true
+	const only = "WORKMATE_TEST_PART"
+	t.Run(name, func(t *testing.T) {
+		if os.Getenv(only) == t.Name() {
+			part(t)
+			return
+		}
+		t.Parallel()
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, x := range strings.Split(t.Name(), "/") {
+			names = append(names, "^"+regexp.QuoteMeta(x)+"$")
+		}
+		args := []string{"-test.v", "-test.run=" + strings.Join(names, "/")}
+		if end, is := t.Deadline(); is { // it says where it hangs, before this one is cut off
+			args = append(args, "-test.timeout="+max(time.Until(end)-10*time.Second, time.Second).String())
+		}
+		cmd := exec.CommandContext(t.Context(), self, args...)
+		cmd.Env = append(os.Environ(), only+"="+t.Name())
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+			t.Errorf("%v\n%s", err, out)
+		}
+	})
 }
 
 func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
@@ -891,14 +918,12 @@ func TestTheDiskIsAwayInAMove(t *testing.T) {
 // still does when the folder got its new name or kept the old one. What cannot count is refused,
 // and says why.
 func TestAChangeWhileAMoveWaits(t *testing.T) {
-	sideBySide(t)
 	for _, c := range []struct {
 		step  string
 		there bool   // it gets its new name after that
 		shows string // which name the window has for it meanwhile
 	}{{"rules", false, "old"}, {"renamed", true, "old"}, {"offer", true, "old"}, {"setup", true, "new"}, {"there", true, "new"}} {
-		t.Run(c.step, func(t *testing.T) {
-			t.Parallel()
+		sideBySide(t, c.step, func(t *testing.T) {
 			x := newRenaming(t)
 			x.less = true
 			f := &flaky{}
@@ -1349,10 +1374,8 @@ func TestAMessageInAMove(t *testing.T) {
 
 // A right that somebody takes away on a phone meanwhile is not lost under the old name.
 func TestANarrowingInAMove(t *testing.T) {
-	sideBySide(t)
 	for _, step := range []string{"before", "held", "marked", "there"} {
-		t.Run(step, func(t *testing.T) {
-			t.Parallel()
+		sideBySide(t, step, func(t *testing.T) {
 			x := newRenaming(t)
 			x.less = true
 			pc := x.state().Computers[0].ID
