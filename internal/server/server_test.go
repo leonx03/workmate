@@ -902,6 +902,74 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 	}
 }
 
+// A page gets a list of steps that became one line with the message that did that: when it reads back,
+// and live with the step that begins the turn. Nothing is there any more once that list goes on.
+func TestAnOldListComesWithItsMessage(t *testing.T) {
+	n, pc := supervisorNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	keep := func(list ...wire.Task) {
+		t.Helper()
+		if _, why := n.ask(wire.SupervisorAsk{Session: id, Do: "tasks", Tasks: list}); why != "" {
+			t.Fatal(why)
+		}
+	}
+	takes := func(ok bool) {
+		t.Helper()
+		for _, p := range n.srv.store.Pending(id) {
+			n.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(p), OK: ok})
+		}
+	}
+	says := func(text string) int64 {
+		t.Helper()
+		if code := n.do("phone", "", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text, "account": "c", "model": "big"}); code >= 300 {
+			t.Fatal(code)
+		}
+		return n.last(id).Seq
+	}
+	reads := func(query string) map[int64]*wire.ShutList {
+		t.Helper()
+		resp := n.request(t.Context(), "phone", "", "GET", "/api/sessions/"+id+"/events"+query, nil)
+		defer resp.Body.Close()
+		var got struct{ Events []wire.Event }
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		out := map[int64]*wire.ShutList{}
+		for _, ev := range got.Events {
+			if ev.Closes != nil {
+				out[ev.Seq] = ev.Closes
+			}
+		}
+		return out
+	}
+	takes(true)
+	keep(wire.Task{Text: "one", State: "done", Note: "it is blue"}, wire.Task{Text: "two", State: "busy"})
+	list := *n.session(id).List
+	n.happen(id, wire.Event{Kind: wire.Text, Text: "I stop here.", Closes: &wire.ShutList{ID: 1}}, wire.Event{Kind: wire.Done})
+	first := says("and now this")
+	if got := reads(""); len(got) != 0 {
+		t.Errorf("before its turn: %+v", got)
+	}
+	takes(true)
+	began := n.last(id)
+	want := &wire.ShutList{ID: list.ID, Tasks: []wire.Task{{Text: "one", State: "done", Note: "it is blue"}, {Text: "two", State: "busy"}}}
+	for _, query := range []string{"", "?own=1", fmt.Sprintf("?before=%d", first+1)} {
+		if got := reads(query); !reflect.DeepEqual(got, map[int64]*wire.ShutList{first: want}) {
+			t.Errorf("read back with %q: %+v", query, got)
+		}
+	}
+	if got := n.srv.forPage(id, []wire.Event{began}); len(got) != 1 || !reflect.DeepEqual(got[0].Closes, want) {
+		t.Errorf("live: %+v", got)
+	}
+	if x := n.session(id); x.List == nil || !x.List.Shut || len(x.Tasks) != 2 {
+		t.Errorf("the row: %+v %+v", x.List, x.Tasks)
+	}
+	keep(wire.Task{Text: "one", State: "done"}, wire.Task{Text: "two", State: "done"})
+	if got := reads(""); len(got) != 0 || n.session(id).List.Shut {
+		t.Errorf("it went on: %+v", got)
+	}
+}
+
 // all gives what is in a folder, by name.
 func all(t *testing.T, dir string) map[string]string {
 	t.Helper()

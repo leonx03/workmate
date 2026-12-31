@@ -202,12 +202,13 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 // also gets with which message a turn begins, and no more of that than the ID: a message that
 // waited has its place there, and not where it was sent. That none begins, because somebody stopped
 // it, a page gets as the step back if a choice waits again since then.
+// With the message that made a list of steps one line comes that list, as it was then.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	ofMessage := func(ev wire.Event) bool {
 		return ev.Kind == wire.Got && strings.HasPrefix(ev.ID, wire.User+":")
 	}
 	if !slices.ContainsFunc(evs, func(ev wire.Event) bool {
-		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || ev.Kind == wire.TakeBack || ofMessage(ev)
+		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || ev.Kind == wire.Read || ev.Kind == wire.TakeBack || ofMessage(ev)
 	}) {
 		return visible(evs)
 	}
@@ -215,14 +216,21 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	if err != nil {
 		return visible(evs)
 	}
-	out := make([]wire.Event, 0, len(evs))
+	out, closed := make([]wire.Event, 0, len(evs)), map[int64]bool{}
 	for _, ev := range evs {
+		if ev.Kind == wire.User || ev.Kind == wire.Read || ofMessage(ev) {
+			if c, err := s.store.Closes(id, ev.Seq); err != nil {
+				log.Printf("storage: %v", err)
+			} else if c != nil && !closed[c.ID] { // once is enough, with the message if that is here
+				ev.Closes, closed[c.ID] = c, true
+			}
+		}
 		if ofMessage(ev) && !ev.OK {
 			if c := s.openedBy(me, ev.Seq); c != nil {
 				out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: wire.TakeBack, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true, Why: wire.OrderStopped, Choice: c})
 			}
 		} else if ofMessage(ev) {
-			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
+			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true, Closes: ev.Closes})
 		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
 			out = append(out, s.choiceStep(me, ev)...)
 		} else {

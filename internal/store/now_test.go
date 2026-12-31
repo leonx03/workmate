@@ -458,3 +458,232 @@ func TestTheTimesOfTasks(t *testing.T) {
 	got = keep(got...)
 	is(t, got, []task{{Text: "same", State: "done", Since: t5 + 1000}, {Text: "same", State: "todo", Since: t5 + 1000}})
 }
+
+// keeps is what a use of the tool for the list leaves. Each text has its state before it.
+func (w *work) keeps(texts ...string) int64 {
+	w.Helper()
+	list := []wire.Task{}
+	for _, x := range texts {
+		state, text, _ := strings.Cut(x, " ")
+		list = append(list, wire.Task{Text: text, State: state})
+	}
+	w.step(wire.Event{Kind: wire.Tasks, Tasks: list})
+	return w.row().Last
+}
+
+// row is that of the session, and looks whether it is the same after a restart.
+func (w *work) row() wire.Session {
+	w.Helper()
+	w.now()
+	sum, err := w.s.Session(w.id)
+	if err != nil {
+		w.Fatal(err)
+	}
+	return sum
+}
+
+func (w *work) list(what string, id int64, shut bool) {
+	w.Helper()
+	if got := w.row().List; got == nil || *got != (wire.List{ID: id, Shut: shut}) {
+		w.Errorf("%s: %+v, want %d %v", what, got, id, shut)
+	}
+}
+
+// closes looks at what a message made one line, also after a restart.
+func (w *work) closes(what string, seq, id int64, texts ...string) {
+	w.Helper()
+	for _, s := range []*Store{w.s, open(w, w.dir)} {
+		c, err := s.Closes(w.id, seq)
+		if err != nil {
+			w.Fatal(err)
+		}
+		if id == 0 {
+			if c != nil {
+				w.Errorf("%s: %+v", what, c)
+			}
+			continue
+		}
+		got := []string{}
+		if c != nil {
+			for _, x := range c.Tasks {
+				got = append(got, x.State+" "+x.Text)
+				if x.Since != 0 || x.MS != 0 {
+					w.Errorf("%s: a time that an app gave: %+v", what, x)
+				}
+			}
+		}
+		if c == nil || c.ID != id || !slices.Equal(got, texts) {
+			w.Errorf("%s: %+v, want %d %q", what, c, id, texts)
+		}
+	}
+}
+
+func TestWhichListItIs(t *testing.T) {
+	w := atWork(t)
+	if got := w.row().List; got != nil {
+		t.Errorf("without steps there is the list %+v", got)
+	}
+	one := w.keeps("busy a", "todo b")
+	w.list("the first", one, false)
+	w.keeps("busy x", "todo y")
+	w.list("in the same turn, with nothing in common", one, false)
+	w.step(wire.Event{Kind: wire.Done})
+	w.list("after the turn", one, false)
+	w.next(wire.Event{Text: "go on"})
+	w.keeps("done y", "busy z")
+	w.list("in a later turn, with one in common", one, false)
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "something else"})
+	two := w.keeps("busy p", "todo q")
+	w.list("in a later turn, with none in common", two, false)
+	w.keeps()
+	if got := w.row(); got.List != nil || len(got.Tasks) != 0 {
+		t.Errorf("an empty list is %+v", got.List)
+	}
+	w.list("a list after that", w.keeps("busy p"), false)
+}
+
+func TestWhatShutsAList(t *testing.T) {
+	for name, x := range map[string]struct {
+		ev   wire.Event
+		shut bool
+	}{
+		"a person":                      {wire.Event{By: "phone"}, true},
+		"the coordinator":               {wire.Event{From: "boss", By: wire.Coordinator}, true},
+		"a report":                      {wire.Event{From: "kid", By: wire.Self, About: 3}, false},
+		"a wait for a limit":            {wire.Event{From: "kid", By: wire.Self, Waits: 3}, false},
+		"checks that failed":            {wire.Event{From: "kid", By: wire.Self, Faults: []wire.Fault{{}}}, false},
+		"what went on after it was cut": {wire.Event{By: "phone", Cut: wire.CutOff}, false},
+		"something else of Workmate":    {wire.Event{By: wire.Self}, false},
+	} {
+		w := atWork(t)
+		id := w.keeps("done a", "done b")
+		w.step(wire.Event{Kind: wire.Done})
+		w.list(name+", before", id, false)
+		x.ev.Text = "x"
+		w.next(x.ev)
+		w.list(name, id, x.shut)
+		msg := w.row().Last - 1
+		if !x.shut {
+			w.closes(name, msg, 0)
+			continue
+		}
+		w.closes(name, msg, id, "done a", "done b")
+		w.closes(name+", where its turn began", msg+1, id, "done a", "done b")
+		w.closes("another step", msg-1, 0)
+	}
+}
+
+// Only a message with which a turn begins makes it one line, and not the one that waits.
+func TestAMessageInATurnShutsNoList(t *testing.T) {
+	w := atWork(t)
+	id := w.keeps("busy a", "todo b")
+	first, second := wire.Event{Kind: wire.User, ID: "m1", Text: "also this"}, wire.Event{Kind: wire.User, ID: "m2", Text: "and that"}
+	w.step(first)
+	w.list("it waits", id, false)
+	w.step(wire.Event{Kind: wire.Got, ID: wire.Has + CommandID(first)}, wire.Event{Kind: wire.Read, ID: CommandID(first)})
+	w.list("the turn read it", id, false)
+	w.step(second, wire.Event{Kind: wire.Got, ID: wire.Has + CommandID(second)}, wire.Event{Kind: wire.Done})
+	w.list("the turn ended, and the next did not begin", id, false)
+	w.step(wire.Event{Kind: wire.Got, ID: CommandID(second), OK: true})
+	w.list("the next one began", id, true)
+
+	// One that was given back before its turn began nothing.
+	w = atWork(t)
+	id = w.keeps("busy a", "todo b")
+	w.step(wire.Event{Kind: wire.Done}, first, wire.Event{Kind: wire.Got, ID: wire.Has + CommandID(first), Src: "app", N: 1},
+		wire.Event{Kind: wire.Got, ID: CommandID(first), Src: "app", N: 2}, wire.Event{Kind: wire.Done, Text: "That folder is gone", Src: "app", N: 3})
+	w.list("no turn began", id, false)
+}
+
+// The app tells of the list and of its steps on two ways, so the list can be there first.
+func TestAListThatComesBeforeItsTurn(t *testing.T) {
+	w := atWork(t)
+	w.keeps("done old")
+	w.step(wire.Event{Kind: wire.Done})
+	msg := wire.Event{Kind: wire.User, ID: "m", Text: "next"}
+	w.step(msg)
+	id := w.keeps("busy a", "todo b")
+	w.step(wire.Event{Kind: wire.Got, ID: CommandID(msg), OK: true})
+	w.list("its turn began after it", id, false)
+	w.keeps("busy c")
+	w.list("kept again in that turn", id, false)
+}
+
+func TestAListThatGoesOn(t *testing.T) {
+	w := atWork(t)
+	id := w.keeps("done a", "busy b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "how is it going"})
+	first := w.row().Last - 1
+	w.closes("shut", first, id, "done a", "busy b")
+	w.keeps("done a", "done b")
+	w.list("it went on", id, false)
+	w.closes("it went on", first, 0)
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "now this"})
+	second := w.row().Last - 1
+	w.closes("the first message", first, 0)
+	w.closes("the second message", second, id, "done a", "done b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "and this"})
+	w.closes("it stays with the message that shut it", w.row().Last-1, 0)
+	two := w.keeps("busy p", "todo q")
+	w.closes("a new list leaves the line of the old one", second, id, "done a", "done b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "the last"})
+	w.closes("the line of the new one", w.row().Last-1, two, "busy p", "todo q")
+}
+
+// The list of a lead is the goal it works on, so it stays until all of it is done.
+func TestTheListOfALead(t *testing.T) {
+	w := atWork(t)
+	id, evs, err := w.s.Create(wire.Session{Title: "Lead", Computer: "pc", Folder: "/x", Role: wire.Lead}, "hello", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.id = id
+	w.step(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	list := w.keeps("done a", "stuck b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "how is it going"})
+	w.list("not finished", list, false)
+	w.keeps("done a", "done b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "thanks"})
+	w.list("finished", list, true)
+}
+
+func TestForWhichStepASubagentIs(t *testing.T) {
+	for _, x := range []struct {
+		list []string
+		want string
+	}{
+		{[]string{"done a", "busy b", "todo c"}, "b"},
+		{[]string{"busy a", "busy b"}, ""},
+		{[]string{"done a", "todo b"}, ""},
+		{nil, ""},
+	} {
+		w := atWork(t)
+		if x.list != nil {
+			w.keeps(x.list...)
+		}
+		w.step(tool("s", wire.Subagent, "Look"))
+		if got := w.now().Subs[0].For; got != x.want {
+			t.Errorf("with %q it is for %q, not %q", x.list, got, x.want)
+		}
+		w.keeps("done b", "busy c")
+		if got := w.now().Subs[0].For; got != x.want {
+			t.Errorf("with %q it is for %q after the next step, not %q", x.list, got, x.want)
+		}
+	}
+	// A list that is one line has no step of now.
+	w := atWork(t)
+	w.keeps("busy a", "todo b")
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "something else"})
+	w.step(tool("s", wire.Subagent, "Look"))
+	if got := w.now().Subs[0].For; got != "" {
+		t.Errorf("it is for %q of an old list", got)
+	}
+}

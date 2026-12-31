@@ -617,6 +617,13 @@ func TestWhatBreaksNothing(t *testing.T) {
 			c.happen(c.kid, well("I painted it.")...)
 			c.finds()
 		},
+		"a thread with a step that is stuck": func(c *calm) {
+			if _, err := c.s.store.Append(c.kid, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "x", State: "stuck"}}}); err != nil {
+				c.t.Fatal(err)
+			}
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
 		"a step that a person approved": func(c *calm) {
 			c.must("phone", "POST", "/api/sessions/"+c.kid+"/answer", map[string]any{"id": c.asks(c.kid, "ls"), "ok": true})
 			c.happen(c.kid, well("I painted it.")...)

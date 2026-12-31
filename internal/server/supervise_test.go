@@ -900,6 +900,60 @@ func TestALeadKeepsItsTasks(t *testing.T) {
 	}
 }
 
+// An ordinary session keeps its steps the same way, and gets nothing else of what a role can do.
+func TestAnOrdinarySessionKeepsItsList(t *testing.T) {
+	n, pc := supervisorNet(t)
+	chief := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	made, why := n.ask(wire.SupervisorAsk{Session: chief, Do: "start", Text: "paint the hall", Title: "Hall", OK: true})
+	if why != "" {
+		t.Fatal(why)
+	}
+	thread, own := n.started(made).ID, n.begin(pc, "/w", "o", "qwen", "")
+	for _, id := range []string{thread, own} {
+		// A newer app can give more with it than this server knows.
+		resp := n.request(t.Context(), "pc", "key", "POST", "/api/app/lead", json.RawMessage(`{"session":"`+id+`","do":"tasks","later":[1],"tasks":[{"text":"sand the plum door","state":"busy","since":5,"more":"x"},{"text":"two","state":"todo"}]}`))
+		resp.Body.Close()
+		x := n.session(id)
+		if resp.StatusCode != 200 || len(x.Tasks) != 2 || x.Tasks[0].Text != "sand the plum door" || x.Tasks[0].Since == 5 || x.List == nil || *x.List != (wire.List{ID: x.Last}) {
+			t.Fatalf("%s: %+v %+v", resp.Status, x.Tasks, x.List)
+		}
+		for _, list := range [][]wire.Task{{{Text: "x", State: "maybe"}}, {{State: "todo"}}, make([]wire.Task, maxTasks+1)} {
+			if _, why := n.ask(wire.SupervisorAsk{Session: id, Do: "tasks", Tasks: list}); why == "" {
+				t.Errorf("it keeps %+v", list)
+			}
+		}
+		for _, do := range []string{"look", "archived", "start", "manage", "folders", "step", "pr", "merge", "back", "state", "decide", "choice", "nothing", "read", "send", "stop", "archive", wire.AskKey, wire.AskPrivate, "", "other"} {
+			if got, why := n.ask(wire.SupervisorAsk{Session: id, Do: do, To: chief, Text: "x", Title: "x", OK: true}); why != "this session does not lead others" {
+				t.Errorf("%q: %+v %s", do, got, why)
+			}
+		}
+	}
+	if _, why := n.ask(wire.SupervisorAsk{Session: chief, Do: "tasks", Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why == "" || n.session(chief).List != nil {
+		t.Error("a coordinator keeps a list")
+	}
+
+	// The model of its coordinator sees none of it, also not after the end.
+	n.happen(thread, wire.Event{Kind: wire.Tool, ID: "k", Tool: "mcp__workmate__keep_tasks", Detail: `{"tasks":[{"text":"sand the plum door"}]}`}, wire.Event{Kind: wire.Result, ID: "k", OK: true, Text: "Kept."})
+	sees := func(when string) {
+		t.Helper()
+		for _, q := range []wire.SupervisorAsk{{Do: "look"}, {Do: "read", To: thread}, {Do: "back", Find: "plum"}} {
+			q.Session = chief
+			if got, why := n.ask(q); why != "" || strings.Contains(got.Text, "sand the") {
+				t.Errorf("%s, %s: %s %s", when, q.Do, got.Text, why)
+			}
+		}
+	}
+	sees("at work")
+	n.finish(thread, "The hall is done.")
+	if ev := n.last(chief); !strings.Contains(ev.Text, "The hall is done.") || strings.Contains(ev.Text, "sand the") || strings.Contains(ev.Text, "list of tasks") {
+		t.Errorf("the report: %+v", ev)
+	}
+	sees("at rest")
+	if _, why := n.ask(wire.SupervisorAsk{Session: thread, Do: "tasks", Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why != "this session is not at work" {
+		t.Errorf("at rest: %q", why)
+	}
+}
+
 func TestASupervisorDoesNotPassAQuestion(t *testing.T) {
 	n, pc := supervisorNet(t)
 	l := n.srv.linkOf(pc)

@@ -215,11 +215,6 @@ func threadFine(me, x wire.Session) bool {
 		x.Limit != nil || x.Cut || x.Parked || x.Compacting || x.Halter != "" || len(x.Undone) > 0 {
 		return false
 	}
-	for _, t := range x.Tasks {
-		if !slices.Contains([]string{"todo", "busy", "done"}, t.State) {
-			return false
-		}
-	}
 	return prsFine(x.PRs)
 }
 

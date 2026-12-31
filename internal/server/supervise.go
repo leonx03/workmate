@@ -41,7 +41,8 @@ const maxEnding, endingHead, endingTail = 2000, 1500, 400
 // supervise carries out what the agent of a supervisor asks. This is the wall
 // around such a session: whatever its model or its skill says, it reaches the
 // sessions in its own folder and the folders in it, on its own computer, and of
-// those only the ones where its own account may work.
+// those only the ones where its own account may work. A session without a role reaches none: it only
+// keeps its own list of steps here.
 func (s *Server) supervise(w http.ResponseWriter, r *http.Request, c caller) {
 	var q wire.SupervisorAsk
 	if !read(w, r, maxMessage, &q) {
@@ -49,7 +50,7 @@ func (s *Server) supervise(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	me, err := s.store.Session(q.Session)
 	l := s.linkOf(c.id)
-	if err != nil || me.Computer != c.id || me.Role == "" || l == nil {
+	if err != nil || me.Computer != c.id || me.Role == "" && q.Do != "tasks" || l == nil {
 		http.Error(w, "this session does not lead others", http.StatusForbidden)
 		return
 	}
@@ -1170,8 +1171,8 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 }
 
 func (s *Server) superviseTasks(me wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
-	if me.Role != wire.Lead {
-		return wire.SupervisorAnswer{}, errors.New("only a lead keeps a list of tasks")
+	if me.Role == wire.Coordinator {
+		return wire.SupervisorAnswer{}, errors.New("a coordinator keeps no list of tasks; its sessions do")
 	}
 	if len(q.Tasks) > maxTasks {
 		return wire.SupervisorAnswer{}, fmt.Errorf("at most %d tasks fit; put small ones together", maxTasks)
