@@ -322,13 +322,11 @@ func TestAFolderWithoutRulesOfItsOwn(t *testing.T) {
 // does wherever the folder turns out to be: from the folder around it, and from the folder itself, which has
 // no rules of its own. Nobody gets anything back by it, and the folders around both places stay as they are.
 func TestWhatIsTakenAwayWhileAKeptMoveWaits(t *testing.T) {
-	sideBySide(t)
 	for _, c := range []struct {
 		step          string
 		there, chosen bool // chosen: a person confirmed the setup. Before that a folder follows less
 	}{{"rules", false, true}, {"rules", false, false}, {"renamed", true, true}, {"renamed", true, false}, {"offer", true, true}} {
-		t.Run(c.step+map[bool]string{true: "-chosen", false: ""}[c.chosen], func(t *testing.T) {
-			t.Parallel()
+		sideBySide(t, c.step+map[bool]string{true: "-chosen", false: ""}[c.chosen], func(t *testing.T) {
 			x := newMover(t)
 			one, two := x.links("one"), x.links("two")
 			from, to := folder(t, one, "plain"), filepath.Join(two, "plain")
@@ -460,10 +458,8 @@ func TestAnOlderAppStopsAtAMoveToAnotherPlace(t *testing.T) {
 // The first app that knew another place kept a change of a folder without own rules only in those for the
 // new place. An app that goes on with its file loses nothing of that, wherever the folder ends.
 func TestAMoveThatAnEarlierAppBegan(t *testing.T) {
-	sideBySide(t)
 	for _, there := range []bool{true, false} {
-		t.Run(map[bool]string{true: "there", false: "stays"}[there], func(t *testing.T) {
-			t.Parallel()
+		sideBySide(t, map[bool]string{true: "there", false: "stays"}[there], func(t *testing.T) {
 			x := newMover(t)
 			one, two := x.links("one"), x.links("two")
 			from, to := folder(t, one, "plain"), filepath.Join(two, "plain")
@@ -522,7 +518,6 @@ func TestAMoveThatAnEarlierAppBegan(t *testing.T) {
 // what counted for it then, and nothing goes to GitHub from there. What is taken away after that counts
 // too, and nothing is linked again that a person unlinked.
 func TestAFolderAroundItIsUnlinkedWhileAMoveWaits(t *testing.T) {
-	sideBySide(t)
 	for _, c := range []struct {
 		name             string
 		new, own, keep   bool // the one around the new place; it has rules of its own; the choice
@@ -532,8 +527,7 @@ func TestAFolderAroundItIsUnlinkedWhileAMoveWaits(t *testing.T) {
 		{"new, follow", true, false, false, true, false, true}, {"new, and it stays", true, false, true, false, true, false},
 		{"old, keep", false, false, true, true, false, false}, {"old, and it stays", false, false, true, false, false, true},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
+		sideBySide(t, c.name, func(t *testing.T) {
 			x := newMover(t)
 			one, two := x.links("one"), x.links("two")
 			from, to := folder(t, one, "plain"), filepath.Join(two, "plain")
