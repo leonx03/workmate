@@ -298,6 +298,10 @@ func (r *run) news() string {
 	if len(missed) > 0 {
 		out = append(out, fmt.Sprintf(leftNow, listed(missed)))
 	}
+	if x := r.given.late; x != nil && len(out) == 0 { // alone, because Claude Code cuts what is too long
+		r.got(x)
+		return x.Text
+	}
 	return strings.Join(out, "\n\n")
 }
 

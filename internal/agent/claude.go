@@ -188,8 +188,11 @@ func (c *claude) wake() error {
 		return nil
 	}
 	c.greeted, c.brief = true, c.r.brief()
-	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
-		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}})
+	hooks := map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}
+	if c.r.host.GiveBack != nil {
+		hooks["SessionStart"] = []any{map[string]any{"matcher": "compact", "hookCallbackIds": []string{afterSummary}, "timeout": hookTime}}
+	}
+	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief, "hooks": hooks})
 }
 
 func (c *claude) begin(t turn) error {

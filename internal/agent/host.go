@@ -94,6 +94,10 @@ type Host struct {
 	Read  func(session, id string)
 	Back  func(session, id string)
 
+	// GiveBack gives what was asked of a session, for its agent after a summary of the
+	// conversation; see given.go. It ends with its context. Without it nothing is given.
+	GiveBack func(ctx context.Context, session string) (Again, error)
+
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
@@ -108,6 +112,8 @@ type Host struct {
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
+
+	GiveTime, GiveEvery time.Duration // the same, instead of giveTime and giveEvery
 
 	mu      sync.Mutex
 	all     map[string]*run
@@ -215,6 +221,7 @@ type Job struct {
 	Room    wire.Room // when to summarise
 	Local   bool      // the work stays on this computer: no push, no GitHub
 	Added   []File    // files that came with the message
+	Again   *Again    // what comes before the message, unless the agent got it since the last summary
 	Earlier string    // the folder with those of earlier messages, if there are any
 	Hidden  []string  // files and folders that the agent may not read; a name in it can be a pattern
 	Only    bool      // it works with Model and no other; that is its full name then. See only.go
@@ -278,6 +285,7 @@ type run struct {
 
 	gauge gauge
 	pause pausing
+	given giving
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
 	heard int64      // bytes of what the agent said that were handled; work guards this and the next two
 	deaf  bool       // nothing more is heard here: the agent said all, or another app goes on with it
@@ -760,6 +768,12 @@ func (r *run) begin(t *turn) error {
 			return notBegun{err}
 		}
 		t.text, t.before = before+t.text, before
+	}
+	if again := r.before(t); again != "" {
+		if t.before == "" {
+			again += itsMessage
+		}
+		t.text, t.before = again+t.text, again+t.before
 	}
 	r.laying = nil
 	if r.box != nil && t.job != nil && t.job.Files != nil { // a new sandbox has them already
