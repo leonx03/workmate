@@ -33,7 +33,7 @@ const (
 type message struct {
 	window windows.HWND
 	what   uint32
-	_      uintptr
+	with   uintptr
 	_      uintptr
 	_      uint32
 	x, y   int32

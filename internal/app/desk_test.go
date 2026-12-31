@@ -716,9 +716,11 @@ func TestOrdinaryKeepsItsCard(t *testing.T) {
 	c := newDesk(t)
 	c.begin(1, 10)
 	c.m.set(func() { c.m.cards = true })
+	wait := int64(0)
 	for i, s := range cardSteps() {
 		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s}})
-		eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+		eventually(t, "it waits for a click", func() bool { d := c.state(c.id); return d.State == wire.DeskReview && d.Wait > wait })
+		wait = c.state(c.id).Wait
 		c.press(c.id, wire.DeskSkip)
 		if got := get(t, out); !strings.Contains(got.text, skipped) {
 			t.Errorf("%v: %+v", s, got)
@@ -760,7 +762,7 @@ func TestHandsLookBeforeEachPiece(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			was := deskEye
-			deskEye = time.Hour // so it is not the look beside the typing that sees it
+			deskEye = 2 * time.Second // so it is not the look beside the typing that sees it first
 			defer func() { deskEye = was }()
 			r := newWide(t)
 			r.press(r.id, wire.DeskAll)

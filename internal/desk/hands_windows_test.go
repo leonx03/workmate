@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/jpeg"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -85,6 +86,8 @@ type paper struct {
 	t  *testing.T
 	w  windows.HWND
 	on *thread
+
+	turned atomic.Int32 // the wheel, as Windows counts
 }
 
 // newPaper makes one. A window that does not know of scales is drawn larger by Windows.
@@ -105,7 +108,12 @@ func newPaper(t *testing.T, at Rect, knows bool) *paper {
 		p.w = windows.HWND(w)
 		sendMessage.Call(w, 0x00c5, 1<<20, 0) // EM_SETLIMITTEXT
 		return nil
-	}, func(m *message) { translate.Call(uintptr(unsafe.Pointer(m))) }, func() { destroyWindow.Call(uintptr(p.w)) })
+	}, func(m *message) {
+		if m.what == 0x020a { // WM_MOUSEWHEEL
+			p.turned.Add(int32(int16(m.with >> 16)))
+		}
+		translate.Call(uintptr(unsafe.Pointer(m)))
+	}, func() { destroyWindow.Call(uintptr(p.w)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,9 +287,7 @@ func handsWork(t *testing.T, knows bool) {
 		t.Errorf("a picture of %d x %d of %+v", pic.Width, pic.Height, pic.Bounds)
 	}
 	t.Logf("a picture of %d x %d, %d bytes", pic.Width, pic.Height, len(pic.JPEG))
-	if s := shade(t, pic, mid[0], mid[1]); s < 200 {
-		t.Errorf("the white window has %d", s)
-	}
+	p.soon("the white window is in the picture", func() bool { return shade(t, sees(), mid[0], mid[1]) > 200 })
 	part, err := h.Closer(t.Context(), mid[0], mid[1])
 	if err != nil || part.Width != part.Bounds.Width || shade(t, part, mid[0], mid[1]) < 200 {
 		t.Errorf("a sharp part %d x %d of %+v: %v", part.Width, part.Height, part.Bounds, err)
@@ -341,10 +347,13 @@ func handsWork(t *testing.T, knows bool) {
 	}
 	line := func() uintptr { return p.asks(0x00ce, 0, 0) } // EM_GETFIRSTVISIBLELINE
 	does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: -3})
-	p.soon("it scrolls down", func() bool { return line() > 0 })
+	p.soon("three notches down", func() bool { return p.turned.Load() == -3*notch })
+	time.Sleep(100 * time.Millisecond)
 	at := line()
 	does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: 2})
-	p.soon("it scrolls up", func() bool { return line() < at })
+	p.soon("two notches up", func() bool { return p.turned.Load() == -notch })
+	time.Sleep(100 * time.Millisecond)
+	t.Logf("scrolled down to line %d, and up to line %d", at, line())
 	for _, spot := range [][2]int{{b.X, b.Y}, {b.X + b.Width - 1, b.Y + b.Height - 1}, {mid[0], mid[1]}} {
 		does(Step{Do: Move, X: spot[0], Y: spot[1]})
 		var now struct{ x, y int32 }
