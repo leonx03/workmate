@@ -10,11 +10,54 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // Aside is where something for a new folder is made, before it gets its place: in the
 // folder around it, so on the same disk, and where no session looks.
 func Aside(folder, name string) string { return filepath.Join(folder, Dir, name) }
+
+// straight says so if a folder of Workmate, or one in it on the way to path, is a link or
+// something else than a folder. Git goes on behind a link, so what it makes or removes would be
+// somewhere else. The folder that Dir is in can be a link, or lie behind one: a person chose
+// that. What is not there yet is fine.
+func straight(path string) error {
+	if err := straightTo(path); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); err == nil && !st.IsDir() {
+		return notStraight(path)
+	}
+	return nil
+}
+
+func notStraight(at string) error {
+	return fmt.Errorf("%s is a link or something else than a folder, so Workmate changes nothing there", at)
+}
+
+// straightTo is straight without path itself, for who removes what is there first.
+func straightTo(path string) error {
+	parts := []string{} // from Dir on
+	for at := filepath.Dir(path); ; at = filepath.Dir(at) {
+		if filepath.Dir(at) == at { // not in a folder of Workmate
+			return nil
+		}
+		parts = append(parts, at)
+		if filepath.Base(at) == Dir {
+			break
+		}
+	}
+	for _, at := range slices.Backward(parts) {
+		if st, err := os.Lstat(at); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		} else if !st.IsDir() { // on Windows, a junction is none either
+			return notStraight(at)
+		}
+	}
+	return nil
+}
 
 // Move gives a folder that was made aside its place, in one step. It writes over nothing,
 // also not over an empty folder.

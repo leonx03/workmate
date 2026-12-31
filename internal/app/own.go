@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -155,34 +154,63 @@ func baseOf(dir string) (string, error) {
 	return "", err
 }
 
-var errDetour = errors.New("this is a link or something else, and no folder")
-
-// plainWay says whether each folder on the way from base to dir is a folder itself, and no
-// link, with dir and without base. With made it makes those that are not there, so nothing is
-// made behind a link either. It looks at each one, because on Windows some links do not show
-// in the real path.
-func plainWay(base, dir string, made bool) error {
+// openWay opens a folder below base, and no link in its place or on the way there. With made it
+// makes the folders that are not there. What is done in it stays in that very folder, also if
+// something else gets its name meanwhile. base itself can be a link, or lie behind one.
+func openWay(base, dir string, made bool) (*os.Root, error) {
 	rel, err := filepath.Rel(base, dir)
-	if err != nil || !filepath.IsLocal(rel) || rel == "." {
-		return errDetour
+	if err != nil {
+		return nil, err
+	} else if !filepath.IsLocal(rel) || rel == "." {
+		return nil, errAway
 	}
-	at := base
+	at, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
 	for _, name := range strings.Split(rel, string(filepath.Separator)) {
-		at = filepath.Join(at, name)
-		st, err := os.Lstat(at)
-		if made && errors.Is(err, fs.ErrNotExist) {
-			if err := os.Mkdir(at, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
-			}
-			st, err = os.Lstat(at)
-		}
+		in, err := openReal(at, name, made)
+		at.Close()
 		if err != nil {
-			return err
-		} else if linked(st.Mode()) || !st.IsDir() {
-			return errDetour
+			return nil, err
+		}
+		at = in
+	}
+	return at, nil
+}
+
+// likeIn gives what is in a folder and has such a name.
+func likeIn(in *os.Root, name string) (list []string) {
+	all, _ := fs.ReadDir(in.FS(), ".")
+	for _, x := range all {
+		if is, _ := filepath.Match(name, x.Name()); is {
+			list = append(list, x.Name())
 		}
 	}
-	return nil
+	return list
+}
+
+// dropTree removes what has this name in a folder, with all that is in it, also if a folder
+// there is read-only. It follows no links.
+func dropTree(in *os.Root, name string) error {
+	unlock(in, name)
+	return in.RemoveAll(name)
+}
+
+// unlock lets this user remove what is in a folder, and in those in it.
+func unlock(in *os.Root, name string) {
+	if st, err := in.Lstat(name); err != nil || !st.IsDir() {
+		return
+	}
+	in.Chmod(name, 0o700) // before what is in it is read
+	sub, err := openReal(in, name, false)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+	for _, x := range likeIn(sub, "*") {
+		unlock(sub, x)
+	}
 }
 
 func linked(m os.FileMode) bool { return m&(os.ModeSymlink|os.ModeIrregular) != 0 }

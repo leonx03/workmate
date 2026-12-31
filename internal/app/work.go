@@ -831,7 +831,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if linked {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			if err := dropTree(dir + sharedExt); err != nil {
+			if err := dropGiven(w.Folder, c.Session); err != nil {
 				log.Printf("files that a deleted session was given stay: %v", err)
 				later = true
 			}

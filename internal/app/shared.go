@@ -183,27 +183,37 @@ var plainExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,5}$`)
 // between that and base, the folder that a person chose. A link with the name of the file is
 // replaced, not followed.
 func keepAt(base, dir, name string, from io.Reader) error {
-	return keepWith(base, dir, name, func(out *os.File) error { _, err := io.Copy(out, from); return err })
+	in, err := openKept(base, dir)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return keepIn(in, name, func(out *os.File) error { _, err := io.Copy(out, from); return err })
+}
+
+// openKept opens the folder for such a file, and makes it if it is not there.
+func openKept(base, dir string) (*os.Root, error) {
+	in, err := openWay(base, dir, true)
+	if errors.Is(err, errAway) {
+		err = errors.New("the folder for shared files is a link to another one")
+	}
+	return in, err
 }
 
 const newFile = ".new-*" // of what is not whole yet
 
-// keepWith is keepAt for who writes the file in more than one step.
-func keepWith(base, dir, name string, write func(*os.File) error) error {
-	if err := plainWay(base, dir, true); errors.Is(err, errDetour) {
-		return errors.New("the folder for shared files is a link to another one")
-	} else if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, newFile)
+// keepIn is keepAt for who has the folder open, and writes the file in more than one step.
+func keepIn(in *os.Root, name string, write func(*os.File) error) error {
+	temp := strings.Replace(newFile, "*", store.NewID(), 1)
+	f, err := in.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer in.Remove(temp)
 	if err := errors.Join(write(f), f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, name))
+	return in.Rename(temp, name)
 }
 
 func (a *App) shareFile(ctx context.Context, session string, w work, file, name, folder string) (string, error) {

@@ -166,44 +166,49 @@ func (r *roomy) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// sweepAdded removes what a crash left of files on their way to a sandbox.
-func (a *App) sweepAdded() {
-	own, _ := baseOf(a.opt.Dir)
-	for _, dir := range pathsLike(own, addedTemp) {
-		if _, now := a.adding.Load(dir); now { // that can take hours
-			continue
-		}
-		if st, err := os.Lstat(dir); err == nil && time.Since(st.ModTime()) > time.Hour {
-			os.RemoveAll(dir)
-		}
+// ownRoot opens the folder of the app, and gives its real path.
+func (a *App) ownRoot() (string, *os.Root, error) {
+	own, err := baseOf(a.opt.Dir)
+	if err != nil {
+		return "", nil, err
 	}
+	home, err := os.OpenRoot(own)
+	return own, home, err
 }
 
-// pathsLike are the paths of what is in a folder and has such a name. It is not filepath.Glob,
-// which also takes a [ in the path of the folder itself for a pattern.
-func pathsLike(dir, name string) (list []string) {
-	all, _ := os.ReadDir(dir)
-	for _, x := range all {
-		if is, _ := filepath.Match(name, x.Name()); is {
-			list = append(list, filepath.Join(dir, x.Name()))
+// sweepAdded removes what a crash left of files on their way to a sandbox.
+func (a *App) sweepAdded() {
+	own, home, err := a.ownRoot()
+	if err != nil {
+		return
+	}
+	defer home.Close()
+	for _, name := range likeIn(home, addedTemp) {
+		if _, now := a.adding.Load(filepath.Join(own, name)); now { // that can take hours
+			continue
+		}
+		if st, err := home.Lstat(name); err == nil && time.Since(st.ModTime()) > time.Hour {
+			home.RemoveAll(name)
 		}
 	}
-	return list
 }
 
 // dropHalves removes what a crash left of files that came in, when the app starts. A whole
 // file stays, and so does one that comes in by now.
 func (a *App) dropHalves() {
 	// These are in the folder of the app, and nothing is on its way before it connects.
-	own, _ := baseOf(a.opt.Dir)
-	for _, dir := range pathsLike(own, addedTemp) {
-		if plainWay(own, dir, false) == nil { // of a link only that itself goes
-			for _, at := range pathsLike(dir, "*") {
-				a.dropHalf(own, at)
-				os.Remove(at) // only if nothing is left in it
+	if own, home, err := a.ownRoot(); err == nil {
+		for _, name := range likeIn(home, addedTemp) {
+			if in, err := openReal(home, name, false); err == nil { // of a link only that itself goes
+				for _, x := range likeIn(in, "*") {
+					a.dropHalf(own, filepath.Join(own, name, x))
+					in.Remove(x) // only if nothing is left in it
+				}
+				in.Close()
 			}
+			home.Remove(name)
 		}
-		os.Remove(dir)
+		home.Close()
 	}
 	a.works.mu.Lock()
 	all := map[string]work{}
@@ -231,16 +236,18 @@ func (a *App) dropHalves() {
 // dropHalf removes what is not whole in the folder of one file, unless that comes in now.
 // base is as in keepAt.
 func (a *App) dropHalf(base, at string) {
-	if plainWay(base, at, false) != nil { // a link leads elsewhere
+	in, err := openWay(base, at, false)
+	if err != nil { // such as a link, which leads elsewhere
 		return
 	}
-	left := pathsLike(at, newFile)
+	defer in.Close()
+	left := likeIn(in, newFile)
 	if _, now := a.adding.Load(at); now { // looked at after the list, so what began since is not in that
 		return
 	}
 	for _, half := range left {
-		if st, err := os.Lstat(half); err == nil && st.Mode().IsRegular() {
-			os.Remove(half)
+		if st, err := in.Lstat(half); err == nil && st.Mode().IsRegular() {
+			in.Remove(half)
 		}
 	}
 }
@@ -255,10 +262,15 @@ func (a *App) fetchAdded(ctx context.Context, session, base, dir string, f wire.
 	at := filepath.Join(dir, f.ID)
 	a.adding.Store(at, true)
 	defer a.adding.Delete(at)
-	err := keepWith(base, at, f.Name, func(out *os.File) error {
-		for _, old := range pathsLike(at, newFile) { // of a start that broke off
-			if old != out.Name() {
-				os.Remove(old)
+	in, err := openKept(base, at)
+	if err != nil {
+		return x, err
+	}
+	defer in.Close()
+	err = keepIn(in, f.Name, func(out *os.File) error {
+		for _, old := range likeIn(in, newFile) { // of a start that broke off
+			if old != filepath.Base(out.Name()) {
+				in.Remove(old)
 			}
 		}
 		far, most, tries := int64(0), int64(0), 0
@@ -282,21 +294,21 @@ func (a *App) fetchAdded(ctx context.Context, session, base, dir string, f wire.
 	}
 	x.Path = filepath.Join(at, f.Name)
 	x.Local = x.Path
-	in, err := os.Open(x.Path)
+	whole, err := in.Open(f.Name)
 	if err != nil {
 		return x, err
 	}
-	defer in.Close()
-	st, err := in.Stat()
+	defer whole.Close()
+	st, err := whole.Stat()
 	if err != nil {
 		return x, err
 	}
 	if x.Size = st.Size(); x.Size != f.Size {
-		os.Remove(x.Path)
+		in.Remove(f.Name)
 		return x, errors.New("it is not complete")
 	}
 	head := make([]byte, 512)
-	n, _ := io.ReadFull(in, head)
+	n, _ := io.ReadFull(whole, head)
 	x.Type = wire.ImageType(head[:n])
 	return x, nil
 }
@@ -384,33 +396,46 @@ func (a *App) dropAdded(ctx context.Context, session string, w work) error {
 	} else if err != nil {
 		return err
 	}
-	if err := plainWay(filepath.Dir(filepath.Dir(dir)), dir, false); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if errors.Is(err, errDetour) {
-		return errors.New("the folder for added files is a link to another one")
-	} else if err != nil {
-		return err
+	mark, err := markIn(filepath.Dir(filepath.Dir(dir)), false)
+	if err != nil {
+		return notKept(err)
+	}
+	defer mark.Close()
+	in, err := openReal(mark, filepath.Base(dir), false)
+	if err != nil {
+		return notKept(err)
 	}
 	problems := []error{}
 	for _, id := range w.Added {
 		if goodID.MatchString(id) {
-			problems = append(problems, dropTree(filepath.Join(dir, id)))
+			problems = append(problems, dropTree(in, id))
 		}
 	}
-	os.Remove(dir) // only if nothing is left in it
+	in.Close()
+	mark.Remove(filepath.Base(dir)) // only if nothing is left in it
 	return errors.Join(problems...)
 }
 
-// dropTree removes a folder and what is in it, also if a folder there is
-// read-only. It follows no links.
-func dropTree(dir string) error {
-	filepath.WalkDir(dir, func(at string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			os.Chmod(at, 0o700) // before what is in it is read
-		}
+// dropGiven removes all files that a session was given in a linked folder.
+func dropGiven(folder, session string) error {
+	mark, err := markIn(folder, false)
+	if err != nil {
+		return notKept(err)
+	}
+	defer mark.Close()
+	name, _ := ownBranch(session)
+	return dropTree(mark, name+sharedExt)
+}
+
+// notKept says why the folder with the files of a session does not open. If it is not there,
+// nothing has to go.
+func notKept(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	})
-	return os.RemoveAll(dir)
+	} else if errors.Is(err, errAway) {
+		return errors.New("the folder for added files is a link to another one")
+	}
+	return err
 }
 
 func (a *App) putAdded(ctx context.Context, b *box.Box, x agent.File) error {

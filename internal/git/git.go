@@ -259,6 +259,9 @@ func Worktree(ctx context.Context, folder, path, branch string, known func() Kno
 // WorktreeFrom is Worktree, with another commit to start at.
 func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known func() Known, hide ...string) (string, error) {
 	defer turn(folder)()
+	if err := straight(path); err != nil {
+		return "", err
+	}
 	if half(path) { // nobody makes it now, for that needs the turn
 		if err := putAside(path); err != nil {
 			return "", err
@@ -300,6 +303,9 @@ var ErrWork = errors.New("there is work here that is not committed and pushed")
 // branch or was pushed. Files that git ignores do not count as work. Known is as for
 // Worktree.
 func Remove(ctx context.Context, folder, path, branch string, known func() Known) error {
+	if err := straight(path); err != nil {
+		return err
+	}
 	Mend(ctx, folder, known, path) // if it cannot, git says below what is wrong
 	defer turn(folder)()
 	elsewhere := func(name string) error {
