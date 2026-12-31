@@ -336,6 +336,9 @@ func TestWideEndsHoweverItIsStopped(t *testing.T) {
 	const window, phone, keys = "the window", "a phone", "the keyboard"
 	try := func(way, from, at string, linked bool) {
 		name := fmt.Sprintf("%s, %s, from %s, with a server %v", way, at, from, linked)
+		c.a.memory.mu.Lock()
+		clear(c.a.memory.fresh) // else many agents in a short time wait for memory
+		c.a.memory.mu.Unlock()
 		r.id = c.session(c.phone, c.a, c.dir, "c")
 		defer c.a.opt.Agent.Stop(r.id)
 		c.press(r.id, wire.DeskAll)
