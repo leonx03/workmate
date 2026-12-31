@@ -1,0 +1,76 @@
+package store
+
+import (
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Question is a message that counts as what was asked of a session.
+type Question struct {
+	wire.Event
+	Led  bool // the session that leads this one wrote it, and no person
+	Open bool // its turn did not end, so the agent was at work on it
+}
+
+// Stamp is a time as an agent reads it with a message, in UTC.
+func Stamp(at int64) string { return time.UnixMilli(at).UTC().Format("2006-01-02 15:04") }
+
+// Questions gives what was asked of a session before a step, from old to new: the messages of a
+// person, and the tasks of the session that leads it. Not what Workmate wrote itself, not what the
+// agent did not get, and not the steps in skip. Of a message that was sent again only the last counts.
+func (s *Store) Questions(id string, before int64, skip ...int64) (list []Question, err error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	never := s.Never(id)
+	ses.mu.Lock()
+	open := ses.working()
+	for _, p := range ses.pending {
+		never[p.Seq] = true
+	}
+	ses.mu.Unlock()
+	err = s.Walk(id, func(ev wire.Event) {
+		if ev.Seq >= before || never[ev.Seq] || slices.Contains(skip, ev.Seq) || !asks(ev) {
+			return
+		}
+		if ev.Again > 0 {
+			list = slices.DeleteFunc(list, func(q Question) bool { return q.Seq == ev.Again })
+		}
+		list = append(list, Question{Event: ev, Led: ev.From != "", Open: open[ev.Seq]})
+	})
+	return list, err
+}
+
+// asks reports whether a step has words of a person, or of the session that leads this one. A press
+// has none, and neither has what goes on with a turn.
+func asks(ev wire.Event) bool {
+	switch ev.Kind {
+	case wire.User:
+		return ev.Cut == "" && ev.Pressed == "" && !ev.ByWorkmate()
+	case wire.Compact: // what has to stay
+		return ev.Text != ""
+	}
+	return false
+}
+
+// working gives the messages of the turn that goes on, or that was cut off and goes on later.
+func (s *session) working() map[int64]bool {
+	out := map[int64]bool{}
+	for _, b := range []*begun{s.now, s.cut} {
+		if b == nil || b.tells {
+			continue
+		}
+		for _, p := range append(b.earlier(), b) {
+			out[p.seq] = true
+			for _, j := range p.joined {
+				out[j.msg.Seq] = true
+			}
+		}
+	}
+	maps.DeleteFunc(out, func(seq int64, _ bool) bool { return seq == 0 })
+	return out
+}

@@ -939,15 +939,22 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	return recalled{text: strings.TrimSpace(head + decided + choices + state + threads + open + spoken), along: len(last) + len(older), left: left}
 }
 
-// anewRow is the row on the page about a conversation that begins anew: what was kept.
-// The step agent begins it, and is one of these.
-func (s *Server) anewRow(me wire.Session, evs []wire.Event, agent wire.Event) wire.Event {
+// beganWith is the message of the turn that goes on, also if that begins with these steps, which are
+// not kept yet.
+func (s *Server) beganWith(me wire.Session, evs []wire.Event) wire.Event {
 	msg := s.store.Begun(me.ID)
 	for _, p := range s.store.Pending(me.ID) {
 		if store.ForAgent(p.Kind) && slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Got && ev.ID == store.CommandID(p) }) {
 			msg = p
 		}
 	}
+	return msg
+}
+
+// anewRow is the row on the page about a conversation that begins anew: what was kept.
+// The step agent begins it, and is one of these.
+func (s *Server) anewRow(me wire.Session, evs []wire.Event, agent wire.Event) wire.Event {
+	msg := s.beganWith(me, evs)
 	if msg.Seq == 0 {
 		msg = wire.Event{Seq: me.Last + 1, Account: agent.Account, Model: me.Model, Own: me.Own}
 	}

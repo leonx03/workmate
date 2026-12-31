@@ -1990,6 +1990,7 @@ function step(e) {
   case 'shared': return fileCard(e);
   case 'quiet': if (e.quiet) ses.quiet.set(e.quiet.last, e); return null; // the turn that ended there has nothing for the user
   case 'compacted': return cutLine(e);
+  case 'gaveback': ses.cut = after; return gaveLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
   case 'got': ses.cut = after; ses.flow.push({seq: e.seq, got: e.id}); return hasPlace(e); // the turn of that message begins
@@ -3281,7 +3282,7 @@ function foldSteps(log, past) {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given, .gave')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   const [last, now] = lately(all);
@@ -4108,6 +4109,12 @@ function cutLine(e) {
   new ResizeObserver(() => { if (text.classList.contains('short')) more.hidden = text.scrollHeight <= text.clientHeight + 1 }).observe(text);
   d.append(text, more);
   return d;
+}
+// gaveLine says that the agent got again what was asked, and shows exactly the text that it got.
+function gaveLine(e) {
+  const id = ses.id, what = el('span'), rest = e.ok ? ' was given back' + (e.more ? ` · with ${many(e.more, 'later message')}` : '') : ' was not given back yet' + (e.why ? ': ' + e.why : '');
+  const [b, box] = folded('', '', '', ...honest(e.text || '')); b.children[2].remove(); b.children[1].append(what, rest); box.tabIndex = 0;
+  return named(el('div', {class: 'ln went by gave'}, ...(e.ok ? [b, box] : [el('div', {class: 'sm dim'}, what, rest)])), () => { what.textContent = rowOf(id)?.role === 'coordinator' ? 'What it keeps' : e.from ? 'The task' : 'Your question' });
 }
 function gauge(id) {
   let s = {}, open = false, said = '', count = ''; // what was typed stays while this conversation is open

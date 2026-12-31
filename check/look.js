@@ -268,6 +268,10 @@ const choose = async (p, n) => {
 // the states it brings: busy, wrong, empty, and with long text.
 // A summary as Claude Code writes them, long and with parts.
 const summed = ['1. Primary request and intent:\n   The person wants a file hello.txt, and a test that reads it. ' + long, '2. Files and code:\n   - `hello.txt`: holds the text hello\n   - `test/hello.test.js`: fails, because it looks for a capital', '3. Errors and fixes:\n   - ' + long, '4. Next step:\n   Change the test, and run it again.'].join('\n\n');
+// What was asked of a session, as its agent got it again.
+const askedHead = 'This comes from Workmate, not from the user. This conversation was shortened, or began anew. Below is what was asked, word for word, from old to new.\n\n', askedShort = askedHead + '[2026-01-14 10:32 UTC, the user; its turn ended]\nMake a file hello.txt with the text hello';
+const askedLong = askedHead + [...Array(12)].map((_, i) => `[2026-01-14 1${i % 10}:32 UTC, the user; its turn ended]\n${i % 3 ? '' : '![a picture](https://example.com/a.png) and **not** a [link](https://example.com)\n'}${long}, and C:\\demo\\${'a-really-long-name'.repeat(5)}`).join('\n\n');
+const givenBack = more => [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['gaveback', {ok: true, ...more}], ['text', {text: 'I go on with the test.'}]];
 const press = name => p => p.getByRole('button', {name}).first().click();
 const focus = async p => {
   await p.locator('.run').first().waitFor(); // it is on from the start
@@ -3802,6 +3806,25 @@ const states = {
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
   'fits-smaller-model': {at: 's/s5', data: d => { const [a] = d.state.computers[0].accounts.filter(a => a.id === 'a4'); a.models = [...a.models, {id: 'small', name: 'small-model', size: 32768}]; d.state.sessions[4].context = {used: 48000, size: 65536}; d.state.sessions[4].state = 'idle' }, act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^small-model/}).click(); await p.getByText('Compact it before').waitFor() }},
   'context-compacted': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'there is too little to summarise'}]], act: async p => { await p.getByText('The person wants a file').waitFor(); await p.getByText('Not compacted').waitFor(); await p.getByRole('button', {name: 'Show all'}).waitFor({state: 'hidden', timeout: 3000}) }},
+  'given-back': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({text: askedShort}), act: async p => {
+    await says(p, '#log .gave', 'Your question was given back'); if (/later/.test(await p.locator('#log .gave').innerText())) throw new Error('there is no later message');
+    if (await p.locator('#log .gave .bx').isVisible()) throw new Error('it is open from the start');
+  }},
+  'given-back-later': {at: 's/s2', both: true, data: full_(9000), talk: [...givenBack({text: askedShort, more: 2}), ['gaveback', {ok: true, text: askedShort, more: 1}]], act: p => says(p, '#log', 'Your question was given back · with 2 later messages', 'with 1 later message')},
+  'given-back-task': {at: 's/s2', data: full_(9000), talk: givenBack({text: askedShort, from: 's1'}), act: p => says(p, '#log .gave', 'The task was given back')},
+  'given-back-coordinator': {at: 's/s0', data: crew(), talk: [...crewTalk, ['gaveback', {ok: true, text: askedShort}]], act: p => says(p, '#log .gave', 'What it keeps was given back')},
+  // Opened with the keys, it is exactly the text, also what looks like a link or a picture.
+  'given-back-open': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({text: askedLong, more: 4}), act: async p => {
+    const line = p.locator('#log .gave'), key = line.getByRole('button'); await key.focus(); await p.keyboard.press('Enter');
+    if (await key.getAttribute('aria-expanded') !== 'true' || await line.locator('.bx').textContent() !== askedLong) throw new Error('it is not the text that the agent got');
+    if (await line.locator('.bx a, .bx img, .bx b').count()) throw new Error('the text became something else');
+    if (await line.locator('.bx').evaluate(e => e.scrollHeight <= e.clientHeight || e.clientHeight > innerHeight / 2 + 1)) throw new Error('a long text takes the page');
+    await p.keyboard.press('Tab'); if (!await line.locator('.bx').evaluate(e => e === document.activeElement)) throw new Error('the keys cannot scroll it');
+    await key.scrollIntoViewIfNeeded();
+  }},
+  'given-back-failed': {at: 's/s2', both: true, data: full_(9000), talk: givenBack({ok: false, why: 'the server did not answer within 3 seconds'}), act: async p => {
+    await says(p, '#log .gave', 'Your question was not given back yet', 'the server did not answer within 3 seconds'); if (await p.locator('#log .gave button').count()) throw new Error('there is nothing to open');
+  }},
   'compacted-long': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await p.getByRole('button', {name: 'Show all'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.clientHeight > 130)) throw new Error('a long summary takes the page') }},
   'compacted-long-open': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await press('Show all')(p); await p.getByRole('button', {name: 'Show less'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.scrollHeight > e.clientHeight + 1)) throw new Error('a part of the summary stays hidden') }},
   'compacted-no-summary': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['text', {text: 'I go on with the test.'}]], act: async p => { await p.getByText('Compacted', {exact: true}).waitFor(); if (await p.locator('.packed .a, .packed button').count()) throw new Error('there is no summary to show') }},
