@@ -43,6 +43,7 @@ func (o *oneProgram) Raise(desk.Program) (desk.Window, error) { return editor, n
 func (o *oneProgram) Used() time.Time                         { return time.Time{} }
 func (o *oneProgram) Now() time.Time                          { return time.Now() }
 func (o *oneProgram) Person() (app.DeskPerson, error)         { return nobody{make(chan struct{})}, nil }
+func (o *oneProgram) Sign() (app.DeskSign, error)             { return nil, errors.New("no sign") }
 func (o *oneProgram) Start(context.Context) (app.DeskDriver, error) {
 	return &oneDriver{o: o, gone: make(chan struct{})}, nil
 }

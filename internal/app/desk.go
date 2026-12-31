@@ -73,6 +73,13 @@ type Desk interface {
 	Used() time.Time // when the mouse or keyboard was last used, also by DeskDive; zero if nobody knows
 	Now() time.Time
 	Person() (DeskPerson, error) // begins to notice a person
+	Sign() (DeskSign, error)     // a line of text at the top of the screen, in no picture
+}
+
+// DeskSign tells who sits there that a session uses the computer.
+type DeskSign interface {
+	Say(text string)
+	Close()
 }
 
 // DeskPerson tells of a person at the mouse or keyboard, and not of what a program does there.
@@ -118,6 +125,13 @@ func (d realDesk) Person() (DeskPerson, error) {
 	}
 	return p, nil
 }
+func (d realDesk) Sign() (DeskSign, error) {
+	s, err := desk.NewSign()
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
 
 // desks keeps who uses the desktop. One session at a time does.
 type desks struct {
@@ -133,10 +147,11 @@ type desks struct {
 	waits  map[string]*waiter // sessions that wait for the desktop
 	fetch  string             // what is wrong with DeskDive, or busy while it is fetched
 	views  map[string]*view
-	ended  map[string]int     // turns of each session, because a yes is for one
-	yes    map[string][]grant // what a person approved for some hours, or for the rest of a session; never on disk
-	shuts  map[string]*task   // the last task of a session, while its driver closes
-	wait   int64              // number of the last wait for a person
+	ended  map[string]int         // turns of each session, because a yes is for one
+	yes    map[string][]grant     // what a person approved for some hours, or for the rest of a session; never on disk
+	shuts  map[string]*task       // the last task of a session, while its driver closes
+	wait   int64                  // number of the last wait for a person
+	notNow map[string][]desk.Step // nobody clicked for these, so a session does not try them again in its turn
 }
 
 // waitsAnew gives the next number of a wait for a person. It goes by the time, so that
@@ -319,7 +334,6 @@ type task struct {
 	since  time.Time    // when that began
 	went   time.Time    // the last touch of a person that was known when it went on by itself
 	doing  desk.Step    // that DeskDive has, or had last
-	notNow []desk.Step  // nobody clicked for these, so they are not done again
 	mutes  int          // times in a row that DeskDive gave no answer
 	stucks int          // times in a row that steps changed nothing
 	whole  desk.Picture // the last one of a whole screen
@@ -863,6 +877,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		d.mu.Unlock()
 		go a.tend(t, deskLone)
 		go a.escapes(t)
+		go a.signs(t)
 		got := a.deskSteps(t, nil)
 		if got.OK && t.wide.Load() {
 			got.Text = "The user lets this session use the computer. " + got.Text
@@ -1108,6 +1123,16 @@ func (a *App) drop(x DeskDriver) {
 	}
 }
 
+// leaves keeps a step that nobody clicked for, until the turn is over.
+func (d *desks) leaves(session string, s desk.Step) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.notNow == nil {
+		d.notNow = map[string][]desk.Step{}
+	}
+	d.notNow[session] = append(d.notNow[session], s)
+}
+
 // deskTurn is called when a turn of a session ended, or a person stops it. What
 // was approved ends with it, before a next turn can begin. The agent waits and
 // has its lock held, so all that needs more than the lock of desks goes on by
@@ -1122,6 +1147,7 @@ func (a *App) deskTurn(session string, halted bool) {
 		d.ended = map[string]int{}
 	}
 	d.ended[session]++
+	delete(d.notNow, session)
 	if halted {
 		delete(d.yes, session)
 		a.restLocked(session)
@@ -2005,6 +2031,61 @@ func (a *App) escapes(t *task) {
 	}
 }
 
+const (
+	signTwice = " Press Escape twice to stop."
+	signUses  = "Workmate uses this computer." + signTwice
+	signBusy  = "Workmate waits while you use this computer." + signTwice
+	signAlone = "Workmate waits for the connection with the server." + signTwice
+	signWaits = "Workmate waits until you let it go on."
+	signCard  = "Workmate waits for your click on the card of DeskDive." + signTwice
+)
+
+// signs shows on the screen itself that a task uses it, as long as there is one, and in a pause
+// when it goes on. A task goes on without a sign if that cannot be shown.
+func (a *App) signs(t *task) {
+	s, err := a.opt.Desk.Sign()
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	for last := ""; ; {
+		if text := a.signSays(t); text != last {
+			s.Say(text)
+			last = text
+		}
+		select {
+		case <-t.done:
+			return
+		case <-time.After(deskPace / 4):
+		}
+	}
+}
+
+func (a *App) signSays(t *task) string {
+	now := wire.Desktop{}
+	a.desks.mu.Lock()
+	if v := a.desks.views[t.session]; v != nil {
+		now = v.now
+	}
+	a.desks.mu.Unlock()
+	switch {
+	case now.Itself && now.Back > 0:
+		if n := (now.Back - time.Now().UnixMilli() + 999) / 1000; n > 1 {
+			return fmt.Sprintf("Workmate goes on in %d seconds.", n) + signTwice
+		}
+		return "Workmate goes on in 1 second." + signTwice
+	case now.Itself && a.alone(t):
+		return signAlone
+	case now.Itself:
+		return signBusy
+	case now.State == wire.DeskReview:
+		return signCard
+	case now.State == wire.DeskPaused || now.State == wire.DeskStuck:
+		return signWaits
+	}
+	return signUses
+}
+
 // yielded waits until a task may go on whose step has ended without an answer of DeskDive, or
 // that hold does not let go on after a break, or that somebody came to while another DeskDive
 // started. Nothing of it can happen meanwhile. The connection can be gone, so the page hears of
@@ -2460,7 +2541,10 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 		}
 		t.front = front
 	}
-	if slices.ContainsFunc(t.notNow, do.Same) {
+	a.desks.mu.Lock()
+	not := slices.ContainsFunc(a.desks.notNow[t.session], do.Same)
+	a.desks.mu.Unlock()
+	if not {
 		return errNotNow
 	}
 	t.doing = do
@@ -2691,7 +2775,8 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			}
 			if goes = due && now == h.State; goes {
 				if h.State == desk.Expired {
-					t.notNow, note = append(t.notNow, t.doing), leaveIt
+					note = leaveIt
+					a.desks.leaves(t.session, t.doing)
 				}
 				break
 			}

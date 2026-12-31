@@ -86,6 +86,8 @@ func (c *carded) Person() (DeskPerson, error) {
 	return c.who, nil
 }
 
+func (c *carded) Sign() (DeskSign, error) { return nil, errors.New("no sign") }
+
 // somebody is a person at the computer, as far as the test says.
 type somebody struct {
 	mu     sync.Mutex
