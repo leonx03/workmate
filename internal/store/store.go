@@ -82,7 +82,9 @@ type session struct {
 	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
 	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
 	told   map[wire.Fault]bool
-	parts  parts // which steps are of a subagent
+	checks map[pull]checks       // of its pull requests, as they were last
+	knows  map[wire.Checked]bool // of a lead: the ends of checks that it was told of
+	parts  parts                 // which steps are of a subagent
 	kept   Kept
 	left   []LeftOut        // the steps that nobody answered in time
 	anew   int64            // place since which those count for vain
@@ -361,6 +363,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.told[f] = true
 		}
+		for _, c := range ev.Checks {
+			if s.knows == nil {
+				s.knows = map[wire.Checked]bool{}
+			}
+			s.knows[c] = true
+		}
 		for i := range s.lands {
 			s.lands[i].told = s.lands[i].told || slices.Contains(ev.Lands, s.lands[i].ID)
 		}
@@ -599,6 +607,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
+		s.checks, _ = checksOf(s.checks, ev.PRs)
+		for _, c := range ev.Checks {
+			x := s.checks[pull{c.Repo, c.Number}]
+			x.news = true
+			s.checks[pull{c.Repo, c.Number}] = x
+		}
 	case wire.Landing:
 		if ev.Landing != nil {
 			s.land(*ev.Landing)
@@ -1215,6 +1229,7 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	seen := map[string]int64{}
 	once, over := map[string]bool{}, false
 	dealt := map[string]bool{}
+	checks := s.checks
 	for _, ev := range evs {
 		if ev.Src != "" {
 			if ev.N <= max(s.seen[ev.Src], seen[ev.Src]) {
@@ -1236,6 +1251,9 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 		}
 		if ev.At == 0 {
 			ev.At = time.Now().UnixMilli()
+		}
+		if ev.Kind == wire.PRs {
+			checks, ev.Checks = checksOf(checks, ev.PRs)
 		}
 		ev.Seq = 0
 		line, err := json.Marshal(ev)

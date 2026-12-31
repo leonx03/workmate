@@ -205,6 +205,9 @@ func roleTools(role string) []agent.Tool {
 var supervisorDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
 	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide", "leave_choice": "choice", "nothing_for_user": "nothing", "show_waiting": "waiting"}
 
+// noLink is what the server says to a lead while this computer connects again.
+const noLink = "this computer has no link to the server right now, so nothing was done; try again in a moment"
+
 func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
 		return a.merge(session, in)
@@ -253,9 +256,13 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
 		ask.Do, ask.Text = do, q.Search
 	}
+	goes := a.opt.Agent.During(session) // a list that is kept later would be one of the next turn
 	got, err := a.askAsSupervisor(ask)
-	for n := 0; do == "tasks" && n < 10 && err != nil && err.Error() == "this session is not at work"; n++ {
-		time.Sleep(200 * time.Millisecond) // the step with which the turn began goes another way, and can still come
+	// The step with which the turn began goes another way, and can still come. So can the link.
+	for n := 0; do == "tasks" && n < 10 && err != nil && (err.Error() == "this session is not at work" || err.Error() == noLink); n++ {
+		if time.Sleep(200 * time.Millisecond); !goes() {
+			break
+		}
 		got, err = a.askAsSupervisor(ask)
 	}
 	if err == nil && got.Ask != "" {
@@ -270,6 +277,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	if do == "tasks" && err != nil && err.Error() == "this session does not lead others" { // the same, and no error: the work is as good without it
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", true
+	}
+	if do == "tasks" && err != nil && err.Error() == noLink {
+		return "The list was not kept this time, because this computer has no link to the server right now. Go on with the work, and give the whole list again at your next step.", false
 	}
 	if do == "step" && err != nil && err.Error() == "unknown request" { // the same
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false

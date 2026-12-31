@@ -50,8 +50,12 @@ func (s *Server) supervise(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	me, err := s.store.Session(q.Session)
 	l := s.linkOf(c.id)
-	if err != nil || me.Computer != c.id || me.Role == "" && q.Do != "tasks" || l == nil {
+	if err != nil || me.Computer != c.id || me.Role == "" && q.Do != "tasks" {
 		http.Error(w, "this session does not lead others", http.StatusForbidden)
+		return
+	}
+	if l == nil { // the app knows these words, and an older one gives them to the model
+		http.Error(w, "this computer has no link to the server right now, so nothing was done; try again in a moment", http.StatusForbidden)
 		return
 	}
 	if me.State != wire.Running && me.State != wire.Asking {
@@ -1770,6 +1774,7 @@ func (s *Server) faults(computer string) {
 			s.tellFaults(x.Parent, l, piece)
 		}
 	}
+	s.tellChecks(l) // last, so that a coordinator hears of its lead what it did before
 }
 
 // reportWaits reports whether the end of the work of a session is still told later. If
@@ -1962,6 +1967,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	for _, p := range x.PRs { // the row says these
 		if f, is := p.Fault(); is {
 			ev.Faults = append(ev.Faults, f)
+		}
+		if c, is := p.Checked(); is && me.Role == wire.Lead { // not what ended while this waited
+			ev.Checks = append(ev.Checks, c)
 		}
 	}
 	return ev
