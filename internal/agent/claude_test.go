@@ -3,11 +3,14 @@ package agent
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -166,5 +169,97 @@ func TestInnerWordsStayInside(t *testing.T) {
 		if got := wire.Problem(text); got != want {
 			t.Errorf("%q gives %q, not %q", text, got, want)
 		}
+	}
+}
+
+// Only one list of steps: that of Workmate.
+func TestTheListsOfClaudeCodeAreOff(t *testing.T) {
+	for name, j := range map[string]Job{
+		"on the computer": {Account: Account{Kind: wire.Claude}},
+		"in a sandbox":    {Account: Account{Kind: wire.Claude}, Boxed: true, Box: &noPlace{}},
+		"an own model":    {Account: Account{Kind: wire.Own}},
+	} {
+		args := claudeArgs(j)
+		i := slices.Index(args, "--disallowedTools")
+		if i < 0 || i+1 == len(args) {
+			t.Fatalf("%s: %q", name, args)
+		}
+		off := strings.Split(args[i+1], ",")
+		for _, tool := range []string{"TodoWrite", "TaskCreate", "TaskGet", "TaskUpdate", "TaskList"} {
+			if !slices.Contains(off, tool) {
+				t.Errorf("%s: it has %s", name, tool)
+			}
+		}
+	}
+}
+
+// What a tool says of when to use it comes beside the notes, wherever the agent works.
+func TestTheBriefSaysWhenToUseATool(t *testing.T) {
+	list := []Tool{{Name: "push"}, {Name: "keep_tasks", Brief: "Keep the list."}}
+	for _, x := range []struct {
+		name string
+		r    *run
+		want string
+	}{
+		{"with notes", &run{host: &Host{}, tools: list, notes: "be kind"}, "Keep the list.\n\nbe kind"},
+		{"without notes", &run{host: &Host{}, tools: list}, "Keep the list."},
+		{"without the tool", &run{host: &Host{}, tools: list[:1], notes: "be kind"}, "be kind"},
+		{"in a sandbox", &run{host: &Host{}, tools: list, notes: "be kind", box: &noPlace{}}, boxNote + "\n\nKeep the list.\n\nbe kind"},
+		{"a private thread", &run{host: &Host{Private: true}, tools: list[:1], box: &noPlace{}}, privateNote},
+	} {
+		if got := x.r.brief(); got != x.want {
+			t.Errorf("%s: %q", x.name, got)
+		}
+	}
+}
+
+// A subagent would replace the list of its session.
+func TestASubagentKeepsNoList(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Asks)
+	called := make(chan string, 10)
+	x.h.Call = func(_, use, tool string, _ json.RawMessage) Reply {
+		called <- tool + " " + use
+		return Reply{Text: "Kept.", OK: true}
+	}
+	gets := func() string {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			x.r.mu.Lock()
+			got := x.answered()
+			x.r.mu.Unlock()
+			if strings.Contains(got, `"mcp_response"`) {
+				return got
+			}
+		}
+		t.Fatal("no answer")
+		return ""
+	}
+	const keep = ownTools + "keep_tasks"
+	x.says(use("1", "Agent", look), mayI("1", "Agent", look), began("a", "1", ""))
+	for id, helper := range map[string]string{"2": "a", "3": "nobody knows it"} {
+		x.says(by(hooked(id, keep, `{}`), helper, "1"))
+		x.r.mu.Lock()
+		x.answered()
+		x.r.mu.Unlock()
+		x.says(uses(id, "keep_tasks"))
+		if got := gets(); !strings.Contains(got, "Only the main agent keeps the list.") || !strings.Contains(got, `"isError":true`) {
+			t.Errorf("of %s: %s", helper, got)
+		}
+	}
+	x.says(by(hooked("4", ownTools+"push", `{}`), "a", "1"), uses("4", "push"))
+	gets()
+	x.says(hooked("5", keep, `{}`), uses("5", "keep_tasks"))
+	if got := gets(); !strings.Contains(got, "Kept.") {
+		t.Errorf("of the session itself: %s", got)
+	}
+	close(called)
+	if list := slices.Collect(func(yield func(string) bool) {
+		for s := range called {
+			if !yield(s) {
+				return
+			}
+		}
+	}); !slices.Equal(list, []string{"push 4", "keep_tasks 5"}) {
+		t.Errorf("carried out: %q", list)
 	}
 }

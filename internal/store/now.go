@@ -1,6 +1,8 @@
 package store
 
 import (
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -31,7 +33,11 @@ type doing struct {
 	batch int64  // place of the first of the subagents that run at the same time
 	tells bool   // the app says of which subagent a step is
 	said  string // the last answer
+	kept  bool   // the list of steps was kept in it
 }
+
+// going reports whether that turn goes on.
+func (d *doing) going() bool { return d.now != nil && d.now.Ended == 0 }
 
 type opened struct {
 	id, tool, text string
@@ -54,10 +60,15 @@ func (s *session) keepNow(ev wire.Event) {
 			d.now = &wire.Now{Since: d.now.Since}
 		} else {
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+			if msg := s.now.msg; !slices.ContainsFunc(s.back, func(b givenBack) bool { return b.msg.Seq == msg.Seq }) { // else no turn began
+				s.turnBegins(msg, ev.Seq, &s.did)
+			}
 		}
 	case wire.Read:
-		if began && (d.now == nil || d.now.Ended != 0) { // else it joined what the agent did by itself, and that goes on
+		if began && !d.going() { // else it joined what the agent did by itself, and that goes on
+			was := *d
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+			s.turnBegins(s.now.msg, ev.Seq, &was)
 		}
 	case wire.Text, wire.Tool:
 		if ev.Tool == wire.Self {
@@ -77,7 +88,7 @@ func (s *session) keepNow(ev wire.Event) {
 		} else if d.now == nil {
 			return
 		} else {
-			d.begin(ev)
+			d.begin(ev, s.stepNow())
 		}
 	case wire.Result:
 		d.result(ev)
@@ -102,7 +113,25 @@ func (s *session) keepNow(ev wire.Event) {
 	}
 }
 
-func (d *doing) begin(ev wire.Event) {
+// stepNow is the text of the step that is busy, if exactly one is.
+func (s *session) stepNow() string {
+	if s.sum.List == nil || s.sum.List.Shut {
+		return ""
+	}
+	text, n := "", 0
+	for _, t := range s.sum.Tasks {
+		if t.State == "busy" {
+			text, n = t.Text, n+1
+		}
+	}
+	if n != 1 {
+		return ""
+	}
+	return text
+}
+
+// begin takes a new step. During is the step of the list that is busy, for a subagent.
+func (d *doing) begin(ev wire.Event, during string) {
 	d.tells = d.tells || ev.Parent != ""
 	if ev.Tool != wire.Subagent || ev.Parent != "" { // one inside a subagent is a step of that
 		d.drop(ev.ID)
@@ -115,7 +144,7 @@ func (d *doing) begin(ev wire.Event) {
 	if d.running() == 0 {
 		d.batch = ev.Seq
 	}
-	d.subs = append(d.subs, wire.Sub{ID: ev.ID, Name: short(ev.Text, maxName), State: wire.SubRunning, Since: ev.At})
+	d.subs = append(d.subs, wire.Sub{ID: ev.ID, Name: short(ev.Text, maxName), State: wire.SubRunning, Since: ev.At, For: during})
 }
 
 func (d *doing) result(ev wire.Event) {
@@ -333,4 +362,83 @@ func timed(old, list []wire.Task, at int64) []wire.Task {
 		}
 	}
 	return list
+}
+
+// ---- The list of steps ----
+
+// shutList is a list that a message made one line: which one, and the place of the step with it.
+type shutList struct{ id, at int64 }
+
+// keepsList decides which list this is. It is the one of before if that was kept in this turn too, or
+// if they have a text in common. It goes by the steps alone, so it says the same when it reads them again.
+func (s *session) keepsList(ev wire.Event) {
+	list, old, d := s.sum.List, s.sum.Tasks, &s.does
+	s.sum.Tasks, s.listed = timed(old, ev.Tasks, ev.At), ev.Seq
+	if len(ev.Tasks) == 0 {
+		s.sum.Tasks, s.sum.List = nil, nil
+		return
+	}
+	going := d.going()
+	same := list != nil && (going && d.kept || slices.ContainsFunc(ev.Tasks, func(t wire.Task) bool {
+		return slices.ContainsFunc(old, func(o wire.Task) bool { return o.Text == t.Text })
+	}))
+	d.kept = d.kept || going
+	if !same {
+		s.sum.List = &wire.List{ID: ev.Seq}
+		return
+	}
+	maps.DeleteFunc(s.closed, func(_ int64, x shutList) bool { return x.id == list.ID })
+	s.sum.List = &wire.List{ID: list.ID}
+}
+
+// turnBegins makes the list one line if this message, with which a turn begins at a place, is one of a
+// person or of another session. Was is the turn before it. That of a lead that is not finished stays: it
+// is the goal that it works on.
+func (s *session) turnBegins(msg wire.Event, at int64, was *doing) {
+	list := s.sum.List
+	if list == nil {
+		return
+	}
+	if !was.going() && s.listed > s.ended { // it is of this turn: the app tells of both on two ways
+		s.does.kept = true
+		return
+	}
+	if list.Shut || msg.Kind != wire.User || msg.Cut != "" || msg.By == wire.Self || msg.ByWorkmate() ||
+		s.sum.Role == wire.Lead && slices.ContainsFunc(s.sum.Tasks, func(t wire.Task) bool { return t.State != "done" }) {
+		return
+	}
+	s.sum.List = &wire.List{ID: list.ID, Shut: true}
+	if s.closed == nil {
+		s.closed = map[int64]shutList{}
+	}
+	s.closed[msg.Seq], s.closed[at] = shutList{list.ID, s.listed}, shutList{list.ID, s.listed}
+}
+
+// Closes gives the list that a message made one line, as it was then, by the place of that message or
+// of the step with which its turn began. It gives nothing if there is none, or if that list went on.
+func (s *Store) Closes(id string, seq int64) (*wire.ShutList, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	x, is := ses.closed[seq]
+	if !is || ses.gone {
+		return nil, nil
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	evs, err := ses.read(f, nil, x.at-1, x.at)
+	if err != nil || len(evs) == 0 {
+		return nil, err
+	}
+	list := evs[0].Tasks
+	for i := range list { // what an app says of these does not count
+		list[i].Since, list[i].MS = 0, 0
+	}
+	return &wire.ShutList{ID: x.id, Tasks: list}, nil
 }

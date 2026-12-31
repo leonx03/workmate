@@ -33,7 +33,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
-	Tasks   = "tasks"   // the task list of a lead, all of it each time
+	Tasks   = "tasks"   // the list of steps of a session, all of it each time
 	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
@@ -465,6 +465,10 @@ type Event struct {
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
 	Fine bool `json:"fine,omitempty"`
 
+	// Closes is of the message that made a list of steps one line, and of the Got or Read with which its
+	// turn began. The server adds it when it gives that step to a page, and never keeps it.
+	Closes *ShutList `json:"closes,omitempty"`
+
 	More  int      `json:"more,omitempty"`  // of a GaveBack
 	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
 	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
@@ -572,6 +576,7 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Lead, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	List       *List    `json:"list,omitempty"`     // which list Tasks is, if there is one; never changed, only replaced
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
@@ -705,7 +710,20 @@ func RoleName(role string) string {
 	return role
 }
 
-// Task is one step to the goal of a lead.
+// List says which list of steps a session has. The agent gives the whole list each time; the server
+// decides whether that is the same one.
+type List struct {
+	ID   int64 `json:"id"`             // Seq of the step that kept it first
+	Shut bool  `json:"shut,omitempty"` // a message came after it, so a page shows it as one line
+}
+
+// ShutList is a list of steps as it was when a message made it one line.
+type ShutList struct {
+	ID    int64  `json:"id"` // as in List
+	Tasks []Task `json:"tasks"`
+}
+
+// Task is one step of the work of a session, as its agent says it.
 type Task struct {
 	Text  string `json:"text"`
 	Done  string `json:"done,omitempty"` // how to see that it is finished

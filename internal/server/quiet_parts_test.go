@@ -92,7 +92,7 @@ func TestEachPartOfTheRuleOnATurn(t *testing.T) {
 func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 	me := wire.Session{ID: "b", Role: wire.Coordinator}
 	thread := func() wire.Session {
-		return wire.Session{ID: "k", State: wire.Idle, Asker: "b", Ended: 9, Tasks: []wire.Task{{State: "todo"}, {State: "busy"}, {State: "done"}},
+		return wire.Session{ID: "k", State: wire.Idle, Asker: "b", Ended: 9, Tasks: []wire.Task{{State: "todo"}, {State: "busy"}, {State: "done"}, {State: "stuck"}},
 			PRs: []wire.PR{{State: wire.Draft}, {State: wire.Review, Checks: wire.ChecksRunning}, {State: wire.Approved, Checks: wire.ChecksPassed, Merge: wire.MergeReady}, {State: wire.Merged}}}
 	}
 	if !threadFine(me, thread()) {
@@ -114,7 +114,6 @@ func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 		"put away":                      func(x *wire.Session) { x.Archived = true },
 		"stopped":                       func(x *wire.Session) { x.Halter = "phone" },
 		"a message that was not done":   func(x *wire.Session) { x.Undone = []wire.Undone{{}} },
-		"a task that is stuck":          func(x *wire.Session) { x.Tasks[0].State = "stuck" },
 		"a pull request that is closed": func(x *wire.Session) { x.PRs[0].State = wire.Closed },
 		"checks that failed":            func(x *wire.Session) { x.PRs[1].Checks = wire.ChecksFailed },
 		"a conflict":                    func(x *wire.Session) { x.PRs[2].Merge = "conflict" },

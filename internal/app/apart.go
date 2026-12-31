@@ -519,7 +519,7 @@ func (a *App) ofAnother(path, linked string) error {
 
 // apartTools are those of Workmate that do not need a linked folder. A new tool is not
 // one of them by itself.
-var apartTools = []string{"show_setup", "read_outside", "read_note", computerTool.Name, deskTool.Name, adminTool.Name}
+var apartTools = []string{"show_setup", "read_outside", "read_note", keeping.Name, computerTool.Name, deskTool.Name, adminTool.Name}
 
 func noTool(tool string) string {
 	switch tool {
