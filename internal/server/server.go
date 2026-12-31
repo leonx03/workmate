@@ -888,12 +888,12 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	fresh, err := s.newSession(l, wire.Session{ID: id, Role: q.Role, Place: where, Apart: q.Apart, Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Effort: q.Effort}, acc.Kind, q.Text, c.name, files)
 	if err != nil {
-		s.backFiles(c, files)
+		s.backFiles(c, id, files)
 		refuse(w, err)
 		return
 	}
 	if !fresh { // it came twice at the same time
-		s.dropFiles(files)
+		s.dropFiles(id, files)
 	}
 	reply(w, map[string]string{"id": id})
 }
@@ -1111,6 +1111,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		if err := s.mayReply(q.Via, id); err != nil {
 			return nil, err
 		}
+		if !s.added.has(id, with) { // the same message came twice, and the other one was refused and took them back
+			return nil, refusal{http.StatusBadRequest, errNoFile.Error()}
+		}
 		text, to := q.Text, again.Answers
 		if q.Answers != "" {
 			next := sum
@@ -1122,12 +1125,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
 	}()
 	if err != nil {
-		s.backFiles(c, brought)
+		s.backFiles(c, id, brought)
 		refuse(w, wentOn(err))
 		return
 	}
 	if evs == nil { // it came twice at the same time
-		s.dropFiles(brought)
+		s.dropFiles(id, brought)
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)

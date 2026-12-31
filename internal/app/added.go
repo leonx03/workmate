@@ -94,7 +94,10 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		x, err := a.fetchAdded(ctx, c.Session, dir, f)
 		if err == nil && c.Place == wire.Sandbox {
 			x.Path = boxShared + f.ID + "/" + f.Name
-			err = putAdded(ctx, in, x)
+			err = a.putAdded(ctx, in, x)
+		}
+		if short := (*store.Short)(nil); errors.As(err, &short) {
+			return nil, done, a.tooFull(short)
 		}
 		if store.Full(err) || err != nil && strings.Contains(err.Error(), "No space left on device") { // the second is from the sandbox
 			err = errors.New("The disk is full; make room first.")
@@ -116,26 +119,123 @@ func (a *App) diskFits(c wire.Command, need int64) error {
 	if c.Place == wire.Sandbox {
 		dir = a.opt.Dir
 	}
-	look := a.diskOf
-	if look == nil {
-		look = store.DiskOf
-	}
-	if err := store.Fits(look, dir, need); err != nil {
-		return fmt.Errorf("the files of this message did not reach the agent, so it did not start. The disk of %s %w, and send this again", a.Config().Name, err)
+	if err := a.roomFor(dir, need); err != nil {
+		return a.tooFull(err)
 	}
 	return nil
 }
 
+func (a *App) tooFull(err error) error {
+	return fmt.Errorf("the files of this message did not reach the agent, so it did not start. The disk of %s %w, and send this again", a.Config().Name, err)
+}
+
+func (a *App) roomFor(dir string, need int64) error {
+	look := a.diskOf
+	if look == nil {
+		look = store.DiskOf
+	}
+	return store.Fits(look, dir, need)
+}
+
+const stretch = 16 << 20 // of a file, before the disk is looked at again
+
+// roomy looks at the disk before each stretch of a file, because something else can fill it
+// meanwhile, such as the files of another message.
+type roomy struct {
+	io.Reader
+	fits func(need int64) error
+	rest int64 // of the file
+	next int64 // of the stretch
+	full error // why it stopped
+}
+
+func (r *roomy) Read(p []byte) (int, error) {
+	if r.next <= 0 && r.rest > 0 {
+		r.next = min(r.rest, stretch)
+		if r.full = r.fits(r.next); r.full != nil {
+			return 0, r.full
+		}
+	}
+	if r.next > 0 && int64(len(p)) > r.next {
+		p = p[:r.next]
+	}
+	n, err := r.Reader.Read(p)
+	r.next, r.rest = r.next-int64(n), r.rest-int64(n)
+	return n, err
+}
+
 // sweepAdded removes what a crash left of files on their way to a sandbox.
 func (a *App) sweepAdded() {
-	left, _ := filepath.Glob(filepath.Join(a.opt.Dir, addedTemp))
-	for _, dir := range left {
+	for _, dir := range pathsLike(a.opt.Dir, addedTemp) {
 		real, err := filepath.EvalSymlinks(dir)
 		if _, now := a.adding.Load(real); err != nil || now { // that can take hours
 			continue
 		}
 		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour {
 			os.RemoveAll(dir)
+		}
+	}
+}
+
+// pathsLike are the paths of what is in a folder and has such a name. It is not filepath.Glob,
+// which also takes a [ in the path of the folder itself for a pattern.
+func pathsLike(dir, name string) (list []string) {
+	all, _ := os.ReadDir(dir)
+	for _, x := range all {
+		if is, _ := filepath.Match(name, x.Name()); is {
+			list = append(list, filepath.Join(dir, x.Name()))
+		}
+	}
+	return list
+}
+
+// dropHalves removes what a crash left of files that came in, when the app starts. A whole
+// file stays, and so does one that comes in by now.
+func (a *App) dropHalves() {
+	// These are in the folder of the app, and nothing is on its way before it connects.
+	own, _ := filepath.EvalSymlinks(a.opt.Dir)
+	for _, dir := range pathsLike(own, addedTemp) {
+		for _, at := range pathsLike(dir, "*") {
+			a.dropHalf(at)
+			os.Remove(at) // only if nothing is left in it
+		}
+		os.Remove(dir)
+	}
+	a.works.mu.Lock()
+	all := map[string]work{}
+	for id, w := range a.works.all {
+		if w != nil && w.Folder != "" && w.Place != wire.Sandbox && len(w.Added) > 0 {
+			all[id] = *w
+		}
+	}
+	a.works.mu.Unlock()
+	go func() { // a linked folder can be on a disk that does not answer
+		for id, w := range all {
+			dir, err := takenAt(w.Folder, id)
+			if err != nil {
+				continue
+			}
+			for _, f := range w.Added {
+				if goodID.MatchString(f) {
+					a.dropHalf(filepath.Join(dir, f))
+				}
+			}
+		}
+	}()
+}
+
+// dropHalf removes what is not whole in the folder of one file, unless that comes in now.
+func (a *App) dropHalf(at string) {
+	if real, err := filepath.EvalSymlinks(at); err != nil || real != at { // a link leads elsewhere
+		return
+	}
+	left := pathsLike(at, newFile)
+	if _, now := a.adding.Load(at); now { // looked at after the list, so what began since is not in that
+		return
+	}
+	for _, half := range left {
+		if st, err := os.Lstat(half); err == nil && st.Mode().IsRegular() {
+			os.Remove(half)
 		}
 	}
 }
@@ -148,9 +248,10 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 		return x, errors.New("this name cannot be used here")
 	}
 	at := filepath.Join(dir, f.ID)
+	a.adding.Store(at, true)
+	defer a.adding.Delete(at)
 	err := keepWith(at, f.Name, func(out *os.File) error {
-		half, _ := filepath.Glob(filepath.Join(at, newFile)) // of a start that broke off
-		for _, old := range half {
+		for _, old := range pathsLike(at, newFile) { // of a start that broke off
 			if old != out.Name() {
 				os.Remove(old)
 			}
@@ -234,7 +335,7 @@ func (a *App) tryAdded(ctx context.Context, session string, out *os.File, from i
 		return from, false, err
 	}
 	body := &heard{from: io.LimitReader(resp.Body, f.Size-from+1), quiet: quiet}
-	n, err := io.Copy(out, body)
+	n, err := io.Copy(out, &roomy{Reader: body, rest: f.Size - from, fits: func(need int64) error { return a.roomFor(filepath.Dir(out.Name()), need) }})
 	if from += n; body.broke && from == f.Size { // it broke after the last byte
 		return from, false, nil
 	}
@@ -305,7 +406,7 @@ func dropTree(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-func putAdded(ctx context.Context, b *box.Box, x agent.File) error {
+func (a *App) putAdded(ctx context.Context, b *box.Box, x agent.File) error {
 	if b == nil {
 		return errors.New("the sandbox of this session is gone")
 	}
@@ -318,7 +419,12 @@ func putAdded(ctx context.Context, b *box.Box, x agent.File) error {
 	defer cancel()
 	quiet := time.AfterFunc(fileTime, cancel) // of no byte that goes in, whatever the size
 	defer quiet.Stop()
-	return b.PutWhole(ctx, path.Dir(x.Path), path.Base(x.Path), x.Size, flowing{in, quiet})
+	from := &roomy{Reader: flowing{in, quiet}, rest: x.Size, fits: func(need int64) error { return a.roomFor(filepath.Dir(x.Local), need) }}
+	err = b.PutWhole(ctx, path.Dir(x.Path), path.Base(x.Path), x.Size, from)
+	if from.full != nil { // the sandbox only knows that the rest did not come
+		return from.full
+	}
+	return err
 }
 
 // flowing begins the time of a timer again at each part that is read.
