@@ -104,12 +104,13 @@ func (g *going) marks(has bool) {
 	g.task.marked = has
 }
 
-// anew makes that Hands began just now, so what a person did before that is no reason to pause.
+// anew makes that Hands began right after the last touch, so that is no reason to pause. It does
+// not take the time of now: on Windows that can be the same as of the touch, and then it counts.
 func (g *going) anew() {
 	g.task.mu.Lock()
 	defer g.task.mu.Unlock()
 	d := g.task.driver.(breakHands)
-	d.from = time.Now()
+	d.from = d.who.Last().Add(1)
 	g.task.driver = d
 }
 
