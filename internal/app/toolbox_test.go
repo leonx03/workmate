@@ -154,10 +154,9 @@ func (x *tooled) yes(v toolbox.View, r toolbox.Rules) {
 // starts begins a session in the sandbox, that is at work after this.
 func (x *tooled) starts(account, text string) {
 	x.t.Helper()
-	pc := x.srv.Devices()[slices.IndexFunc(x.srv.Devices(), func(d wire.Device) bool { return d.Computer })].ID
 	var made struct{ ID string }
 	eventually(x.t, "a session begins", func() bool {
-		code, _ := x.do(x.phone, "POST", "/api/sessions", map[string]string{"computer": pc, "folder": x.work, "account": account, "model": "big", "place": wire.Sandbox, "text": text}, &made)
+		code, _ := x.do(x.phone, "POST", "/api/sessions", map[string]string{"computer": x.app.ownID(), "folder": x.work, "account": account, "model": "big", "place": wire.Sandbox, "text": text}, &made)
 		return code == 200
 	})
 	x.id = made.ID

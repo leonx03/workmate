@@ -23,6 +23,8 @@ type other struct {
 	*presses
 	app *App
 	id  string
+
+	stop func() // it is off from then on
 }
 
 func (p *presses) laptop() other {
@@ -33,8 +35,8 @@ func (p *presses) laptop() other {
 	ok(p.t, err)
 	a.boxes.ready = true // no Docker
 	a.keep(func(c *Config) { c.Name = "laptop" })
-	p.run(a)
-	return other{p, a, a.ownID()}
+	stop := p.run(a)
+	return other{p, a, a.ownID(), stop}
 }
 
 // does is what it asks of the server, as its window would or as a program there could.
@@ -53,6 +55,25 @@ func (o other) does(method, path string, body, out any) (int, string) {
 		}
 	}
 	return code, string(text)
+}
+
+// adds signs in at the service from there, and gives the tool as it is then.
+func (o other) adds(name string) (v toolbox.View) {
+	o.t.Helper()
+	var begun struct{ Page string }
+	ask := func(path string, body, out any) {
+		o.t.Helper()
+		if code, text := o.does("POST", path, body, out); code != 200 {
+			o.t.Fatal(path, code, text)
+		}
+	}
+	ask("/api/tools", map[string]string{"address": o.made.Address(), "name": name}, &v)
+	ask("/api/tools/"+v.ID+"/begin", map[string]string{"back": "http://127.0.0.1:34567/tools/back"}, &begun)
+	to, err := o.made.Agree(begun.Page)
+	ok(o.t, err)
+	q := to.Query()
+	ask("/api/tools/finish", map[string]string{"state": q.Get("state"), "code": q.Get("code"), "iss": q.Get("iss")}, &v)
+	return v
 }
 
 // sets changes the first tool from there, and gives it as it is then.
@@ -379,6 +400,68 @@ func TestTheFileOfThisComputer(t *testing.T) {
 		if b, _ := os.ReadFile(h.path); string(b) != x.text {
 			t.Errorf("%s: only reading wrote it", name)
 		}
+	}
+}
+
+// A tool that was added on one computer works on a second one after a yes there: without signing in
+// again, while the first one is off, and also after the sign-in renewed itself three times.
+func TestASecondComputerUsesATool(t *testing.T) {
+	p := newPresses(t)
+	o := p.laptop()
+	r := rulesOf(o.adds("Notes"))
+	r.Computers = []string{o.id, p.app.ownID()}
+	v := p.page().Tools[0].View
+	for _, a := range v.Actions {
+		if a.Name == "make_note" {
+			r.Actions[a.Sum] = toolbox.Each
+		}
+	}
+	r.Seen = v.Seq
+	if code, text := o.does("POST", "/api/tools/"+v.ID, r, &v); code != 200 {
+		t.Fatal(code, text)
+	}
+	o.stop()
+
+	// Nothing here before the yes, and then the same tool, without a page of the service.
+	if got := p.isHere(); got.Is != toolbox.IsWaits {
+		t.Fatalf("%+v", got)
+	}
+	p.starts("c", "think")
+	if n := p.atHand(unchanged); n != 0 {
+		t.Errorf("%d actions without a yes", n)
+	}
+	p.says200("/app/tools/"+v.ID+"/here", shownAs(v))
+	p.listed(2)
+	if len(p.pages) != 0 {
+		t.Error("it opened the page of the service")
+	}
+	got := p.uses(seeks, `{"words":"tea"}`)
+	p.says(p.asked(1), true)
+	if r := p.hears(got); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	for i := range 3 {
+		p.made.Expire()
+		if r := p.hears(p.uses(seeks, `{"words":"tea"}`)); r.OK || !strings.Contains(r.Text, "you can try once more") {
+			t.Fatalf("with a sign-in that is over: %+v", r) // no call goes a second time by itself
+		}
+		if r := p.hears(p.uses(seeks, `{"words":"tea"}`)); !r.OK || p.made.Renewals() != i+1 {
+			t.Fatalf("after renewal %d: %+v, %d", i+1, r, p.made.Renewals())
+		}
+	}
+	got = p.uses("notes__make_note", `{"title":"a","text":"b"}`)
+	p.says(p.asked(2), true)
+	if r := p.hears(got); !r.OK {
+		t.Errorf("%+v", r)
+	}
+	p.calls(5)
+
+	// The other one changes nothing by being linked away.
+	if code, text := p.do(p.phone, "DELETE", "/api/devices/"+o.id, nil, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	if r := p.hears(p.uses(seeks, `{"words":"milk"}`)); !r.OK {
+		t.Errorf("without the computer that added it: %+v", r)
 	}
 }
 
