@@ -671,6 +671,29 @@ func TestWhoApprovesACard(t *testing.T) {
 	if c := next(); c.Text != wire.DeskStop {
 		t.Errorf("one that was refused goes there too: %+v", c)
 	}
+	skip := func(wait int64) map[string]any { return map[string]any{"do": wire.DeskSkip, "wait": wait} }
+	for _, wait := range []int64{0, 8, 10} { // one that was meant for another step
+		if got := n.do("phone", "", "POST", web, skip(wait)); got != 409 {
+			t.Errorf("a Skip of wait %d: %d", wait, got)
+		}
+	}
+	if got := n.do("phone", "", "POST", web, skip(9)); got != 204 {
+		t.Errorf("a Skip: %d", got)
+	}
+	if c := next(); c.Text != wire.DeskSkip || c.About != 9 {
+		t.Errorf("after a Skip the computer gets %+v", c)
+	}
+	n.do("pc", "key", "POST", app, wire.Desktop{State: wire.DeskReview, Program: "Notes", Run: 5, Wait: 9}) // the card of DeskDive
+	for wait, want := range map[int64]int{0: 204, 8: 409, 9: 204} {                                         // a page of before names none there
+		if got := n.do("phone", "", "POST", web, skip(wait)); got != want {
+			t.Errorf("a Skip of the card of DeskDive, wait %d: %d", wait, got)
+		} else if got != 204 {
+			continue
+		}
+		if c := next(); c.Text != wire.DeskSkip || c.About != 9 {
+			t.Errorf("after a Skip of that card the computer gets %+v", c)
+		}
+	}
 	for name, now := range map[string]wire.Desktop{
 		"at work":                 {State: wire.DeskLive, Wait: 9, Type: text},
 		"a pause":                 {State: wire.DeskPaused, Wait: 9, Press: "Enter"},

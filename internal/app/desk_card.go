@@ -160,10 +160,7 @@ func (a *App) waitsForYes(t *task, s deskStep, saw desk.Picture) (got stepWord, 
 		select {
 		case got = <-c.to:
 			return got, nil
-		case word := <-t.poke: // a Go on is no yes
-			if word == wire.DeskSkip {
-				return stepWord{word: word, breaks: t.breaksNow()}, nil
-			}
+		case <-t.poke: // a Go on is no yes, and what is about this step comes the other way
 		case <-t.done:
 			return got, a.whyEnded(t)
 		case <-time.After(deskPace / 2):

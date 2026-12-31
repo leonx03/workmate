@@ -676,7 +676,7 @@ func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
 		Do   string
-		Wait int64 // of DeskApprove: the wait that the page showed
+		Wait int64 // of DeskApprove and DeskSkip: the wait that the page showed
 	}
 	if !read(w, r, 1<<10, &q) {
 		return
@@ -710,6 +710,12 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	now := s.desks.list()[sum.ID]
+	// A Skip is for the step that they saw, and not for one that came after it.
+	if q.Do == wire.DeskSkip && q.Wait != now.Wait && (q.Wait != 0 || now.Press+now.Type != "") {
+		http.Error(w, errOtherStep, http.StatusConflict)
+		return
+	}
 	l := s.linkOf(sum.Computer)
 	if l == nil && q.Do == wire.DeskStop && s.deskDrop(sum.ID) { // it waits for that computer
 		w.WriteHeader(http.StatusNoContent)
@@ -724,7 +730,7 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(s.desks.list()[sum.ID], q.Do)})
+	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(now, q.Do)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -747,6 +753,8 @@ func (s *Server) mayGiveAll(c caller, sum wire.Session) error {
 	return nil
 }
 
+const errOtherStep = "this step does not wait for you any more. Look what is there now"
+
 // mayApproveStep says why a person may not approve the step that waits from here now, if so. It
 // has to be the one that they saw. A window tells its own app here too.
 func (s *Server) mayApproveStep(c caller, sum wire.Session, wait int64) error {
@@ -759,7 +767,7 @@ func (s *Server) mayApproveStep(c caller, sum wire.Session, wait int64) error {
 	case s.linkOf(sum.Computer) == nil:
 		return refusal{http.StatusConflict, "this computer is not reachable"}
 	case now.State != wire.DeskReview || now.Press+now.Type == "" || wait == 0 || now.Wait != wait:
-		return refusal{http.StatusConflict, "this step does not wait for you any more. Look what is there now"}
+		return refusal{http.StatusConflict, errOtherStep}
 	}
 	return nil
 }

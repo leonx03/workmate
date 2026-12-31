@@ -191,6 +191,10 @@ func TestCardIsForOneStep(t *testing.T) {
 	if code := c.yes(first.Wait); code != 409 {
 		t.Errorf("the yes of before: %d", code)
 	}
+	if code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/desk", map[string]any{"do": wire.DeskSkip, "wait": first.Wait}, nil); code != 409 {
+		t.Errorf("a Skip of before: %d", code)
+	}
+	c.a.deskWord(c.id, wire.DeskSkip, first.Wait)
 	c.a.deskWord(c.id, wire.DeskApprove, first.Wait)
 	c.stays("the yes of before", out, 1)
 	c.yes(second.Wait)

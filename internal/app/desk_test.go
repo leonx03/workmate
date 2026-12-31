@@ -364,7 +364,7 @@ func (c *deskCase) state(session string) (d wire.Desktop) {
 
 func (c *deskCase) press(session, do string) {
 	c.t.Helper()
-	if code, text := c.do(c.phone, "POST", "/api/sessions/"+session+"/desk", map[string]string{"do": do}, nil); code != 204 {
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+session+"/desk", map[string]any{"do": do, "wait": c.state(session).Wait}, nil); code != 204 {
 		c.t.Fatal(do, code, text)
 	}
 }

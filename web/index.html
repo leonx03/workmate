@@ -2712,10 +2712,10 @@ function deskCard() {
   box.fill = () => {
     const d = deskOf(id), s = rowOf(id); if (!d || !s) return;
     const here = APP && s.computer === me.id, may = me.mayApprove && !me.window, using = DESK.includes(d.state);
-    const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone(), step = waitsYes(d), yes = step && (may || here);
+    const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: what === 'skip' ? answersStep(id, what, d.wait) : tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone(), step = waitsYes(d), yes = step && (may || here);
     title.textContent = deskSays(id);
     box.classList.toggle('waits', d.state !== 'live');
-    const now = JSON.stringify([d.state, step && [d.wait, d.press, d.type], d.missed, d.card, d.by, d.wide, here, may, d.by && rowOf(d.by)?.title, d.itself, (d.itself || d.state === 'ended') && d.now]);
+    const now = JSON.stringify([d.state, d.wait, step && [d.press, d.type], d.missed, d.card, d.by, d.wide, here, may, d.by && rowOf(d.by)?.title, d.itself, (d.itself || d.state === 'ended') && d.now]);
     if (now !== said) {
       said = now;
       const lines = step && d.type ? d.type.split('\n') : [];

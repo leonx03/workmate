@@ -1498,6 +1498,9 @@ func (a *App) deskWord(session, word string, about int64) {
 			offer(x.take, true)
 		}
 	case wire.DeskResume, wire.DeskSkip:
+		if word == wire.DeskSkip && a.answersStep(session, word, about, false) == nil {
+			return
+		}
 		d.mu.Lock()
 		v := d.views[session]
 		mine := about == 0 || v != nil && v.now.Wait == about
