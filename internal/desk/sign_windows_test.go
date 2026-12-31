@@ -67,6 +67,12 @@ func TestWindowsSign(t *testing.T) {
 	if w, err := At(x, y); err != nil || w.ID != below || w.Process != uint32(os.Getpid()) {
 		t.Errorf("the window at that place is %+v: %v", w, err)
 	}
+	const long = "Workmate waits for your click on the card of DeskDive. Press Escape twice to stop."
+	s.Say(long)
+	in("it has room for a longer text", func() bool {
+		b := look(s.window).Bounds
+		return text() == long && b.Width >= min(int(textWidth(long, 0))+2, int(screen)) && b.Width > signWide
+	})
 	if windows.GetForegroundWindow() != front {
 		t.Error("another window came to the front")
 	}

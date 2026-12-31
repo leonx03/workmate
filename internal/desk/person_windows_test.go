@@ -123,12 +123,18 @@ func TestWindowsPerson(t *testing.T) {
 	at = time.Now()
 	sends(t, keyPress(f24, false), keyPress(f24, true))
 	in("what did not come by counts as a person", func() bool { return p.Last().After(at.Add(-lateBy)) })
-	in("it listens anew", func() bool {
+	anew := func() bool {
 		at := time.Now()
 		sends(t, keyPress(f24, false), keyPress(f24, true))
 		time.Sleep(2 * lateBy)
 		return came(p, at)
-	})
+	}
+	in("it listens anew", anew)
+	silent := func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.silent }
+	listening.Range(func(id, _ any) bool { quits(id.(uint32)); return true })
+	in("nobody can tell once its thread is gone", silent)
+	in("another thread listens", func() bool { return !silent() && anew() })
+	time.Sleep(5 * looksEvery)
 	was = p.Last()
 	sends(t, keyPress(f24, false), keyPress(f24, true))
 	time.Sleep(5 * looksEvery)

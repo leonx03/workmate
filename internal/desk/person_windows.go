@@ -2,6 +2,7 @@ package desk
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -42,21 +43,40 @@ type message struct {
 // thread is one that Windows can call. It takes its messages until stop.
 type thread struct {
 	id   uint32
-	stop func() // waits until all of it is gone
+	gone chan struct{} // closed once it takes no more, also if that came by itself
+	stop func()        // waits until all of it is gone
+
+	mu   sync.Mutex
+	over bool // its number can be of another thread from now on
 }
 
-// serve begins such a thread. begin and end run on it, and so does each for what comes.
+// says sends it a message without more.
+func (x *thread) says(what uintptr) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.over {
+		postThread.Call(uintptr(x.id), what, 0, 0)
+	}
+}
+
+// serve begins such a thread. begin and end run on it, and so does each for what comes. It ends
+// with its goroutine, because Go would give it to another with the messages and the clocks that
+// it still has, and a quit among those ends the next one at once.
 func serve(begin func() error, each func(*message), end func()) (*thread, error) {
 	began, gone := make(chan error, 1), make(chan struct{})
-	x := &thread{}
+	x := &thread{gone: gone}
 	go func() {
+		runtime.LockOSThread() // and never the other way, so it ends
 		defer close(gone)
-		back, err := real() // it also keeps this goroutine on its thread
-		if err != nil {
+		defer func() {
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			x.over = true
+		}()
+		if _, err := real(); err != nil {
 			began <- err
 			return
 		}
-		defer back()
 		x.id = windows.GetCurrentThreadId()
 		var m message
 		peekMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 0) // from here on it can get a word
@@ -80,7 +100,7 @@ func serve(begin func() error, each func(*message), end func()) (*thread, error)
 	}
 	x.stop = sync.OnceFunc(func() {
 		for {
-			postThread.Call(uintptr(x.id), onQuit, 0, 0)
+			x.says(onQuit)
 			select {
 			case <-gone:
 				return
@@ -177,12 +197,52 @@ func (h *hooks) end() {
 	h.list = nil
 }
 
+func (h *hooks) hears() bool { return len(h.list) > 0 }
+
+// ears is with what a thread listens. Each of these runs on that thread.
+type ears interface {
+	begin() error
+	hears() bool
+	end()
+}
+
 // Listen begins to notice a person, on a thread of its own, until Close.
 func Listen() (*Person, error) { return listen(&hooks{}) }
 
-func listen(h *hooks) (*Person, error) {
+// listen begins again if its thread ends by itself. Until that listens, nobody can tell, so
+// there is a person.
+func listen(h ears) (*Person, error) {
 	p := newPerson(Used())
-	t, err := serve(func() error {
+	t, err := listener(p, h)
+	if err != nil {
+		return nil, err
+	}
+	closes, closed := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			select {
+			case <-closes:
+				t.stop()
+				return
+			case <-t.gone:
+			}
+			select {
+			case <-closes:
+				return
+			case <-time.After(looksEvery):
+			}
+			if next, err := listener(p, h); err == nil {
+				t = next
+			}
+		}
+	}()
+	p.stop = sync.OnceFunc(func() { close(closes); <-closed })
+	return p, nil
+}
+
+func listener(p *Person, h ears) (*thread, error) {
+	return serve(func() error {
 		if ok, _, err := setTimer.Call(0, 0, uintptr(looksEvery/time.Millisecond), 0); ok == 0 {
 			return fmt.Errorf("Windows gives no clock: %w", err)
 		}
@@ -191,19 +251,16 @@ func listen(h *hooks) (*Person, error) {
 			listening.Delete(windows.GetCurrentThreadId())
 			return err
 		}
+		p.deaf(false)
 		return nil
 	}, func(m *message) {
-		if m.what == onTimer && (p.told(Used(), time.Now()) || len(h.list) == 0) {
+		if m.what == onTimer && (p.told(Used(), time.Now()) || !h.hears()) {
 			h.end()
 			p.deaf(h.begin() != nil)
 		}
 	}, func() {
+		p.deaf(true)
 		h.end()
 		listening.Delete(windows.GetCurrentThreadId())
 	})
-	if err != nil {
-		return nil, err
-	}
-	p.stop = t.stop
-	return p, nil
 }

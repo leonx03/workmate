@@ -22,13 +22,18 @@ var (
 	dpiOf         = user32.NewProc("GetDpiForWindow")
 	createFont    = gdi32.NewProc("CreateFontW")
 	deleteObject  = gdi32.NewProc("DeleteObject")
+	createDC      = gdi32.NewProc("CreateCompatibleDC")
+	deleteDC      = gdi32.NewProc("DeleteDC")
+	selectObject  = gdi32.NewProc("SelectObject")
+	textSize      = gdi32.NewProc("GetTextExtentPoint32W")
 )
 
 const (
 	signStyle = 0x80000000 | 0x00800000 | 0x01 | 0x0200                        // a popup with a thin line around it, and the text in the middle
 	signKind  = 0x00000008 | 0x00000020 | 0x00080000 | 0x08000000 | 0x00000080 // above all, lets a click through, takes no focus, and is in no list of windows
 	notInView = 0x11                                                           // WDA_EXCLUDEFROMCAPTURE
-	signWide  = 560                                                            // at 96 dots per inch, as the next two
+	signWide  = 560                                                            // at least, at 96 dots per inch, as the next three
+	signEdge  = 12                                                             // beside the text
 	signHigh  = 28
 	signFont  = 15
 	staysUp   = time.Second // another window that wants to be above all others can come over it
@@ -69,7 +74,7 @@ func (s *Sign) Say(text string) {
 	s.mu.Lock()
 	s.text = text
 	s.mu.Unlock()
-	postThread.Call(uintptr(s.on.id), onWord, 0, 0) // if there are too many messages, the clock does it
+	s.on.says(onWord) // if there are too many messages, the clock does it
 }
 
 // Close waits until it is gone.
@@ -109,9 +114,7 @@ func (s *Sign) show() {
 	dpi, _, _ := dpiOf.Call(w)
 	dpi = max(dpi, 96)
 	if s.dpi != dpi {
-		name, _ := windows.UTF16PtrFromString("Segoe UI")
-		size := -int32(signFont * dpi / 96)
-		if font, _, _ := createFont.Call(uintptr(size), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(name))); font != 0 {
+		if font := signLetters(dpi); font != 0 {
 			sendMessage.Call(w, 0x0030, font, 1) // WM_SETFONT
 			deleteObject.Call(s.font)
 			s.font, s.dpi = font, dpi
@@ -124,9 +127,43 @@ func (s *Sign) show() {
 		}
 	}
 	screen, _, _ := sizeOf.Call(0) // how wide the first screen is
-	wide := min(signWide*dpi/96, screen)
+	wide := signWidth(text, s.font, dpi, screen)
 	const first, noFocus, visible = ^uintptr(0), 0x10, 0x40 // HWND_TOPMOST, SWP_NOACTIVATE and SWP_SHOWWINDOW
 	setWindowPos.Call(w, first, (screen-wide)/2, 0, wide, signHigh*dpi/96, noFocus|visible)
+}
+
+func signLetters(dpi uintptr) (font uintptr) {
+	name, _ := windows.UTF16PtrFromString("Segoe UI")
+	size := -int32(signFont * dpi / 96)
+	font, _, _ = createFont.Call(uintptr(size), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(name)))
+	return font
+}
+
+// signWidth is how wide it is: room for the whole text, because that ends with how to stop.
+func signWidth(text string, font, dpi, screen uintptr) uintptr {
+	return min(max(signWide*dpi/96, textWidth(text, font)+2*signEdge*dpi/96), screen)
+}
+
+// textWidth is 0 if Windows does not tell.
+func textWidth(text string, font uintptr) uintptr {
+	line, err := windows.UTF16FromString(text)
+	if err != nil {
+		return 0
+	}
+	on, _, _ := createDC.Call(0)
+	if on == 0 {
+		return 0
+	}
+	defer deleteDC.Call(on)
+	if font != 0 {
+		was, _, _ := selectObject.Call(on, font)
+		defer selectObject.Call(on, was)
+	}
+	var size struct{ wide, high int32 }
+	if ok, _, _ := textSize.Call(on, uintptr(unsafe.Pointer(&line[0])), uintptr(len(line)-1), uintptr(unsafe.Pointer(&size))); ok == 0 {
+		return 0
+	}
+	return uintptr(size.wide)
 }
 
 func (s *Sign) end() {
