@@ -999,6 +999,8 @@ const aboutIs = async (p, text, ...want) => {
   if (is.join('\n') !== want.join('\n')) throw new Error(`above “${text}” stands ${is.join(' and ') || 'nothing'}, not ${want.join(' and ') || 'nothing'}`);
 };
 const linesAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .turnline > button').evaluateAll(l => l.map(b => [...b.children].filter(e => e.checkVisibility()).map(e => e.textContent).join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the steps are “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// failsOnce catches what the page reports as an error, and gives a check that there were this many.
+const failsOnce = async p => { await p.evaluate(() => { window.reported = []; window.reportError = e => reported.push(e.message) }); return async n => { const is = await p.evaluate(() => reported); if (is.length !== n) throw new Error(`the page reported ${is.length} errors, not ${n}: ${is.join(' | ')}`) } };
 // linesOf counts the lines that show of a text, by their place on the screen.
 const linesOf = (p, text) => p.locator('#log > .a', {hasText: text}).evaluate(e => {
   const box = e.getBoundingClientRect(), r = document.createRange(), tops = []; r.selectNodeContents(e);
@@ -4389,6 +4391,34 @@ const states = {
     if (!/^50 steps in 9s/.test(await line())) throw new Error('its line says ' + await line()); await aboutIs(p, 'The long one is done.', 'Look at the slow start page');
   }},
   // Without Focus all shows as before, with the names above it, and with Focus on it folds again.
+  // A step that cannot be drawn, here a text without words, takes nothing else along: not the older steps that came with it, not
+  // what comes after it, and not what is drawn later. failsOnce counts what the page reports, so that nothing else fails unseen.
+  'turns-broken-past': {at: 's/s0', both: true, page: 60, data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...tool('b1', 'Read', 'plan.md', true), ...answers('First answer.'), ['user', {text: 'And now?'}], ['text', {}], ...tool('b2', 'Read', 'cart.md', true), ...answers('Second answer.'), ...[...Array(20)].flatMap((_, i) => [heard(['s3']), ...tool('c' + i, 'Read', 'c.md', true), ...answers(tall('Turn ' + i, 14))])], act: async p => {
+    const fails = await failsOnce(p);
+    for (let i = 0; i < 9 && await p.evaluate(() => ses.first > 1); i++) await p.evaluate(async () => { $('log').scrollTop = 0; await older() });
+    await p.evaluate(() => { on.steps({session: 's0', events: [{seq: ses.last + 1, at: Date.now(), kind: 'text', text: 'New words.'}, {seq: ses.last + 2, at: Date.now(), kind: 'done', ms: 9000}]}); on.state({...state}); $('log').scrollTop = 0 }); await calm(p);
+    const is = await p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility() && e.matches('.u, .a, .bad')).map(e => e.textContent)), want = ['How is it?', 'First answer.', 'And now?', 'One step could not be shown.', 'Second answer.'];
+    if (is.slice(0, 5).join(' | ') !== want.join(' | ') || is.at(-1) !== 'New words.') throw new Error('the conversation shows ' + is.slice(0, 5).join(' | ') + ' … ' + is.at(-1));
+    if (await p.locator('#note').isVisible()) throw new Error('the bar says ' + await p.locator('#note').textContent());
+    await fails(1);
+  }},
+  'turns-broken-live': {at: 's/s0', both: true, data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...answers('It goes well.')], act: async p => {
+    const fails = await failsOnce(p); await comes(p, [1, 'user', {id: 'm9', text: 'And the cart?', by: 'phone'}], [2, 'tool', {id: 'd1', tool: 'Read', text: 'cart.md'}], [3, 'text', {}], [4, 'text', {text: 'The cart is ready.'}], [5, 'done', {ms: 9000}]);
+    await calm(p); const is = await p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility() && e.matches('.u, .a, .bad')).map(e => e.textContent).join(' | ')); if (is !== 'How is it? | It goes well. | And the cart? | One step could not be shown. | The cart is ready.') throw new Error('the conversation shows ' + is);
+    await fails(1);
+  }},
+  // One turn that cannot be drawn as one line keeps its steps, and the turns around it are lines as always.
+  'turns-broken-turn': {at: 's/s0', data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...tool('e1', 'Read', 'a.md', true), ...answers('One.'), heard(['s3']), ...tool('e2', 'Read', 'b.md', true), ...answers('Two.'), heard(['s1']), ...tool('e3', 'Read', 'c.md', true), ...answers('Three.')], act: async p => {
+    const fails = await failsOnce(p); await p.evaluate(() => { const real = turnLine; turnLine = key => { const d = real(key), show = d.show; d.show = t => { if (t.texts.some(d => d.textContent === 'Two.')) throw new Error('made up'); show(t) }; return d }; setFocus(false); setFocus(true) });
+    await calm(p); if (await p.locator('#log > .turnline').count() !== 2 || await p.locator('#log > .ln', {hasText: 'b.md'}).count() !== 1) throw new Error('the turns are not two lines and one step'); await fails(1);
+  }},
+  // Steps can come in before the row says that the session works. What is new then still stands under the turn before it.
+  'turns-line-order': {at: 's/s0', data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...tool('g1', 'Read', 'a.md', true)], act: async p => {
+    await comes(p, [1, 'text', {text: 'It goes well.'}], [2, 'done', {ms: 9000}], [3, 'tool', {id: 'g2', tool: 'Read', text: 'b.md'}]);
+    const order = () => p.evaluate(() => [...$('log').children].map(e => e.matches('.a') && e !== ses.partial ? 'text' : e.matches('.turnline, .ln:not(.by)') ? (e.textContent.match(/[ab]\.md/) || [''])[0] : '').filter(Boolean).join(' '));
+    let is = await order(); if (is !== 'text a.md b.md') throw new Error('before the row it stands as ' + is);
+    await p.evaluate(() => on.session({...rowOf('s0'), state: 'running'})); await calm(p); is = await order(); if (is !== 'text a.md b.md') throw new Error('at work it stands as ' + is);
+  }},
   'turns-focus': {at: 's/s0', both: true, data: crew('s1', 's3'), talk: [['user', {text: 'Begin with the start page'}], ...tool('f1', 'Read', 'plan.md', true), ['text', {text: 'One moment.'}], ...begins1('f2', 's3'), ...tool('f3', 'Bash', 'git log', true), ...answers(tall('One')), heard(['s1']), ...tool('f4', 'Read', 'a.md', true), ...answers('Two is short.')], act: async p => {
     const all = () => p.locator('#log').evaluate(l => [...l.children].filter(e => e.checkVisibility() && !e.matches('.askq')).map(e => e.matches('.a') ? e.textContent.slice(0, 5).trim() : e.matches('.turnline') ? 'steps' : e.matches('.u') ? 'you' : e.matches('.tls') ? 'about' : e.querySelector('.o')?.textContent || e.className).join(' | '));
     await p.getByText('Two is short.').waitFor(); await calm(p); const was = await all(); if (was !== 'you | about | One b | more | steps | about | Two i | steps') throw new Error('with Focus it has ' + was);
