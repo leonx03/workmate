@@ -313,7 +313,7 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 		return "the user", text
 	}
 	who = "Workmate"
-	if ev.From != "" && (ev.About > 0 || len(ev.Faults)+len(ev.Lands) == 0) {
+	if ev.From != "" && ev.From != me.ID && (ev.About > 0 || len(ev.Faults)+len(ev.Lands) == 0) {
 		who = s.threadName(me, ev.From)
 	}
 	if ev.Own && !me.Own {

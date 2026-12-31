@@ -462,9 +462,10 @@ type Event struct {
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something
-// that happened. It is no work.
+// that happened. It is no work. By alone does not say so: a person can give a
+// device that name, but what a person writes has no From.
 func (ev Event) ByWorkmate() bool {
-	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
+	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0 || ev.From != "" && ev.By == Self
 }
 
 // Reply reports whether a person wrote this message from the conversation of the coordinator

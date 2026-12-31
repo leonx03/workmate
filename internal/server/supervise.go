@@ -1871,7 +1871,8 @@ func (s *Server) tell(r ending) error {
 }
 
 // write chooses the account of a supervisor, and stores a message of
-// Workmate itself for it.
+// Workmate itself for it. One that is about no other session gets the name of the
+// supervisor: without a session it would pass for one of a person.
 func (s *Server) write(supervisor string, l *link, message func(me wire.Session) wire.Event) ([]wire.Event, error) {
 	s.choosing.Lock()
 	defer s.choosing.Unlock()
@@ -1900,7 +1901,7 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 		about += "The user does not see this message. "
 	}
 	ev := message(me)
-	ev.Kind, ev.ID, ev.By, ev.Text = wire.User, store.NewID(), "Workmate", about+ev.Text
+	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, store.NewID(), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
 	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
 	return s.store.Append(me.ID, ev)
 }

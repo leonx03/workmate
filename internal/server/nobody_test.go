@@ -179,6 +179,7 @@ func TestNobodySupervisesALeadByAReport(t *testing.T) {
 		"the end of a merge":            func(_, kid string) wire.Event { return wire.Event{From: kid, Lands: []string{"x"}} },
 		"the end of a merge of its own": func(man, _ string) wire.Event { return wire.Event{From: man, Lands: []string{"x"}} },
 		"another word of Workmate":      func(_, kid string) wire.Event { return wire.Event{From: kid} },
+		"a word about what it asked":    func(man, _ string) wire.Event { return wire.Event{From: man} },
 		"an update":                     func(_, _ string) wire.Event { return wire.Event{Cut: wire.CutUpdate} },
 	} {
 		for _, wrote := range []bool{true, false} {
