@@ -1370,16 +1370,19 @@ func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && m
 type Desktop struct {
 	Program string `json:"program"`
 	Task    string `json:"task"`
-	Now     string `json:"now,omitempty"`  // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
-	Until   int64  `json:"until"`          // Unix milliseconds; 0 without an end of its own
-	State   string `json:"state"`          // one of the states below; empty means that it is over
-	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
-	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
-	Card    bool   `json:"card,omitempty"` // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
-	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
-	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
-	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
-	Wide    bool   `json:"wide,omitempty"` // the session may use every program that Workmate allows, see ThisComputer
+	Now     string `json:"now,omitempty"`    // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
+	Until   int64  `json:"until"`            // Unix milliseconds; 0 without an end of its own
+	State   string `json:"state"`            // one of the states below; empty means that it is over
+	By      string `json:"by,omitempty"`     // with DeskTaken: the session that has it
+	Asks    bool   `json:"asks,omitempty"`   // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Card    bool   `json:"card,omitempty"`   // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
+	Itself  bool   `json:"itself,omitempty"` // with DeskPaused: it goes on by itself, so nobody has to do anything
+	Back    int64  `json:"back,omitempty"`   // with Itself: when that is, in Unix milliseconds of its computer; 0 while a person is busy there
+	Left    int64  `json:"left,omitempty"`   // with Back: how many milliseconds that is from now, for who has another clock
+	Wait    int64  `json:"wait,omitempty"`   // number of this wait for a person, higher than of the one before; an older app gives none
+	Shot    int64  `json:"shot,omitempty"`   // number of the last picture; the server gives it
+	Run     int64  `json:"run,omitempty"`    // number of this use, higher than of the one before; an older app gives none
+	Wide    bool   `json:"wide,omitempty"`   // the session may use every program that Workmate allows, see ThisComputer
 
 	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }
