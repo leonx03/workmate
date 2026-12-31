@@ -1766,6 +1766,28 @@ const moving = {
     const same = p.locator('main select option', {hasText: /^Same \(only in the window\)$/}), n = await same.count(); if (n !== (on === 'phone' ? 1 : 0) || n && !await same.evaluate(o => o.disabled)) throw new Error(`${n} choices say that only the window can do it`) }}])),
 };
 
+// ---- The list of all that waits ----
+// missedIn is what a person missed in a thread, and lockedAt a thread that got too many messages without one.
+// showsAll is a coordinator that showed the list, with what waits and what was missed.
+const merges = {tool: 'Merge', text: 'example/shop#12', detail: 'example/shop#12\nMake the payment page faster\n4 files, all checks passed', why: 'The payment page is ready to go live.'};
+const missedIn = (on, list, more) => ({session: on, since: NOW - 115 * MIN, mark: 'mark-' + on, locked: true, missed: list.map((e, i) => ({seq: 40 + i, at: NOW - (115 - 20 * i) * MIN, kind: 'ask', id: `q${i}-${on}`, ...e})), ...more});
+const lockedAt = (on, more) => ({session: on, since: NOW - 30 * MIN, mark: 'mark-' + on, locked: true, alone: true, ...more});
+const isShown = s => [['tool', {id: 'sw' + s, tool: 'mcp__workmate__show_waiting', text: '', detail: '{}', ...ago1(s)}], ['showed', ago1(s)], ['result', {id: 'sw' + s, ok: true, text: 'Workmate shows the user here all that waits for them, with buttons.', ...ago1(s)}]];
+const STATUS = [...crewTalk, wrote('m8', 'How are things?', 70), begun('m8'), ...isShown(60)], SAYS = 'The shop is nearly done. The new site waits for your yes.', statusTalk = [...STATUS, ...ends(SAYS, 50)];
+const showsAll = (list, held, more, state) => { const b = below(list, more, state); return {...b, talk: statusTalk, data: d => { b.data(d); d.held = held } } };
+const listOf = p => p.locator('#log > .wfy:not(.past)'), rowIn = (p, n) => listOf(p).locator('.askq, .w').nth(n);
+const readsAs = l => l.evaluateAll(l => l.filter(e => e.checkVisibility()).map(e => { const read = n => n.nodeType === 3 ? n.data : !n.checkVisibility?.() || n.matches('.g, .chat') ? '' : [...n.childNodes].map(read).join(' '); return read(e).replace(/\s+/g, ' ').replace(/“ /g, '“').replace(/ ”/g, '”').trim() }));
+// listSays compares the head of the list, and each thing in it by a part of what it says.
+const listSays = async (p, head, ...rows) => {
+  await listOf(p).waitFor(); await calm(p); const is = await listOf(p).locator('.wh').textContent(), all = await readsAs(listOf(p).locator('.askq, .w'));
+  if (is !== head || all.length !== rows.length || rows.some((r, i) => [r].flat().some(t => !all[i].includes(t)))) throw new Error(`the list says “${is}” with “${all.join('” and “')}”, not “${head}” with “${rows.join('” and “')}”`);
+};
+const heldNow = (p, held, on = 's3') => p.evaluate(async ([held, on1]) => { window.heldNow = held; const n = window.looked || 0; on.steps({session: on1, events: [{seq: 60, kind: 'done'}]}); while ((window.looked || 0) === n) await new Promise(r => setTimeout(r, 20)); await new Promise(r => setTimeout(r, 80)) }, [held, on]);
+// pressIs is what a press sends, to the letter: the mark, from where, and never a word.
+const pressIs = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.goOn, x.via, x.shows, ...['text', 'files', 'again', 'answers'].filter(k => k in x)].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const PAY = 'Write a file hello.txt', SITE = 'Look at the slow start page';
+const everything = [lockedAt('s4'), missedIn('s2', [merges], {said: 'The page is ready.'}), {session: 's5', private: true}];
+const withPrivate = d => { Object.assign(d.state.sessions[4], {parent: 's0', title: 'SECRET plum cart', own: true, account: 'a4', model: 'own-model'}) };
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
@@ -2468,6 +2490,131 @@ const states = {
   }},
   'waits-one-phone': {at: 's/s0', both: true, on: 'phone', data: waiting('s3'), talk: crewTalk, act: p => bar(p, 'Waits for 1 session | Bash: Run the tests of the start page | 14s | 12m')},
   // What threads ask, in the conversation of their coordinator. First the seven scenes that were chosen.
+  // ---- The list of all that waits ----
+  'waiting-list-all': {...showsAll([['s3', pushes]], everything, withPrivate), act: async (p, on) => {
+    await listSays(p, 'Waits for you · 11:59', [SITE, 'May I push this branch?', 'Approve', 'Refuse'], ['Update the packages', 'Locked since 11:30', 'It got 40 messages in a row without you, so it starts and hears nothing.', 'Go on', 'Reply'],
+      [PAY, 'You missed this at 10:05', 'example/shop#12', 'It said last: “The page is ready.”', 'Ask again', 'Reply', 'This approves nothing. The question comes back here.'], ['A session on a local model', 'Waits for you', 'Open the session']);
+    await wantsSay(p, `4 wait for you | ${SITE}, Update the packages, ${PAY}, A session on a local model | Answer`);
+    if (await p.locator('#log > .askq').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('a question stands beside the list too'); if ((await p.content()).includes('SECRET')) throw new Error('words of the private one are in the page');
+    if (on === 'phone') await listOf(p).evaluate(e => e.scrollIntoView({block: 'start'}));
+  }},
+  'waiting-list-end': {...showsAll([['s3', pushes]], everything, withPrivate), on: 'phone', act: async p => { await listOf(p).waitFor(); await calm(p); await p.locator('#log').evaluate(e => { e.scrollTop = e.scrollHeight }); await p.getByText(SAYS).waitFor() }},
+  'waiting-list-nothing': {...showsAll([], []), act: async p => { await listSays(p, 'Nothing waits for you · 11:59'); await wantsSay(p, '') }},
+  'waiting-list-one': {...showsAll([], [missedIn('s2', [merges])]), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', [PAY, 'You missed this at 10:05']); const q = rowIn(p, 0).locator('.ln > button'); await q.click(); await says(p, '#log .wfy .bx', 'Why it asked: The payment page is ready to go live.', 'Make the payment page faster', '4 files, all checks passed');
+    await heldNow(p, [missedIn('s2', [merges], {busy: true})]); await says(p, '#log .wfy', 'It is at work, and reads this when its turn ends.', 'Make the payment page faster'); if (await q.getAttribute('aria-expanded') !== 'true') throw new Error('what was unfolded is folded again');
+  }},
+  'waiting-list-long': {...showsAll([['s4', longAsk], ['s3', pushes]], [lockedAt('s1', {said: (long + '. ').repeat(7).trim()}), missedIn('s2', [longAsk, {tool: 'Bash', text: 'npm run ' + 'build-everything-'.repeat(12), detail: 'npm run ' + 'build-everything-'.repeat(12)}, {tool: 'WebFetch', text: 'https://example.com/' + 'a-long-address/'.repeat(12), detail: 'x'}], {more: 2, said: 'Which of these?\n\n- ' + ('unbroken-'.repeat(30)) + '\n- the other one'})], d => { d.state.sessions[1].title = long + ', and ' + long; d.state.sessions[3].title = 'x'.repeat(90) }), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', 'Approve', 'Approve', 'Locked since 11:30', ['You missed 5 questions, the first at 10:05', 'and 2 more', 'The questions come back here.']); await rowIn(p, 3).evaluate(e => e.scrollIntoView({block: 'start'}));
+  }},
+  'waiting-list-words': {...showsAll([], [missedIn('s3', [pushes], {said: 'Two ways are possible for the start page:\n\n1. Smaller photos, which is quick.\n2. Loading them later, which is better for phones.\n\nWhich one do you want?'})]), act: p => listSays(p, 'Waits for you · 11:59', ['It said last: “Two ways are possible', 'Which one do you want?”', 'Ask again'])},
+  'waiting-list-both': {...showsAll([], [missedIn('s3', [pushes, merges], {alone: true, since: NOW - 30 * MIN})]), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', ['You missed 2 questions, the first at 10:05', 'It is locked since 11:30: it got 40 messages in a row without you', 'Ask again', 'Reply']); if (await listOf(p).getByRole('button', {name: 'Go on', exact: true}).count()) throw new Error('it has two buttons for one thing');
+  }},
+  'waiting-list-deep': {...showsAll([], [missedIn('s3', [merges]), lockedAt('m0')], d => { chain('idle', 's3')(d); d.state.sessions = d.state.sessions.filter((s, i, all) => all.findIndex(x => x.id === s.id) === i) }), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', ['Lead the new checkout of the webshop', '›', SITE], ['Lead the new checkout of the webshop', 'Locked since 11:30']); await rowIn(p, 0).getByRole('button', {name: 'Open the thread ' + SITE}).click(); await goes(p, 's/s3', 'the thread'); await p.goBack(); await listOf(p).waitFor();
+  }},
+  'waiting-list-private': {...showsAll([], [{session: 's5', private: true}], withPrivate), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', ['A session on a local model', 'Waits for you', 'What waits there shows only in the session itself.', 'Open the session']); if (await listOf(p).getByRole('button', {name: /Ask again|Go on|Reply/}).count()) throw new Error('it can be answered here'); if ((await p.content()).includes('SECRET')) throw new Error('its words are in the page');
+  }},
+  // The server still had its words when it became private: the page shows none of them.
+  'waiting-list-private-now': {...showsAll([], [missedIn('s3', [{...pushes, text: 'HIDDEN', detail: 'HIDDEN', why: 'HIDDEN'}], {said: 'HIDDEN'})]), on: 'window', act: async p => {
+    await listSays(p, 'Waits for you · 11:59', 'HIDDEN'); await p.evaluate(() => on.session({...rowOf('s3'), own: true, account: 'a4', model: 'own-model'})); await listSays(p, 'Waits for you · 11:59', ['A session on a local model', 'Open the session']); if ((await listOf(p).innerHTML()).includes('HIDDEN') || (await listOf(p).innerHTML()).includes(SITE)) throw new Error('its words stayed');
+  }},
+  'waiting-list-busy': {...showsAll([], [missedIn('s3', [pushes], {locked: false, busy: true})], d => { d.state.sessions[2].state = 'running' }), act: p => listSays(p, 'Waits for you · 11:59', ['It is at work, and reads this when its turn ends.', 'Ask again'])},
+  'waiting-list-local': {...showsAll([], [missedIn('s3', [], {more: 1})]), act: async p => { await listSays(p, 'Waits for you · 11:59', ['You missed a question', 'The session was on a local model then, so what it was does not show here.', 'Ask again', 'The question comes back here.']); await heldNow(p, [missedIn('s3', [], {more: 3})]); await says(p, '#log .wfy', 'You missed 3 questions', 'what they were does not show here', 'The questions come back here.') }},
+  'waiting-list-desktop': {...showsAll([['s1', pushes]], [missedIn('s2', [merges]), lockedAt('s4')], using('live', {now: 'open the list of customers'})), on: 'window', act: async p => {
+    await listSays(p, 'Waits for you · 11:59', 'Refuse', ['A session uses the mouse on this computer now, so it could press this itself.', 'Reply'], 'could press this itself'); if (await listOf(p).getByRole('button', {name: /Ask again|Go on|Approve/}).count()) throw new Error('a session could press it');
+    await p.evaluate(() => on.desk({session: 's3', desk: {}})); await listOf(p).getByRole('button', {name: 'Ask again'}).waitFor(); await p.evaluate(d => on.desk({session: 's3', desk: d}), {state: 'live', program: 'Text Editor', task: 'fill in the name', until: NOW + 8 * MIN, shot: 7}); await listOf(p).getByRole('button', {name: 'Ask again'}).waitFor({state: 'detached'});
+  }},
+  'waiting-list-browser': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4')], d => { Object.assign(d.me, {mayApprove: false}) }), on: 'phone', act: async p => { await listSays(p, 'Waits for you · 11:59', ['Do this on a phone or in the Workmate window of a computer.', 'Reply'], 'Do this on a phone'); if (await listOf(p).getByRole('button', {name: /Ask again|Go on/}).count()) throw new Error('it can be pressed here') }},
+  'waiting-list-sending': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4')]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await p.evaluate(() => { window.sendsNow = 'wait' }); const b = rowIn(p, 0).getByRole('button', {name: 'Ask again'}); await b.click(); await p.waitForFunction(() => window.letGo);
+    if (!await b.isDisabled()) throw new Error('it can be pressed twice'); await b.click({force: true}); await pressIs(p, 's2 | mark-s2 | s0 | answers');
+  }},
+  'waiting-list-refused': {...showsAll([], [missedIn('s2', [merges])]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await p.evaluate(() => { window.sendsNow = [403, 'only a linked phone or the Workmate window may do this'] }); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click();
+    await rowIn(p, 0).getByRole('alert').waitFor(); await listSays(p, 'Waits for you · 11:59', ['Ask again', 'Only a linked phone or the Workmate window may do this.']); if ((await listOf(p).textContent()).includes('Not sent. ')) throw new Error('it adds words of its own');
+  }},
+  'waiting-list-changed': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4')]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await p.evaluate(h => { window.sendsNow = [409, 'Something changed here meanwhile, so nothing was sent.']; window.heldNow = h }, [missedIn('s2', [merges, pushes], {mark: 'other'})]); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click();
+    await rowIn(p, 0).getByText('You missed 2 questions').waitFor(); await listSays(p, 'Waits for you · 11:59', ['You missed 2 questions', 'Ask again', 'Something changed here meanwhile, so nothing was sent.'], '○ Went on in another way · 12:00');
+    await rests(p); await p.evaluate(() => { window.sendsNow = '' }); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click(); await rowIn(p, 0).getByText('You let it ask again').waitFor(); await pressIs(p, 's2 | mark-s2 | s0 | answers', 's2 | other | s0 | answers');
+  }},
+  // The server got it, but its answer was lost: the same press goes once more with the same name.
+  'waiting-list-lost': {...showsAll([], [lockedAt('s4')]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await p.evaluate(() => { window.sendsNow = 'lost' }); const b = rowIn(p, 0).getByRole('button', {name: 'Go on'}); await b.click(); await rowIn(p, 0).getByRole('alert').waitFor(); await rests(p); await b.click(); await p.waitForFunction(() => window.wrote?.length === 2);
+    const [a, z] = await p.evaluate(() => wrote.map(x => x.id)); if (!a || a !== z) throw new Error('the second one has another name'); await listSays(p, 'Waits for you · 11:59', 'it is not known whether this was sent');
+  }},
+  'waiting-list-comes': {...showsAll([['s3', pushes]], [missedIn('s2', [merges])]), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', SITE, PAY); const top = () => rowIn(p, 0).evaluate(e => Math.round(e.getBoundingClientRect().top)); await listOf(p).evaluate(e => e.scrollIntoView({block: 'start'})); const was = await top();
+    await asksNow(p, [oneAsk('s3', {...pushes, id: 'w0'}), oneAsk('s1', {tool: 'Bash', text: 'npm test', detail: 'npm test'})]); await listSays(p, 'Waits for you · 11:59', SITE, PAY, [long, 'May I use Bash?', 'Approve']); if (await top() !== was) throw new Error('what stood there moved'); await rowIn(p, 2).evaluate(e => e.scrollIntoView({block: 'center'}));
+    if (await p.locator('#heard').textContent() !== long + ' asks you: May I use Bash?') throw new Error('nobody hears of it');
+  }},
+  // A question can come after the person went on with something else. Then it has its card at the end as well.
+  'waiting-list-comes-later': {...showsAll([], [missedIn('s2', [merges])]), talk: [...statusTalk, wrote('m9', 'And the photos?', 40), begun('m9'), ...ends('Those are done.', 30)], act: async p => {
+    await listSays(p, 'Waits for you · 11:59', PAY); await asksNow(p, [oneAsk('s3', pushes)]); await listSays(p, 'Waits for you · 11:59', PAY, SITE); if (await p.locator('#log > .askq').evaluateAll(l => l.filter(e => e.checkVisibility()).length) !== 1) throw new Error('it does not show at the end');
+  }},
+  'waiting-list-done': {...showsAll([['s3', pushes]], [lockedAt('s4'), missedIn('s2', [merges]), missedIn('s1', [longAsk])]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await rowIn(p, 2).getByRole('button', {name: 'Ask again'}).click(); await rowIn(p, 2).getByText('✓ You let it ask again · 12:00').waitFor(); await pressIs(p, 's2 | mark-s2 | s0 | answers');
+    await rests(p); await rowIn(p, 1).getByRole('button', {name: 'Go on'}).click(); await rowIn(p, 1).getByText('✓ You let it go on · 12:00').waitFor(); await comes(p, [1, 'told', {told: {session: 's4', seq: 50, pressed: 'on'}}]);
+    await asksNow(p, [oneAsk('s3', {...pushes, id: 'w0'}), oneAsk('s2', {...merges, id: 'n2'})], 's2'); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Approve'}).click(); await rowIn(p, 0).getByText('You approved').waitFor(); await rests(p);
+    await rowIn(p, 4).getByRole('button', {name: 'Approve'}).click(); await rowIn(p, 4).getByText('You approved').waitFor(); await sentAnswers(p, 's3 {"id":"w0","ok":true}', 's2 {"id":"n2","ok":true}'); await heldNow(p, []);
+    await listSays(p, 'Nothing waits any more · 11:59', [SITE, '✓ You approved'], '✓ You let it go on', '✓ You let it ask again', '○ Went on in another way', [PAY, '✓ You approved']); await wantsSay(p, '');
+  }},
+  // An answer of the server from before the press does not bring the card back, and the same thread can wait again.
+  'waiting-list-again': {...showsAll([], [missedIn('s2', [merges])]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Ask again'}).click(); await rowIn(p, 0).getByText('You let it ask again').waitFor(); await p.evaluate(h => { ses.below.held = h; drawBelow() }, [{...missedIn('s2', [merges]), way: ['s2']}]); await listSays(p, 'Nothing waits any more · 11:59', 'You let it ask again');
+    await heldNow(p, [missedIn('s2', [{...merges, id: 'q9', at: NOW - 5 * MIN}], {mark: 'next'})]); await listSays(p, 'Waits for you · 11:59', '✓ You let it ask again · 12:00', ['You missed this at 11:55', 'Ask again']);
+  }},
+  'waiting-list-elsewhere': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4'), missedIn('s3', [pushes])]), act: async p => {
+    await listOf(p).waitFor(); await calm(p); await p.evaluate(() => { window.heldNow = [] }); await comes(p, [1, 'told', {told: {session: 's2', seq: 50, pressed: 'ask'}}], [2, 'told', {text: 'Go on with it', told: {session: 's4', seq: 51}}]); await listSays(p, 'Nothing waits any more · 11:59', '✓ You let it ask again', '✓ You wrote there', '○ Went on in another way');
+  }},
+  'waiting-list-twice': {...showsAll([['s3', pushes]], [missedIn('s2', [merges])]), talk: [...crewTalk, wrote('m7', 'How are things?', 3000), begun('m7'), ...isShown(2990), ...ends('Two threads are at work.', 2980), wrote('m8', 'And now?', 70), begun('m8'), ...isShown(60), ...ends(SAYS, 50)], act: async p => {
+    await listSays(p, 'Waits for you · 11:59', SITE, PAY); const old = await readsAs(p.locator('#log > .wfy.past')); if (old.join() !== 'What waited · 11:10') throw new Error('the first one says ' + old);
+    await comes(p, [1, 'user', {id: 'm10', text: 'How is it now?', by: 'phone'}], [2, 'showed']); await listSays(p, 'Waits for you · 12:00', SITE, PAY); if ((await readsAs(p.locator('#log > .wfy.past'))).join() !== 'What waited · 11:10,What waited · 11:59') throw new Error('the second one stayed'); await p.locator('#log > .wfy.past').first().evaluate(e => e.scrollIntoView({block: 'start'}));
+  }},
+  // It comes while somebody looks: a long one shows from its begin, and the text under it does not take that away.
+  'waiting-list-live': {...showsAll([['s3', pushes]], everything, withPrivate), talk: crewTalk, act: async p => {
+    await card(p).waitFor(); await calm(p); await comes(p, [1, 'user', {id: 'm8', text: 'How are things?', by: 'phone'}], [2, 'showed']); await listSays(p, 'Waits for you · 12:00', SITE, 'Update the packages', PAY, 'A session on a local model');
+    const top = () => listOf(p).evaluate(e => Math.round(e.getBoundingClientRect().top - $('log').getBoundingClientRect().top)), was = await top(); if (was < 0 || was > 40) throw new Error(`the list begins at ${was}`); await comes(p, [3, 'text', {text: SAYS}], [4, 'done', {ms: 4000}]); await calm(p); if (Math.abs(await top() - was) > 1) throw new Error(`the text moved the list from ${was} to ${await top()}`);
+  }},
+  'waiting-list-bar': {...showsAll([], [lockedAt('s4'), missedIn('s2', [merges])]), talk: crewTalk, act: async p => {
+    await wantsSay(p, `2 wait for you | Update the packages, ${PAY} | Show`); if (!await barOf(p).evaluate(e => e.matches('.waits') && !e.matches('.asks'))) throw new Error('the bar is not calm'); if (await p.locator('#log .askq').count()) throw new Error('it has a card'); if (await p.locator('#heard').textContent()) throw new Error('it is told aloud');
+    await asksNow(p, [oneAsk('s3', pushes)]); await wantsSay(p, `3 wait for you | Update the packages, ${PAY}, ${SITE} | Answer`); if (!await barOf(p).evaluate(e => e.matches('.asks'))) throw new Error('the bar stayed calm'); await asksNow(p, []); await wantsSay(p, `2 wait for you | Update the packages, ${PAY} | Show`);
+  }},
+  'waiting-list-tray': {...showsAll([], [lockedAt('s4'), missedIn('s2', [merges], {said: 'The page is ready.'})]), talk: crewTalk, act: async p => {
+    await opensTray(p); const row = n => tray(p).locator('.w').nth(n); await says(p, '#tray', 'Locked since 11:30', 'You missed this at 10:05'); await taps(row(1), 'Ask again'); await row(1).getByText('✓ You let it ask again').waitFor(); await wantsSay(p, '1 waits for you | Update the packages | Fold'); await pressIs(p, 's2 | mark-s2 | s0 | answers');
+  }},
+  'waiting-list-tray-last': {...showsAll([], [lockedAt('s0')]), talk: crewTalk, on: 'window', act: async p => {
+    await wantsSay(p, '1 waits for you | This conversation | Show'); await opensTray(p); await says(p, '#tray', 'This conversation', 'Locked since 11:30'); if (await tray(p).getByRole('button', {name: /Reply/}).count()) throw new Error('it can be replied to from itself'); await tray(p).getByRole('button', {name: 'Go on'}).focus(); await p.keyboard.press('Enter'); await tray(p).waitFor({state: 'hidden'}); await pressIs(p, 's0 | mark-s0 |  | ');
+  }},
+  'waiting-list-own': {...showsAll([], [lockedAt('s0')]), talk: crewTalk, act: opensTray},
+  'waiting-list-reply': {...showsAll([], [missedIn('s2', [merges], {said: 'Shall I use the new photos too?'}), lockedAt('s4')]), act: async (p, on) => {
+    await listOf(p).waitFor(); await rests(p); const b = rowIn(p, 0).getByRole('button', {name: 'Reply to the thread ' + PAY}); await b.click(); await rbx(p).waitFor(); if (!await rtext(p).evaluate(e => e === document.activeElement)) throw new Error('the box does not have the focus');
+    await rtext(p).fill('Yes, use the new photos.'); await heldNow(p, [missedIn('s2', [merges], {said: 'Shall I use the new photos too?', busy: true}), lockedAt('s4')]); if (await rtext(p).inputValue() !== 'Yes, use the new photos.' || !await rtext(p).evaluate(e => e === document.activeElement)) throw new Error('what was typed is gone'); await inSight(p, 'the box', rbx(p));
+    await p.keyboard.press('Escape'); await rbx(p).waitFor({state: 'detached'}); if (!await rowIn(p, 0).getByRole('button', {name: 'Reply to the thread ' + PAY}).evaluate(e => e === document.activeElement)) throw new Error('the focus is gone'); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Reply to the thread ' + PAY}).click(); await rbx(p).waitFor();
+  }},
+  'waiting-list-reply-sent': {...showsAll([], [missedIn('s2', [merges]), lockedAt('s4')]), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Reply to the thread ' + PAY}).click(); await rtext(p).fill('Leave it for now.'); await p.evaluate(h => { window.heldNow = h }, [lockedAt('s4')]); await rbx(p).getByRole('button', {name: 'Send to this thread'}).click(); await rbx(p).waitFor({state: 'detached'}); await comes(p, [1, ...toldTo('s2', 12, 'Leave it for now.', 5)]); await wroteTo(p, 's2 | s0 | Leave it for now.');
+    await listSays(p, 'Waits for you · 11:59', '✓ You wrote there · 11:59', 'Locked since 11:30');
+  }},
+  'waiting-list-reply-tray': {...showsAll([], [lockedAt('s4', {said: long}), missedIn('s2', [merges])]), talk: crewTalk, act: async p => {
+    await opensTray(p); await tray(p).getByRole('button', {name: 'Reply to the thread ' + PAY}).click(); const box = tray(p).locator('.rbx'); await box.waitFor(); await box.locator('textarea').fill('Leave it for now.'); await calm(p); const [t, s] = await Promise.all([tray(p).boundingBox(), box.getByRole('button', {name: 'Send to this thread'}).boundingBox()]); if (s.y + s.height > t.y + t.height + 1) throw new Error('Send is out of sight');
+    await barOf(p).click(); await tray(p).waitFor({state: 'hidden'}); if (await p.evaluate(() => ses.reply)) throw new Error('the box stayed open'); await opensTray(p); await tray(p).getByRole('button', {name: 'Reply to the thread ' + PAY}).click(); if (await box.locator('textarea').inputValue() !== 'Leave it for now.') throw new Error('the text is gone');
+  }},
+  'waiting-list-choice': {...showsAll([], [missedIn('s2', [merges])], d => { d.choices = [{id: 'h1', session: 's3', seq: 3, at: NOW - 20 * MIN, question: 'Which photo goes on the start page?', options: ['The bakery', 'The bread'], advice: 1, why: 'It shows who you are.'}] }), act: async p => {
+    await listSays(p, 'Waits for you · 11:59', [SITE, 'Which photo goes on the start page?', 'The bakery', 'Something else…'], PAY); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'The bread'}).click(); await rowIn(p, 0).getByText('You said: The bread').waitFor();
+  }},
+  // What a press left in the conversation, and the answer of the thread to it.
+  'waiting-list-told': {...showsAll([], []), talk: [...statusTalk, toldTo('s2', 12, '', 45, {pressed: 'ask'}), answer('s2', 12, 30, 'all', 'I asked again whether it may be merged.', {pressed: 'ask'}), toldTo('s4', 14, '', 25, {pressed: 'on'}), toldEnd('s4', 14, 'undone', 10, {pressed: 'on'})], act: async p => {
+    await calm(p); const is = await p.locator('#log > .told .was').allTextContents(); if (is.join('\n') !== ['You let it ask again · 11:59', 'After you let it ask again · 11:59', 'You let it go on · 11:59 · The thread never got to this.'].join('\n')) throw new Error('it says ' + is.join(' and '));
+  }},
+  // An older server knows nothing of what was missed: then all is as it was.
+  'waiting-list-older': {...showsAll([['s3', pushes]], 'old'), act: async p => { await p.locator('#log > .askq').waitFor(); await calm(p); if (await listOf(p).count()) throw new Error('it has a list'); await wantsSay(p, `1 waits for you | ${SITE} | Answer`); await keysIn(card(p), 'Approve', 'Refuse') }},
+  'waiting-list-low': {...showsAll([['s3', pushes]], everything, withPrivate), on: 'phone', width: 360, height: 400, act: async p => { await listOf(p).waitFor(); await opensTray(p); const box = await p.locator('.cmp').boundingBox(); if (box.y + box.height > 400) throw new Error('the message is out of sight') }},
+  'waiting-list-wide': {...showsAll([['s3', pushes]], everything, withPrivate), on: 'window', width: 1440, height: 1000, act: p => listOf(p).waitFor()},
+  'waiting-list-mid': {...showsAll([['s3', pushes]], everything, withPrivate), on: 'phone', width: 390, height: 844, act: async p => { await listOf(p).waitFor(); await calm(p); await listOf(p).evaluate(e => e.scrollIntoView({block: 'start'})) }},
   'below-one': {...below([['s3', pushes]]), act: async p => {
     await card(p).waitFor(); await wantsSay(p, '1 waits for you | Look at the slow start page | Answer'); await keysIn(card(p), 'Approve', 'Refuse');
     await saysBelow(p, 'Look at the slow start page', 'May I push this branch?', 'It sends the branch to GitHub.', '3 commits, 7 files', 'Without an answer this is left out at 12:10.');
@@ -6682,7 +6829,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates}) {
+function stand({waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -6776,13 +6923,14 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       if (now === 'old') return new Response('404 page not found', {status: 404});
       const way = id => { const s = of(id); return !s ? null : s.parent === boss ? [id] : s.parent && way(s.parent) ? [...way(s.parent), id] : null };
       const list = now || all.filter(s => s.state === 'asking' && !s.archived && way(s.id)).map(s => ({session: s.id, event: {kind: 'ask', id: 'w-' + s.id, tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button'}}));
-      return answer({replies: window.repliesNow ?? replies, ...(leftAt(boss, new URL(url, location).searchParams.get('of')) || {}), asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
+      const missed = window.heldNow ?? held; // an older server says nothing of it
+      return answer({replies: window.repliesNow ?? replies, ...(missed !== 'old' && {held: missed.map(h => ({way: h.session === boss ? [] : way(h.session) || [h.session], ...h}))}), ...(leftAt(boss, new URL(url, location).searchParams.get('of')) || {}), asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
     }
     // What goes to a session stands in wrote, with whose it is. sendsNow says what goes wrong with it.
     if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/messages$/.test(at)) {
       (window.wrote ||= []).push({to: at.split('/')[3], ...JSON.parse(opts.body)}); const says = window.sendsNow;
       if (says === 'wait') await new Promise(r => { window.letGo = r }); if (says === 'lost') throw new TypeError('no connection'); else if (says && says !== 'wait') return new Response(says[1], {status: says[0]});
-      const {answers, text} = wrote.at(-1), c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
+      const {answers, text, goOn, to} = wrote.at(-1); if (goOn) window.heldNow = (window.heldNow ?? held).filter(h => h.session !== to); const c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
       if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
       return new Response(null, {status: 204});
     }
