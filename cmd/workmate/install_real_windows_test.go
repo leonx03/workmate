@@ -304,8 +304,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         foreach ($e in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
           $name = $e.Current.Name
           if ($name) { $names += $name }
-          if ($q.press -and -not $pressed -and $name -ceq $q.press -and $e.Current.IsEnabled -and $e.Current.ControlType -eq [Windows.Automation.ControlType]::Button) {
+          if ($pressed -or -not $e.Current.IsEnabled) { continue }
+          $type = $e.Current.ControlType
+          if ($type -eq [Windows.Automation.ControlType]::Button -and (($q.press -and $name -ceq $q.press) -or ($q.begins -and $name -clike ($q.begins + '*')))) {
             $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $pressed = $true
+          } elseif ($type -eq [Windows.Automation.ControlType]::Edit -and $q.into -and $name -ceq $q.into) {
+            $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($q.text); $pressed = $true
           }
         }
       }
@@ -318,11 +322,18 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 // with that name, if one is given. A window that changes meanwhile gives a part. more are
 // other programs of which it reads the windows too.
 func (c *computer) reads(press string, more ...uint32) []string {
+	return c.asks(map[string]any{"press": press}, more...)
+}
+
+// asks does one thing for the reader: it can also press the button whose name begins with a
+// text, or put a text into the field with a name.
+func (c *computer) asks(q map[string]any, more ...uint32) []string {
 	ids := slices.AppendSeq(more, maps.Keys(c.running()))
 	if len(ids) == 0 {
 		return nil
 	}
-	json.NewEncoder(c.to).Encode(map[string]any{"ids": ids, "press": press})
+	q["ids"] = ids
+	json.NewEncoder(c.to).Encode(q)
 	if !c.from.Scan() {
 		return []string{"the reader stopped"}
 	}
@@ -526,9 +537,9 @@ func (c *computer) until(t *testing.T, what string, f func() bool) {
 	}
 }
 
-func (c *computer) start(t *testing.T, program string) {
+func (c *computer) start(t *testing.T, program string, args ...string) {
 	t.Helper()
-	cmd := exec.Command(program)
+	cmd := exec.Command(program, args...)
 	cmd.Env, cmd.Dir = c.env, filepath.Dir(program)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Token: c.person}
 	if err := cmd.Start(); err != nil {
@@ -594,6 +605,16 @@ func (c *computer) title(t *testing.T, want string) {
 func (c *computer) press(t *testing.T, button string) {
 	t.Helper()
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
+}
+
+func (c *computer) begins(t *testing.T, button string) {
+	t.Helper()
+	c.until(t, "there is a button that begins with "+button, func() bool { return slices.Contains(c.asks(map[string]any{"begins": button}), pressed) })
+}
+
+func (c *computer) fills(t *testing.T, field, text string) {
+	t.Helper()
+	c.until(t, "there is a field "+field, func() bool { return slices.Contains(c.asks(map[string]any{"into": field, "text": text}), pressed) })
 }
 
 // hasVersion finds a value with a version in its name. The names of the keys have that word too.
