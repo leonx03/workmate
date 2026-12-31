@@ -8,7 +8,6 @@ import (
 	"image"
 	"image/jpeg"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -86,12 +85,15 @@ type paper struct {
 	t  *testing.T
 	w  windows.HWND
 	on *thread
-
-	turned atomic.Int32 // the wheel, as Windows counts
 }
 
 // newPaper makes one. A window that does not know of scales is drawn larger by Windows.
 func newPaper(t *testing.T, at Rect, knows bool) *paper {
+	t.Helper()
+	return newWindow(t, "EDIT", 0, 0x04|0x40|0x100, at, knows) // of many lines, that keeps what is selected in sight
+}
+
+func newWindow(t *testing.T, kind string, above, with uintptr, at Rect, knows bool) *paper {
 	t.Helper()
 	p := &paper{t: t}
 	on, err := serve(func() error {
@@ -99,19 +101,18 @@ func newPaper(t *testing.T, at Rect, knows bool) *paper {
 			setDPI.Call(^uintptr(0))
 			defer setDPI.Call(^uintptr(3))
 		}
-		class, _ := windows.UTF16PtrFromString("EDIT")
-		const style = 0x80000000 | 0x10000000 | 0x00200000 | 0x04 | 0x40 | 0x100 // a popup that shows, with a bar, of many lines, that keeps what is selected in sight
-		w, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, style, whole(at.X), whole(at.Y), uintptr(at.Width), uintptr(at.Height), 0, 0, 0, 0)
+		class, _ := windows.UTF16PtrFromString(kind)
+		const style = 0x80000000 | 0x10000000 | 0x00200000 // a popup that shows, with a bar
+		w, _, err := createWindow.Call(above, uintptr(unsafe.Pointer(class)), 0, style|with, whole(at.X), whole(at.Y), uintptr(at.Width), uintptr(at.Height), 0, 0, 0, 0)
 		if w == 0 {
 			return err
 		}
 		p.w = windows.HWND(w)
-		sendMessage.Call(w, 0x00c5, 1<<20, 0) // EM_SETLIMITTEXT
+		if kind == "EDIT" {
+			sendMessage.Call(w, 0x00c5, 1<<20, 0) // EM_SETLIMITTEXT
+		}
 		return nil
 	}, func(m *message) {
-		if m.what == 0x020a { // WM_MOUSEWHEEL
-			p.turned.Add(int32(int16(m.with >> 16)))
-		}
 		translate.Call(uintptr(unsafe.Pointer(m)))
 	}, func() { destroyWindow.Call(uintptr(p.w)) })
 	if err != nil {
@@ -240,8 +241,9 @@ func handsWork(t *testing.T, knows bool) {
 	who.Marked(true)
 	own := look(p.w).Program
 	other := errors.New("another window")
+	list := uintptr(0)
 	may := func(w Window) error {
-		if w.ID != uintptr(p.w) {
+		if w.ID != uintptr(p.w) && w.ID != list {
 			return other
 		}
 		return nil
@@ -346,17 +348,30 @@ func handsWork(t *testing.T, knows bool) {
 	if h.on.Down() {
 		t.Error("something is still down after a drag")
 	}
-	line := func() uintptr { return p.asks(0x00ce, 0, 0) } // EM_GETFIRSTVISIBLELINE
-	does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: -3})
-	p.soon("three notches down", func() bool { return p.turned.Load() == -3*notch })
-	time.Sleep(100 * time.Millisecond)
-	at := line()
-	does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: 2})
-	p.soon("two notches up", func() bool { return p.turned.Load() == -notch })
-	time.Sleep(100 * time.Millisecond)
+
+	// The wheel, in a list over it. Of notches in more than one input Windows sometimes loses one,
+	// so this goes up and down more than once.
+	l := newWindow(t, "LISTBOX", 0x08, 0x40, Rect{120, 90, 500, 300}, knows)
+	list = uintptr(l.w)
+	for i := range 200 { // each its own, so that the picture changes
+		row, _ := windows.UTF16PtrFromString(fmt.Sprint("line ", i))
+		l.asks(0x0180, 0, uintptr(unsafe.Pointer(row))) // LB_ADDSTRING
+	}
 	var lines uint32
 	user32.NewProc("SystemParametersInfoW").Call(0x68, 0, uintptr(unsafe.Pointer(&lines)), 0) // SPI_GETWHEELSCROLLLINES
-	t.Logf("scrolled down to line %d, and up to line %d; Windows says %d lines for a notch", at, line(), lines)
+	top := 0
+	for range 5 {
+		for _, by := range []int{-5, 3} {
+			does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: by})
+			top -= by * int(lines)
+			p.soon(fmt.Sprintf("%d notches bring the list to line %d", by, top), func() bool { return int(l.asks(0x018e, 0, 0)) == top }) // LB_GETTOPINDEX
+		}
+	}
+	t.Logf("the wheel brings a list to line %d", top)
+	l.on.stop()
+	list = 0
+	p.soon("it is in front again", func() bool { Raise(own); return windows.GetForegroundWindow() == p.w })
+
 	for _, spot := range [][2]int{{b.X, b.Y}, {b.X + b.Width - 1, b.Y + b.Height - 1}, {mid[0], mid[1]}} {
 		does(Step{Do: Move, X: spot[0], Y: spot[1]})
 		var now struct{ x, y int32 }
