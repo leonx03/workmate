@@ -61,6 +61,13 @@ func (h *toolsHere) get(link, id string) (toolYes, bool) {
 	return y, ok
 }
 
+// of gives all that count for a link.
+func (h *toolsHere) of(link string) map[string]toolYes {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.read(link)
+}
+
 // set keeps a yes, or takes it away.
 func (h *toolsHere) set(link, id string, y *toolYes) error {
 	h.mu.Lock()
@@ -116,6 +123,18 @@ func (a *App) sayYes(v toolbox.View, r toolbox.Rules) error {
 // mayHere is the half of this computer: whether a person said yes here to this action, for this
 // folder, account and model, and in the sandbox. The other half is toolbox.May, at the server.
 func (a *App) mayHere(w work, o toolbox.Offer) bool {
+	return a.saysHere(w, func(id string, y toolYes) bool {
+		return id == o.Tool && y.At == o.At && y.Round == o.Round && slices.Contains(y.Sums, o.Action.Sum)
+	})
+}
+
+// anyHere reports whether that can be so for any action. Without one nobody has to ask the server.
+func (a *App) anyHere(w work) bool {
+	return a.saysHere(w, func(_ string, y toolYes) bool { return len(y.Sums) > 0 })
+}
+
+// saysHere reports whether there is such a yes for this folder, account and model.
+func (a *App) saysHere(w work, is func(id string, y toolYes) bool) bool {
 	if w.guest() || w.Apart || w.Place != wire.Sandbox || w.Folder == "" || w.Real == "" {
 		return false
 	}
@@ -124,13 +143,14 @@ func (a *App) mayHere(w work, o toolbox.Offer) bool {
 	if i < 0 || rights.Around(cfg.Folders, w.Folder) == nil || may(a.rules(w), w) != nil {
 		return false
 	}
-	y, ok := a.yesHere.get(a.toolLink(), o.Tool)
-	if !ok || y.At != o.At || y.Round != o.Round || !slices.Contains(y.Sums, o.Action.Sum) {
-		return false
-	}
 	name := rights.Name(cfg.Folders, w.Folder)
-	in := slices.ContainsFunc(y.Folders, func(f string) bool { return f != "" && (name == f || strings.HasPrefix(name, f+"/")) })
-	return in && slices.ContainsFunc(y.Who, func(x toolbox.Who) bool {
-		return x.Kind == cfg.Accounts[i].Kind && x.Name == cfg.Accounts[i].Name && slices.Contains(x.Models, w.Real)
-	})
+	for id, y := range a.yesHere.of(a.toolLink()) {
+		in := slices.ContainsFunc(y.Folders, func(f string) bool { return f != "" && (name == f || strings.HasPrefix(name, f+"/")) })
+		if in && is(id, y) && slices.ContainsFunc(y.Who, func(x toolbox.Who) bool {
+			return x.Kind == cfg.Accounts[i].Kind && x.Name == cfg.Accounts[i].Name && slices.Contains(x.Models, w.Real)
+		}) {
+			return true
+		}
+	}
+	return false
 }

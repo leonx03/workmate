@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -37,6 +38,17 @@ type outbox struct {
 	left  int // finished steps that the server does not have
 	wake  chan struct{}
 	empty *sync.Cond
+
+	// Finished steps go in order, so a count says which the server has.
+	put, got int64
+	last     map[string]int64 // of each session with steps that are not there yet: the last of those
+	waits    []stepWait
+}
+
+// stepWait waits until the server has this many finished steps.
+type stepWait struct {
+	upto int64
+	over chan struct{}
 }
 
 func openOutbox(path string) (*outbox, error) {
@@ -44,7 +56,7 @@ func openOutbox(path string) (*outbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &outbox{file: f, src: store.NewID(), wake: make(chan struct{}, 1)}
+	o := &outbox{file: f, src: store.NewID(), wake: make(chan struct{}, 1), last: map[string]int64{}}
 	o.empty = sync.NewCond(&o.mu)
 	r := bufio.NewReader(f)
 	for {
@@ -56,6 +68,7 @@ func openOutbox(path string) (*outbox, error) {
 		var p wire.Posted
 		if json.Unmarshal(line, &p) == nil {
 			o.queue = append(o.queue, p)
+			o.puts(p.Session)
 		}
 	}
 	o.left = len(o.queue)
@@ -90,8 +103,15 @@ func (o *outbox) add(session string, ev wire.Event) error {
 	defer o.mu.Unlock()
 	o.queue = append(o.queue, p)
 	o.left++
+	o.puts(session)
 	o.ring()
 	return err
+}
+
+// puts counts a finished step. The caller holds the lock.
+func (o *outbox) puts(session string) {
+	o.put++
+	o.last[session] = o.put
 }
 
 // write puts a line behind the others. One that is not whole does not count:
@@ -173,8 +193,27 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 			wait(ctx)
 			continue
 		}
+		o.reached(batch)
 		o.sent()
 	}
+}
+
+// reached takes that the server has these steps.
+func (o *outbox) reached(batch []wire.Posted) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range batch {
+		if p.Event.Kind != wire.Delta {
+			o.got++
+		}
+	}
+	maps.DeleteFunc(o.last, func(_ string, n int64) bool { return n <= o.got })
+	o.waits = slices.DeleteFunc(o.waits, func(h stepWait) bool {
+		if h.upto <= o.got {
+			close(h.over)
+		}
+		return h.upto <= o.got
+	})
 }
 
 // sent empties the file, once the server has all that is in it.
@@ -206,6 +245,29 @@ func (o *outbox) drained(ctx context.Context) {
 	for o.left > 0 && ctx.Err() == nil {
 		o.empty.Wait()
 	}
+}
+
+// hears waits until the server has every finished step of a session until now, whatever others add
+// meanwhile. It says no if ctx ended before that.
+func (o *outbox) hears(ctx context.Context, session string) bool {
+	o.mu.Lock()
+	upto := o.last[session]
+	if upto <= o.got {
+		o.mu.Unlock()
+		return true
+	}
+	h := stepWait{upto, make(chan struct{})}
+	o.waits = append(o.waits, h)
+	o.mu.Unlock()
+	select {
+	case <-h.over:
+		return true
+	case <-ctx.Done():
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.waits = slices.DeleteFunc(o.waits, func(x stepWait) bool { return x.over == h.over })
+	return upto <= o.got
 }
 
 // unsent has what private threads said and the server does not have yet. It is in memory alone: when

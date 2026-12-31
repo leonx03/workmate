@@ -41,6 +41,7 @@ const (
 var (
 	toolPause = time.Second     // before the server is asked again how a call ended
 	toolWaits = 2 * time.Minute // so long without the server
+	toolLag   = silence         // so long for the steps before a list or a call to get to the server
 )
 
 // toolLists are the actions of tools that each session has, as the server gave them.
@@ -78,17 +79,25 @@ func (t *toolLists) drop(session string) {
 
 // toolsOffered asks the server what a session may use. A server from before there were tools, and one
 // that cannot be reached, gives nothing; with the latter a session keeps what it had, because
-// each call is looked at anyway.
+// each call is looked at anyway. The server goes by who began the turn, so without the steps before
+// this there is no list at all.
 func (a *App) toolsOffered(ctx context.Context, session string, w work, room int) toolList {
-	if !a.toolsThere.Load() || w.Apart || w.Place != wire.Sandbox {
+	if !a.toolsThere.Load() || w.Apart || w.Place != wire.Sandbox || !a.anyHere(w) {
 		a.toolLists.drop(session)
+		return toolList{}
+	}
+	lag := toolLag
+	if a.LinkState() != Linked {
+		lag = 0 // nothing arrives
+	}
+	if !a.stepsAreThere(ctx, session, lag) {
+		if ctx.Err() == nil { // else the message is taken back, and says nothing of the turn that goes on
+			a.toolLists.drop(session)
+		}
 		return toolList{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
-	if a.LinkState() == Linked {
-		a.outbox.drained(ctx) // else the turn before this one can still go on there
-	}
 	resp, code, err := a.fetch(ctx, http.MethodGet, "/api/app/tools?session="+url.QueryEscape(session), nil)
 	had, _ := a.toolLists.get(session)
 	if err != nil && (code == 0 || code >= 500) {
@@ -111,6 +120,30 @@ func (a *App) toolsOffered(ctx context.Context, session string, w work, room int
 	}
 	a.toolLists.put(session, l)
 	return l
+}
+
+// stepsAreThere waits at most this long until the server has the steps of a session until now.
+func (a *App) stepsAreThere(ctx context.Context, session string, most time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, most)
+	defer cancel()
+	return a.outbox.hears(ctx, session)
+}
+
+// during gives a context that ends with the turn that a session has now, also if a person stops that.
+func (a *App) during(session string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	goes := a.opt.Agent.During(session)
+	go func() {
+		for goes() {
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
+		}
+		cancel()
+	}()
+	return ctx, cancel
 }
 
 // toolsFor gives an agent the actions that both halves allow.
@@ -149,10 +182,10 @@ func isToolName(name string) bool { return strings.Contains(name, "__") }
 
 // offer finds an action by the name that the agent has for it. After a start of the app the
 // list is fetched once more.
-func (a *App) offer(session string, w work, name string) (o toolbox.Offer, most int, ok bool) {
+func (a *App) offer(ctx context.Context, session string, w work, name string) (o toolbox.Offer, most int, ok bool) {
 	l, had := a.toolLists.get(session)
 	if !had {
-		l = a.toolsOffered(context.Background(), session, w, 0)
+		l = a.toolsOffered(ctx, session, w, 0)
 	}
 	i := slices.IndexFunc(l.offers, func(x toolbox.Offer) bool { return x.As == name })
 	if i < 0 {
@@ -182,7 +215,9 @@ func (w work) saidYes(o toolbox.Offer) bool {
 
 // useTool carries out an action of a tool for a session.
 func (a *App) useTool(session string, was work, name string, input json.RawMessage) agent.Reply {
-	o, most, ok := a.offer(session, was, name)
+	ctx, done := a.during(session)
+	defer done()
+	o, most, ok := a.offer(ctx, session, was, name)
 	if !ok || !a.mayHere(was, o) {
 		return agent.Reply{Text: toolOff}
 	}
@@ -216,7 +251,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 		}
 	}
 	q := wire.ToolCall{Session: session, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(o.Use), Input: input, Most: most}
-	res, code := a.sendTool(o.Name, q)
+	res, code := a.sendTool(ctx, o.Name, q)
 	if code == http.StatusPreconditionRequired {
 		ask.At, ask.Why = time.Now().UnixMilli(), "This session asked "+o.Name+" for exactly this before, and nobody knows how that ended. It may have been done already. This yes is for one more time."
 		if _, why := a.asksOr(session, was.use, ask, toolNo); why != "" {
@@ -225,7 +260,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 			return agent.Reply{Text: toolOff}
 		}
 		q.Again = true
-		res, _ = a.sendTool(o.Name, q)
+		res, _ = a.sendTool(ctx, o.Name, q)
 	}
 	out := agent.Reply{Text: res.Text, OK: res.OK}
 	if len(res.Picture) > 0 {
@@ -260,16 +295,19 @@ func shownInput(input json.RawMessage) string {
 }
 
 // sendTool sends a call once, and then only asks how it ended. The code is that of a server that
-// refused it, so then it surely was not carried out.
-func (a *App) sendTool(name string, q wire.ToolCall) (res toolbox.Result, code int) {
+// refused it, so then it surely was not carried out. The server goes by who began the turn, so it
+// first has to have the steps before this, and turn ends that wait.
+func (a *App) sendTool(turn context.Context, name string, q wire.ToolCall) (res toolbox.Result, code int) {
 	q.ID = strings.ToLower(rand.Text())
 	b, err := json.Marshal(q)
 	if err != nil {
 		return toolbox.Result{Text: err.Error()}, 0
 	}
+	if !a.stepsAreThere(turn, q.Session, toolLag) {
+		return toolbox.Result{Text: a.says("The server of Workmate", "Workmate") + " does not have the last steps of this session yet, so " + name + " did not get this. Try again later.", End: toolbox.NotSent}, 0
+	}
 	var got atomic.Bool // a connection: without one the server surely has nothing of it
 	ctx, cancel := context.WithTimeout(httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { got.Store(true) }}), silence)
-	a.outbox.drained(ctx) // the server goes by who began the turn, so it has to know that this one began
 	resp, code, err := a.fetch(ctx, http.MethodPost, "/api/app/tools/calls", bytes.NewReader(b))
 	if err == nil {
 		resp.Body.Close()

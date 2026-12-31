@@ -2,8 +2,11 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -13,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -517,6 +521,256 @@ func TestACallComesAfterTheSteps(t *testing.T) {
 	x.calls(2)
 }
 
+// Only the steps of the session itself hold it up, and those until now.
+func TestAWaitForTheStepsOfOneSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "outbox.jsonl")
+	o, err := openOutbox(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.add("s", wire.Event{Kind: wire.Text, Text: "before the app began"})
+	o.file.Close()
+	if o, err = openOutbox(path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { o.file.Close() })
+	life, end := context.WithCancel(t.Context())
+	var mu sync.Mutex
+	got, stuck := []string{}, atomic.Bool{}
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		o.run(life, func(ctx context.Context, b []byte) error {
+			pause(ctx, 30*time.Millisecond)
+			if stuck.Load() {
+				return errors.New("no connection")
+			}
+			var batch []wire.Posted
+			json.Unmarshal(b, &batch)
+			mu.Lock()
+			defer mu.Unlock()
+			for _, p := range batch {
+				if p.Session == "s" {
+					got = append(got, p.Event.Text)
+				}
+			}
+			return nil
+		}, func(ctx context.Context) { pause(ctx, 10*time.Millisecond) })
+	}()
+	streams := make(chan struct{})
+	go func() { // another session says something all the time
+		defer close(streams)
+		for i := 0; life.Err() == nil; i++ {
+			kind := wire.Delta
+			if i%10 == 0 {
+				kind = wire.Text
+			}
+			o.add("other", wire.Event{Kind: kind, Text: "a word "})
+			time.Sleep(3 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { end(); <-streams; <-over })
+	takes := func(ctx context.Context, session string, want bool, most time.Duration) {
+		t.Helper()
+		began, out := time.Now(), make(chan bool, 1)
+		go func() { out <- o.hears(ctx, session) }()
+		select {
+		case is := <-out:
+			if took := time.Since(began); is != want || took > most {
+				t.Errorf("%s: %v after %s", session, is, took)
+			}
+		case <-time.After(most):
+			t.Errorf("%s: not back after %s", session, most)
+		}
+	}
+	within := func(d time.Duration) context.Context {
+		ctx, cancel := context.WithTimeout(t.Context(), d)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	takes(within(3*time.Second), "s", true, 2*time.Second)
+	for i := range 3 {
+		o.add("s", wire.Event{Kind: wire.Text, Text: fmt.Sprint(i)})
+		takes(within(3*time.Second), "s", true, 2*time.Second)
+		mu.Lock()
+		if len(got) != i+2 || got[i+1] != fmt.Sprint(i) {
+			t.Errorf("it is told of what the server does not have: %q", got)
+		}
+		mu.Unlock()
+	}
+	// The steps cannot arrive: it ends at its limit, or at once with a Stop.
+	stuck.Store(true)
+	o.add("s", wire.Event{Kind: wire.Text, Text: "stuck"})
+	takes(within(200*time.Millisecond), "s", false, time.Second)
+	ctx, stop := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, stop)
+	takes(ctx, "s", false, time.Second)
+	takes(within(3*time.Second), "quiet", true, 100*time.Millisecond)
+	stuck.Store(false)
+	takes(within(3*time.Second), "s", true, 2*time.Second)
+}
+
+// holdsSteps holds back the steps on their way to the server, while the link stays up.
+func (x *tooled) holdsSteps() (free func()) {
+	x.t.Helper()
+	x.deaf.Lock()
+	free = sync.OnceFunc(x.deaf.Unlock)
+	x.t.Cleanup(free)
+	if err := x.app.record(x.id, wire.Event{Kind: wire.Text, Text: "I look."}); err != nil {
+		x.t.Fatal(err)
+	}
+	return free
+}
+
+func toolLimit(t *testing.T, d time.Duration) {
+	was := toolLag
+	toolLag = d
+	t.Cleanup(func() { toolLag = was })
+}
+
+// takes looks how long something of the app takes at most.
+func (x *tooled) takes(what string, most time.Duration, do func()) {
+	x.t.Helper()
+	out := make(chan struct{})
+	go func() { defer close(out); do() }()
+	select {
+	case <-out:
+	case <-time.After(most):
+		x.t.Fatalf("%s: not back after %s", what, most)
+	}
+}
+
+// Without the steps before it a message begins all the same, and has no tools then.
+func TestAMessageBeginsWithoutTheSteps(t *testing.T) {
+	toolLimit(t, 500*time.Millisecond)
+	x := newTooled(t)
+	x.adds("Notes")
+	x.starts("c", "think")
+	if w := x.app.works.get(x.id); len(x.app.toolsFor(t.Context(), x.id, w, 0)) != 1 {
+		t.Fatal("no tools as it should be")
+	}
+	free := x.holdsSteps()
+	w := x.app.works.get(x.id)
+	x.takes("the list", 3*time.Second, func() {
+		if l := x.app.toolsFor(t.Context(), x.id, w, 0); len(l) != 0 {
+			t.Errorf("a list on an old state: %+v", l)
+		}
+	})
+	if l, had := x.app.toolLists.get(x.id); had {
+		t.Errorf("it keeps the old list: %+v", l)
+	}
+	free()
+	x.starts("c", "a (ends)")
+	x.rests()
+	eventually(t, "the server has all", x.app.outbox.told)
+	free = x.holdsSteps()
+	x.say("think")
+	x.takes("the message", 15*time.Second, x.goes)
+	x.takes("a call", 5*time.Second, func() {
+		if r := x.hears(x.uses(seeks, `{"words":"one"}`)); r.OK {
+			t.Errorf("%+v", r)
+		}
+	})
+	x.calls(0)
+	free()
+	eventually(t, "the server has all", x.app.outbox.told)
+	if l := x.app.toolsFor(t.Context(), x.id, x.app.works.get(x.id), 0); len(l) != 1 {
+		t.Errorf("no tools once the server has the steps: %+v", l)
+	}
+}
+
+// A call that waits for the steps before it ends at its limit and with a Stop, and surely was not sent.
+func TestACallEndsWithoutTheSteps(t *testing.T) {
+	toolLimit(t, 500*time.Millisecond)
+	x := newTooled(t)
+	x.adds("Notes")
+	x.starts("c", "think")
+	got := x.uses(seeks, `{}`)
+	x.says(x.asked(1), true)
+	x.hears(got)
+	free := x.holdsSteps()
+	x.takes("the call", 3*time.Second, func() {
+		if r := x.hears(x.uses(seeks, `{"words":"one"}`)); r.OK || !strings.Contains(r.Text, "Notes did not get this") || strings.Contains(r.Text, "cannot reach") {
+			t.Errorf("%+v", r)
+		}
+	})
+	toolLag = time.Minute
+	got = x.uses(seeks, `{"words":"two"}`)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case r := <-got:
+		t.Errorf("it did not wait: %+v", r)
+	default:
+	}
+	x.app.halt(x.id)
+	x.takes("a call after a Stop", 3*time.Second, func() {
+		if r := x.hears(got); r.OK || !strings.Contains(r.Text, "Notes did not get this") {
+			t.Errorf("%+v", r)
+		}
+	})
+	free()
+	eventually(t, "the server has all", x.app.outbox.told)
+	x.calls(1)
+}
+
+// A Stop also ends the wait of a message that did not begin, and leaves what the session had.
+func TestAStopEndsTheWaitOfAMessage(t *testing.T) {
+	toolLimit(t, time.Minute)
+	x := newTooled(t)
+	x.adds("Notes")
+	x.starts("c", "a (ends)")
+	x.rests()
+	x.holdsSteps()
+	ctx, stop := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, stop)
+	x.takes("the list", 3*time.Second, func() {
+		if l := x.app.toolsFor(ctx, x.id, x.app.works.get(x.id), 0); len(l) != 0 {
+			t.Errorf("%+v", l)
+		}
+	})
+	if _, had := x.app.toolLists.get(x.id); !had {
+		t.Error("a message that was taken back takes the tools of the turn that goes on")
+	}
+}
+
+// Where this computer has no yes that fits, nothing waits and nobody asks.
+func TestNoWaitWithoutATool(t *testing.T) {
+	toolLimit(t, time.Minute)
+	x := newTooled(t)
+	x.starts("c", "a (ends)")
+	x.rests()
+	asked := atomic.Int32{}
+	x.loses.Store(func(path string) bool {
+		if path == "/api/app/tools" {
+			asked.Add(1)
+		}
+		return false
+	})
+	free := x.holdsSteps()
+	w := x.app.works.get(x.id)
+	x.takes("no tool at all", time.Second, func() { x.app.toolsFor(t.Context(), x.id, w, 0) })
+	x.say("think")
+	x.takes("the message", 15*time.Second, x.goes)
+	free()
+	x.adds("Notes")
+	eventually(t, "the server has all", x.app.outbox.told)
+	x.holdsSteps()
+	for name, change := range map[string]func(*work){
+		"another model": func(w *work) { w.Real = "small-1" }, "another account": func(w *work) { w.Account = "d" }, "another folder": func(w *work) { w.Folder = filepath.Dir(w.Folder) },
+	} {
+		w := x.app.works.get(x.id)
+		change(&w)
+		x.takes(name, time.Second, func() {
+			if l := x.app.toolsFor(t.Context(), x.id, w, 0); len(l) != 0 {
+				t.Errorf("%s: %+v", name, l)
+			}
+		})
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("the server was asked %d times", n)
+	}
+}
+
 func TestToolWithoutAServer(t *testing.T) {
 	x := newTooled(t)
 	x.adds("Notes")
@@ -579,7 +833,7 @@ func TestToolWithoutAServer(t *testing.T) {
 	// No server at all: it surely was not sent.
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "127.0.0.1:1" })
-	if res, _ := a.sendTool("Notes", wire.ToolCall{Session: x.id}); res.End != toolbox.NotSent || !strings.Contains(res.Text, "cannot reach its server") {
+	if res, _ := a.sendTool(t.Context(), "Notes", wire.ToolCall{Session: x.id}); res.End != toolbox.NotSent || !strings.Contains(res.Text, "cannot reach its server") {
 		t.Errorf("%+v", res)
 	}
 }
