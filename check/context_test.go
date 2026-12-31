@@ -5,6 +5,7 @@ package check
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -163,6 +164,7 @@ type scripted struct {
 	mu    sync.Mutex
 	full  []int // of the requests that are no summary, from 1
 	last  int
+	wait  func(n int) // before the answer to such a request, so that no test depends on how fast it goes
 	n     int
 	asked []sentTo
 }
@@ -207,6 +209,9 @@ func (m *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.mu.Unlock()
+	if !sums && m.wait != nil {
+		m.wait(n)
+	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(kind string, v map[string]any) {
@@ -283,7 +288,7 @@ func TestContextGiven(t *testing.T) {
 				}
 				var mu sync.Mutex
 				var evs []wire.Event
-				asked := 0
+				asked, came := 0, 0
 				h := &agent.Host{GiveTime: 300 * time.Millisecond, GiveEvery: 50 * time.Millisecond, Decide: func(string, agent.Action) string { return wire.Yes },
 					Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() },
 					GiveBack: func(ctx context.Context, _ string) (agent.Again, error) {
@@ -295,6 +300,9 @@ func TestContextGiven(t *testing.T) {
 							<-ctx.Done()
 							return agent.Again{}, ctx.Err()
 						}
+						mu.Lock()
+						defer mu.Unlock()
+						came++
 						return agent.Again{Text: fmt.Sprintf("QUINCE-%d", n)}, nil
 					}}
 				defer h.Close()
@@ -322,6 +330,26 @@ func TestContextGiven(t *testing.T) {
 						}
 					}
 				}
+				// The first request after each summary waits until the text is there. Codex has it then, and
+				// Claude Code gets it with one of the steps that still come.
+				m.wait = func(n int) {
+					i := slices.Index(m.full, n-1) + 1
+					for end := time.Now().Add(20 * time.Second); i > 0; time.Sleep(5 * time.Millisecond) {
+						if time.Now().After(end) {
+							t.Errorf("request %d waited in vain for the text", n)
+							return
+						}
+						mu.Lock()
+						there := came
+						mu.Unlock()
+						if kind == wire.OpenAI {
+							there = count(wire.GaveBack, true)
+						}
+						if there >= i {
+							return
+						}
+					}
+				}
 				job := agent.Job{Session: "s", Folder: t.TempDir(), Account: account, Model: model, Room: wire.Room{Size: 65536}}
 				if err := h.Send(job, "do the steps"); err != nil {
 					t.Fatal(err)
@@ -334,7 +362,7 @@ func TestContextGiven(t *testing.T) {
 				}
 				for i, list := range after {
 					have := slices.IndexFunc(list, func(x sentTo) bool { return len(x.marks) > 0 })
-					if !late && have != first || late && have < first {
+					if have < 0 || !late && have > first {
 						t.Errorf("after summary %d it is there from request %d: %+v", i+1, have+1, list)
 						continue
 					}
@@ -375,6 +403,108 @@ func TestContextGiven(t *testing.T) {
 				until("the end of the next turn", 3, func() int { return count(wire.Done, false) })
 				if after = m.after(); len(after) != 3 || len(after[2]) == 0 || !slices.Equal(after[2][0].marks, []string{"QUINCE-3"}) {
 					t.Errorf("after the one by hand: %+v", after)
+				}
+			})
+		}
+	}
+}
+
+// The turn can end before the server answered. Then the next message brings the text, once, also if a
+// good answer came after the end of that turn.
+func TestContextGivenAfterTheTurn(t *testing.T) {
+	for _, kind := range []string{wire.Own, wire.OpenAI} {
+		for _, good := range []bool{false, true} {
+			t.Run(fmt.Sprint(kind, " good=", good), func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var told []string
+				seen := func(what string) (n int) {
+					mu.Lock()
+					defer mu.Unlock()
+					for _, x := range told {
+						if x == what {
+							n++
+						}
+					}
+					return n
+				}
+				until := func(what string, n int) {
+					t.Helper()
+					for end := time.Now().Add(30 * time.Second); seen(what) < n; time.Sleep(5 * time.Millisecond) {
+						if time.Now().After(end) {
+							mu.Lock()
+							defer mu.Unlock()
+							t.Fatalf("waited in vain for %s: %q", what, told)
+						}
+					}
+				}
+				asks, over := make(chan struct{}), make(chan struct{})
+				m := &scripted{full: []int{2}, last: 3, wait: func(n int) {
+					if n == 3 { // the turn ends with this one, once somebody waits for the server
+						select {
+						case <-asks:
+						case <-time.After(20 * time.Second):
+							t.Error("nobody asked the server while the turn went on")
+						}
+					}
+				}}
+				hs := httptest.NewServer(m)
+				defer hs.Close()
+				account, model, at := ownModels(t, hs.URL), "own-model", 2 // Claude Code itself waits for the first answer
+				if kind == wire.OpenAI {
+					account, model, at = openAI(t, hs.URL), "gpt-6-sol", 1
+				}
+				asked := 0
+				h := &agent.Host{GiveTime: time.Minute, GiveEvery: 5 * time.Millisecond, Decide: func(string, agent.Action) string { return wire.Yes },
+					Emit: func(_ string, ev wire.Event) {
+						what := ev.Kind
+						if ev.Kind == wire.GaveBack {
+							what = fmt.Sprint(what, " ", ev.OK)
+						}
+						mu.Lock()
+						told = append(told, what)
+						mu.Unlock()
+					},
+					GiveBack: func(context.Context, string) (agent.Again, error) {
+						mu.Lock()
+						asked++
+						n := asked
+						mu.Unlock()
+						if n == at {
+							close(asks)
+							<-over
+							if good {
+								return agent.Again{Text: "QUINCE-1"}, nil
+							}
+						}
+						return agent.Again{}, errors.New("away")
+					}}
+				defer h.Close()
+				ends := sync.OnceFunc(func() { close(over) })
+				defer ends()
+				job := agent.Job{Session: "s", Folder: t.TempDir(), Account: account, Model: model, Room: wire.Room{Size: 65536}}
+				h.Send(job, "do the steps")
+				until(wire.Done, 1)
+				ends()
+				if good && kind == wire.OpenAI { // it takes it at rest too
+					until("gaveback true", 1)
+				} else {
+					until("gaveback false", 1)
+				}
+				// The server gives it with the message, as long as it did not hear that the agent has it.
+				job.Again = &agent.Again{Text: "QUINCE-2"}
+				for i, text := range []string{"one more", "and one more"} {
+					if err := h.Send(job, text); err != nil {
+						t.Fatal(err)
+					}
+					until(wire.Done, i+2)
+					list := m.after()
+					if last := list[0][len(list[0])-1]; len(list) != 1 || len(last.marks) != 1 {
+						t.Errorf("after %q: %+v", text, list)
+					}
+				}
+				if n := seen("gaveback true"); n != 1 {
+					t.Errorf("%d lines that it was given", n)
 				}
 			})
 		}
