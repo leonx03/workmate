@@ -4,6 +4,8 @@ package check
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -67,5 +69,56 @@ func TestToolSearch(t *testing.T) {
 	// The fake model answers to the tool, that stands in the same message.
 	if said, talk := say(account, stuck.ID, "hello"); talk != stuck.ID || !strings.Contains(said, "The tool said: ") {
 		t.Errorf("does not go on: %q in %s, not %s", said, talk, stuck.ID)
+	}
+}
+
+// TestOneListOfSteps looks at the tools that a model really gets. The one for the list of Workmate is
+// there from the start, and those that the agents have themselves for that are not.
+func TestOneListOfSteps(t *testing.T) {
+	folder := t.TempDir()
+	url := fakeModel(t, folder)
+	for name, x := range map[string]struct {
+		account agent.Account
+		model   string // by its name Claude Code takes it for an older one, which has lists of its own
+	}{"Claude Code": {ownModels(t, url), "claude-sonnet-4-5"}, "Codex": {openAI(t, url), "own-model"}} {
+		ended := make(chan string, 1)
+		h := &agent.Host{Emit: func(_ string, ev wire.Event) {
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				ended <- ev.Text
+			}
+		}, Tools: []agent.Tool{{Name: "keep_tasks", Description: "Keeps the list.", Always: true, Brief: "Use the list of " + name + ".",
+			Input: map[string]any{"type": "object", "properties": map[string]any{}}}}}
+		err := h.Send(agent.Job{Session: "s", Folder: folder, Account: x.account, Model: x.model}, "hello "+name)
+		if err == nil {
+			select {
+			case text := <-ended:
+				if text != "" {
+					t.Errorf("%s: %s", name, text)
+				}
+			case <-time.After(40 * time.Second):
+				t.Errorf("%s: no end", name)
+			}
+		}
+		h.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(url + "/requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		asked := string(b)
+		for _, has := range []string{"hello " + name, "keep_tasks", "Use the list of " + name + "."} {
+			if !strings.Contains(asked, has) {
+				t.Errorf("%s: %q is not in what the model gets", name, has)
+			}
+		}
+		for _, no := range []string{"TodoWrite", "TaskCreate", "TaskGet", "TaskUpdate", "TaskList", "update_plan"} {
+			if strings.Contains(asked, `"`+no+`"`) || strings.Contains(asked, `\"`+no+`\"`) {
+				t.Errorf("%s: the model has %s too", name, no)
+			}
+		}
 	}
 }
