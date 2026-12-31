@@ -326,6 +326,15 @@ func TestAdminTimeIsOver(t *testing.T) {
 	}
 }
 
+// readsAdmin reads what is on disk, as an app that starts. The word to the server about a change
+// before it can still be on its way, and that reads the same: so nobody sees it half read.
+func (a *App) readsAdmin() error {
+	a.admins.mu.Lock()
+	defer a.admins.mu.Unlock()
+	a.admins.kept = adminKept{}
+	return a.admins.open(a.admins.path)
+}
+
 func TestAdminAfterARestart(t *testing.T) {
 	a, m := withAdmin(t)
 	a.SetAdmin(turn("on", "direct", 60), "pc", true)
@@ -336,8 +345,7 @@ func TestAdminAfterARestart(t *testing.T) {
 	key := string(a.admins.kept.Key)
 	a.admins.mu.Unlock()
 	a.closeAdmin()
-	a.admins.kept = adminKept{}
-	if err := a.admins.open(a.admins.path); err != nil {
+	if err := a.readsAdmin(); err != nil {
 		t.Fatal(err)
 	}
 	if string(a.admins.kept.Key) != key {
@@ -348,7 +356,7 @@ func TestAdminAfterARestart(t *testing.T) {
 	}
 	a.SetAdmin(turn("on", "boxed"), "pc", true)
 	a.closeAdmin()
-	if err := a.admins.open(a.admins.path); err != nil || !a.hasAdmin("boxed") {
+	if err := a.readsAdmin(); err != nil || !a.hasAdmin("boxed") {
 		t.Errorf("without a time it is off after a restart: %v", err)
 	}
 	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
@@ -358,7 +366,7 @@ func TestAdminAfterARestart(t *testing.T) {
 		t.Errorf("%d starts", starts)
 	}
 	os.WriteFile(a.admins.path, []byte("{"), 0o600)
-	if err := a.admins.open(a.admins.path); err != nil || a.hasAdmin("boxed") {
+	if err := a.readsAdmin(); err != nil || a.hasAdmin("boxed") {
 		t.Errorf("a file that is broken: %v", err)
 	}
 }

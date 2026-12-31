@@ -1077,6 +1077,7 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 				look("from a phone by the "+name+" name", "", func(f wire.Folder) bool { return k.is(f) == wire.No })
 			}
 			// The window hears that it cannot be now for what is not about its rules, or about all folders at once.
+			a.remember() // the app does so by itself at any moment, and that is no change by what is refused
 			was := asText(a.Config().Folders, "")
 			history := a.History(1000)
 			for name, p := range names {
@@ -1397,7 +1398,8 @@ func TestANarrowingInAMove(t *testing.T) {
 				}
 			}
 			code, out := x.moves()
-			if code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && step == "held" && out.More) { // it came just before the last look
+			// It came just before the last look, or between what a person saw and the press.
+			if early := step == "before" || step == "held"; code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && early && out.More) {
 				x.is(x.from, x.to)
 				code, out = x.moves()
 			}
