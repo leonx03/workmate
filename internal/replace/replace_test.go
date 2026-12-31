@@ -939,10 +939,17 @@ func TestOnlyOneAtATime(t *testing.T) {
 		t.Error(out)
 	}
 	free()
-	if free, err = lock(filepath.Join(p.set, "replace.lock")); err != nil {
-		t.Fatal(err)
-	}
-	free()
+	// On Unix a program that another test starts just now has the files of this one open too,
+	// until it runs, and the lock goes with the last of them.
+	p.soon("the lock is free", func() bool {
+		free, err := lock(filepath.Join(p.set, "replace.lock"))
+		if err == nil {
+			free()
+		} else if !errors.Is(err, errTaken) {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
 }
 
 func TestAPersonChooses(t *testing.T) {
