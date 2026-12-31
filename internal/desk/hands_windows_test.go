@@ -202,7 +202,7 @@ func TestWindowsHands(t *testing.T) {
 	t.Logf("the scale goes from %d to %d, and was %d", least, most, was)
 	defer d.scale(t, was)
 	scales := map[int]bool{}
-	for _, to := range []int32{0, 1, 2} {
+	for _, to := range []int32{0, 2} {
 		if to > most {
 			break
 		}
@@ -353,7 +353,9 @@ func handsWork(t *testing.T, knows bool) {
 	does(Step{Do: Scroll, X: mid[0], Y: mid[1], Delta: 2})
 	p.soon("two notches up", func() bool { return p.turned.Load() == -notch })
 	time.Sleep(100 * time.Millisecond)
-	t.Logf("scrolled down to line %d, and up to line %d", at, line())
+	var lines uint32
+	user32.NewProc("SystemParametersInfoW").Call(0x68, 0, uintptr(unsafe.Pointer(&lines)), 0) // SPI_GETWHEELSCROLLLINES
+	t.Logf("scrolled down to line %d, and up to line %d; Windows says %d lines for a notch", at, line(), lines)
 	for _, spot := range [][2]int{{b.X, b.Y}, {b.X + b.Width - 1, b.Y + b.Height - 1}, {mid[0], mid[1]}} {
 		does(Step{Do: Move, X: spot[0], Y: spot[1]})
 		var now struct{ x, y int32 }

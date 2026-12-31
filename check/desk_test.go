@@ -244,12 +244,17 @@ func cannot(t *testing.T, format string, args ...any) {
 	t.Logf("SKIPPED: "+format, args...)
 }
 
-// TestDesk holds the real DeskDive to what Workmate knows of it. It takes a
-// picture if this computer lets it.
+// TestDesk holds what does the work on the screen to what Workmate knows of it, for both kinds of
+// yes: the real DeskDive, that takes a picture if this computer lets it, and Hands.
 func TestDesk(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("DeskDive only runs on Windows")
+		t.Skip("the desktop can only be used on Windows")
 	}
+	t.Run("a yes for one program", withDeskDive)
+	t.Run("a yes for the computer", withHands)
+}
+
+func withDeskDive(t *testing.T) {
 	dir := t.TempDir()
 	if err := desk.Fetch(t.Context(), dir, http.DefaultClient); err != nil {
 		t.Fatal(err)
@@ -304,6 +309,14 @@ func TestDesk(t *testing.T) {
 		} else {
 			t.Logf("✓ a sharp part of %d x %d, and a step after it", part.Width, part.Height)
 		}
+	}
+	// Enter waits for a click on its card, and nothing is pressed before that.
+	if _, err := d.Look(t.Context(), p.Bounds); err != nil {
+		cannot(t, "no picture before Enter on this computer: %v", err)
+	} else if h := (*desk.Halt)(nil); !errors.As(d.Do(t.Context(), desk.Step{Do: desk.Key, Keys: []string{"enter"}}), &h) || h.State != desk.Reviewing {
+		t.Errorf("Enter does not wait for a click: %v", h)
+	} else {
+		t.Log("✓ Enter waits for a click")
 	}
 	at := time.Now()
 	d.Close()
