@@ -9,8 +9,8 @@ const [, , at, id, both, wide] = process.argv, must = (ok, what) => { if (!ok) t
   await p.goto(at + '/#s/' + id);
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
   if (wide) {
-    const row = 'Let this session use the computer', turns = () => p.evaluate(async id => (await (await fetch(`/api/sessions/${id}/events`)).json()).events.filter(e => e.kind === 'done').length, id), yes = p.locator('.ln.given'), before = await yes.count();
-    const over = async n => { for (let i = 0; await turns() <= n; i++) { if (i > 300) throw new Error('the turn does not end'); await p.waitForTimeout(100) } await p.locator('.now', {hasText: 'Ready'}).waitFor() };
+    const row = 'Let this session use the computer', ended = () => p.evaluate(async id => (await (await fetch(`/api/sessions/${id}/events`)).json()).events.findLast(e => e.kind === 'done')?.seq || 0, id), yes = p.locator('.ln.given'), before = await yes.count();
+    const over = async n => { for (let i = 0; await ended() <= n; i++) { if (i > 300) throw new Error('the turn does not end'); await p.waitForTimeout(100) } await p.locator('.now', {hasText: 'Ready'}).waitFor() };
     await p.getByText('direct · auto').waitFor();
     await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click();
     await p.getByRole('button', {name: row + '…'}).click();
@@ -19,13 +19,13 @@ const [, , at, id, both, wide] = process.argv, must = (ok, what) => { if (!ok) t
     await p.locator('.uses').getByText('May use pc').waitFor();
     must(true, 'a person lets the session use the computer before it asks');
     for (let i = 1; i <= 2; i++) {
-      const n = await turns();
+      const n = await ended();
       await say(both); await over(n);
       must(await yes.count() === before && await p.locator('.uses').getByText('May use pc').isVisible(), `turn ${i} asks nothing, and the page still says that it may`);
     }
     await p.getByRole('button', {name: 'Take back'}).click();
     await p.locator('.uses').waitFor({state: 'detached'});
-    const n = await turns();
+    const n = await ended();
     await say(both);
     await p.locator('.ask').getByText('May I work in Text Editor on pc?').waitFor();
     must(true, 'once it is taken back it asks again');
