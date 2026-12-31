@@ -23,11 +23,14 @@ type madeUpWindows struct {
 	down   bool
 	locked error
 	taken  bool
-	takes  int             // of the next call, if it is not all; -1 for none
-	each   func(calls int) // after each call
-	shows  func() []byte   // on the screen
-	shots  [][2]int        // sizes that were asked for
-	last   time.Time       // that a person was there
+	takes  int                   // of the next call, if it is not all; -1 for none
+	each   func(calls int)       // after each call
+	shows  func() []byte         // on the screen
+	shots  [][2]int              // sizes that were asked for
+	last   time.Time             // that a person was there
+	at     func(x, y int) Window // if it is not the one in front
+	strips []Rect                // that were read
+	paints func(part Rect, strip []byte)
 }
 
 var paperOpen = Window{ID: 7, Program: Program{Path: `C:\Apps\Notes.exe`}, Bounds: Rect{X: 100, Y: 100, Width: 400, Height: 300}}
@@ -42,8 +45,13 @@ func (m *madeUpWindows) Front() (Window, error) {
 	defer m.mu.Unlock()
 	return m.front, nil
 }
-func (m *madeUpWindows) At(int, int) (Window, error) {
-	return m.Front()
+func (m *madeUpWindows) At(x, y int) (w Window, err error) {
+	m.set(func() {
+		if w = m.front; m.at != nil {
+			w = m.at(x, y)
+		}
+	})
+	return w, nil
 }
 func (m *madeUpWindows) Screen(x, _ int, known bool) (Rect, error) {
 	if known && x < 0 {
@@ -335,10 +343,27 @@ func TestHands(t *testing.T) {
 			do   func(m *madeUpWindows)
 			want []input
 		}{
-			"a person":       {func(m *madeUpWindows) { m.last = time.Now() }, back},
-			"another window": {func(m *madeUpWindows) { m.front = other }, append(slices.Clone(escape), back...)},
+			"a person":           {func(m *madeUpWindows) { m.last = time.Now() }, back},
+			"a window over all":  {func(m *madeUpWindows) { m.front = other }, back}, // Escape would be for that one
+			"a window elsewhere": {func(m *madeUpWindows) { m.front, m.at = other, func(int, int) Window { return paperOpen } }, back},
+			// Escape goes to the window that is dragged in.
+			"a window over the start that has no keys": {func(m *madeUpWindows) {
+				m.last, m.at = time.Now(), func(int, int) Window { return other }
+			}, append(slices.Clone(escape), back...)},
+			// And else it ends at the place nearest to the start that is still of that window.
+			"a window over the start": {func(m *madeUpWindows) {
+				m.front, m.at = other, func(x, _ int) Window {
+					if x < 155 {
+						return other
+					}
+					return paperOpen
+				}
+			}, []input{{kind: moves, x: 159, y: 153}, {kind: clicks, name: "left", up: true}}},
 		} {
 			for _, halfway := range []int{3, 5, 2 + dragParts} { // the last one is at the end, before the button comes up
+				if halfway > 5 && (name == "a window elsewhere" || name == "a window over the start") {
+					continue // it ends in its own window then, so all is well
+				}
 				m, h := madeUpHands(t, nil)
 				time.Sleep(time.Millisecond)
 				m.each = func(n int) {
