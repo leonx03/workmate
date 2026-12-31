@@ -2854,7 +2854,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 ## Not proven yet
 
-- The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
+- The desktop on a real Windows computer: with a real model, more than one screen, a locked screen, and with DeskDive also scaled screens and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive and Hands only on a build machine. There Hands worked on a scaled screen, and left out a window that asks for that. Its programs are not signed, so Windows may warn.
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
