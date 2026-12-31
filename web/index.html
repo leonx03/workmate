@@ -50,13 +50,15 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .block{background:var(--side);border:1px solid var(--line);padding:6px 12px;outline-offset:-2px}.block ul{list-style:none;margin:0;padding:0}.subs>ul{padding-top:2px}
 .s{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:0 10px;padding:4px 0;align-items:baseline;font-size:14px;line-height:1.45;overflow-wrap:anywhere}.s time{font-size:13px;color:var(--dim);white-space:nowrap}
 .s .ring{width:17px;height:17px;border:1.5px solid var(--dim);border-radius:50%;display:grid;place-items:center;font-size:11px;line-height:1;font-weight:700;align-self:start;margin-top:2px}
-.s.done>.ring{background:var(--dim);color:var(--bg)}.s.done>.t{text-decoration:line-through;color:var(--dim)}.s.busy>.t,.s.wait>.t{font-weight:650}
+.s.done>.ring{background:var(--dim);color:var(--bg)}.s.done>.t{text-decoration:line-through;color:var(--dim)}.s.busy>.t,.s.needs>.t{font-weight:650}
 .s.busy>.ring{border-color:var(--ink);border-right-color:#0000;animation:turn 1.4s linear infinite}.s.still>.ring{animation:none}@keyframes turn{to{transform:rotate(360deg)}}
-.s.stuck>.ring{background:var(--hott);border-color:var(--hott);color:var(--bg)}.s.wait>.ring{background:var(--hot);border-color:var(--hot);color:var(--on)}.s.stop>.ring{border-color:var(--hott);color:var(--hott)}
+.s.stuck>.ring{background:var(--hott);border-color:var(--hott);color:var(--bg)}.s.needs>.ring{background:var(--hot);border-color:var(--hot);color:var(--on)}.s.stop>.ring{border-color:var(--hott);color:var(--hott)}
 .s .why{grid-column:2/-1;font-size:13px;color:var(--hott)}.s .subs{grid-column:2/-1}.subs .s{font-size:13px}
 .block .unfold{display:flex;gap:10px;width:100%;min-height:32px;align-items:center;font-size:13px;color:var(--dim)}.block .unfold::before{content:"▸";width:18px;text-align:center;flex:none}.block .unfold[aria-expanded=true]::before{content:"▾"}.block .unfold:hover{color:var(--ink)}.block .unfold.hot{color:var(--hott);font-weight:650}.block .unfold>span{min-width:0;overflow-wrap:anywhere}
 .s>button.t{text-align:start;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;min-height:28px}.s.done>button.t{text-decoration:line-through underline}.s>button.t:hover{text-decoration-color:currentcolor}.s:has(>button.t){align-items:center}.block li:has(>.unfold)+.s:has(>button.t){margin-top:4px}.s:has(>button.t)>.ring{align-self:center;margin:0}
-@media(pointer:coarse),(max-width:700px){.block .unfold,.s>button.t{min-height:44px}}
+/* What stays of it above the message that came after it: one line. */
+.old{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.old::before{content:"▸"}.old[aria-expanded=true]::before{content:"▾"}.old::after{content:"";flex:1;border-top:1px solid var(--line)}.old:hover{color:var(--ink)}
+@media(pointer:coarse),(max-width:700px){.block .unfold,.s>button.t,.old{min-height:44px}}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
@@ -1440,7 +1442,7 @@ function workers(id) {
 // What a session says that it does stands as one block under its newest answer: the list that it keeps
 // with keep_tasks, and the subagents of its turn. Session.Tasks is the only source: the page makes up no
 // step, and ticks none off.
-const STEP = {todo: ['', 'to do'], busy: ['', 'busy'], done: ['✓', 'done'], stuck: ['✕', 'stuck'], wait: ['!', 'waits for you'], stop: ['■', 'stopped']};
+const STEP = {todo: ['', 'to do'], busy: ['', 'busy'], done: ['✓', 'done'], stuck: ['✕', 'stuck'], needs: ['!', 'waits for you'], stop: ['■', 'stopped']};
 // stepRow draws one step: its state, its text, why it is stuck, and what more stands under it. still is a
 // ring that does not turn, since is when it began, and opens makes the text a button.
 function stepRow({text, state, note, still, since, opens, key = text}, ...more) {
@@ -1454,13 +1456,16 @@ function stepRow({text, state, note, still, since, opens, key = text}, ...more) 
 // while it asks something, and subagents. Another list begins folded.
 const openedIn = new Map;
 function openIn(s) { const x = openedIn.get(s.id); if (x && x.list === s.list?.id) return x; const y = {list: s.list?.id, subs: new Set}; openedIn.set(s.id, y); return y }
-// listNowOf gives the steps in the block, and the place of the one that is busy.
-function listNowOf(s) { const list = s.role === 'coordinator' || s.list?.shut ? [] : s.tasks || []; return [list, list.findIndex(t => t.state === 'busy')] }
+// listNowOf gives the steps in the block, and the place of the one that is busy. The message that makes a
+// list one line comes right before the row that says so, and the block goes with the first of the two.
+const isShut = s => !!s.list && (s.list.shut || ses.olds.get(s.list.id)?.row === s.list);
+function listNowOf(s) { const list = s.role === 'coordinator' || isShut(s) ? [] : s.tasks || []; return [list, list.findIndex(t => t.state === 'busy')] }
 // stepSays is what the bar says of the steps while something goes on.
 function stepSays(s) { const [list, at] = listNowOf(s); return list.length > 1 && at >= 0 ? `step ${at + 1} of ${list.length}` : '' }
 // wasCut says whether the last turn was cut off or stopped. What was busy then does not go on by itself.
 const wasCut = s => { const end = ses.flow.filter(x => x.end).at(-1)?.end; return !atWork(s) && s.state !== 'running' && !s.limit && (s.state === 'failed' || !!end && wasStopped(end)) };
 function drawSteps(s) {
+  drawOlds(s);
   const box = ses.block ||= el('section', {class: 'block', tabindex: '-1', 'aria-label': 'Steps'}), [list, at] = listNowOf(s), subs = subsOf(s), open = openIn(s), id = s.id;
   if (list.length < 2 && !subs.length) return box.remove();
   const cut = wasCut(s), asks = s.state === 'asking', turns = !cut && (inTurn(s) || threadsOf(s).filter(supervisorIn).some(atWork));
@@ -1470,7 +1475,7 @@ function drawSteps(s) {
   const hot = asks ? Math.max(under.findIndex(l => l.some(x => x.state === 'asking')), -1) : -1, waits = asks ? hot < 0 ? at : hot : -1;
   const act = f => () => { const now = rowOf(id); f(openIn(now)); keeps(() => drawSteps(now)); if (document.activeElement === document.body) (box.querySelector('[data-k="all/0"]') || box).focus({preventScroll: true}) };
   const more = (key, text, on, f, cls = '') => el('button', {class: 'unfold' + cls, 'data-k': key, 'aria-expanded': String(!!on), onclick: act(f)}, el('span', {}, text));
-  const subOf = x => stepRow({text: x.name || 'Subagent', state: {running: 'busy', asking: 'wait', failed: 'stuck', stopped: 'stop'}[x.state] || 'done', note: x.state === 'done' ? '' : x.said, still: !turns, since: turns && /^(running|asking)$/.test(x.state) && x.since, key: 'sub/' + x.id, opens: () => x.state === 'asking' && toAsk(x.id) || go(subAt(id, x.id))});
+  const subOf = x => stepRow({text: x.name || 'Subagent', state: {running: 'busy', asking: 'needs', failed: 'stuck', stopped: 'stop'}[x.state] || 'done', note: x.state === 'done' ? '' : x.said, still: !turns, since: turns && /^(running|asking)$/.test(x.state) && x.since, key: 'sub/' + x.id, opens: () => x.state === 'asking' && toAsk(x.id) || go(subAt(id, x.id))});
   // Of subagents under a step, or under the list, one line. Of one that asks something that line is hot and leads to the question.
   const helpers = (all, key) => {
     if (!all.length) return '';
@@ -1487,12 +1492,33 @@ function drawSteps(s) {
     const says = [[count('done'), 'done'], [count('stuck') + count('failed'), what === 'steps' ? 'stuck' : 'failed'], [count('stopped'), 'stopped']].filter(([n]) => n).map(x => x.join(' ')).join(', ');
     return [from ? line(0, says) : '', ...all.slice(from, from + 4).map((x, i) => draw(x, from + i)), n - from > 4 ? line(1, `${n - from - 4} more`) : ''];
   };
-  const step = (t, i) => stepRow({...t, key: i, state: t.state !== 'busy' ? t.state : i === waits ? 'wait' : cut ? 'stop' : 'busy', note: t.state === 'busy' ? '' : t.note, still: !turns, since: turns && t.state === 'busy' && i !== waits && t.since}, helpers(under[i], i));
+  const step = (t, i) => stepRow({...t, key: i, state: t.state !== 'busy' ? t.state : i === waits ? 'needs' : cut ? 'stop' : 'busy', note: t.state === 'busy' ? '' : t.note, still: !turns, since: turns && t.state === 'busy' && i !== waits && t.since}, helpers(under[i], i));
   const left = s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
   mend(box, waits >= 0 && list.length > 1 && !open.wide ? [more('wide', `Step ${waits + 1} of ${list.length}: ${list[waits].text}`, false, o => { o.wide = true })]
     : list.length ? [el('ul', {'data-k': 'list'}, ...some(list, t => t.state === 'done' || t.state === 'stuck', step, 'steps')), helpers(rest, 'rest'), left]
     : [el('ul', {'data-k': 'list'}, ...some(subs, x => !/^(running|asking)$/.test(x.state), subOf, 'subagents')), left]);
   if (!box.isConnected) ses.partial.after(box);
+}
+// ---- What stays of a list: one line, right above the message that came after it ----
+// shutList keeps the list that came with a message, or with the step with which its turn began. live
+// says that it came just now, so the row of the session does not know it yet.
+function shutList({id, closes}, live) { const {id: list, tasks} = closes; ses.olds.set(list, {...ses.olds.get(list), of: id, tasks: tasks || [], row: live && rowOf(ses.id)?.list}) }
+// drawOlds puts each of those lines in its place. When the session goes on with that list the line goes,
+// because the block is back. The line of a message that did not come in yet waits for it.
+function drawOlds(s) {
+  if (s?.list && !isShut(s)) { ses.olds.get(s.list.id)?.d?.remove(); ses.olds.delete(s.list.id) }
+  for (const [list, x] of ses.olds) {
+    const to = ses.own.get(x.of) || ses.heads.get(x.of), d = x.d ||= oldList(list); d.fill();
+    if (to?.parentNode !== $('log') || to.matches('.raw')) d.remove(); else if (to.previousSibling !== d) to.before(d);
+  }
+}
+function oldList(id) {
+  const b = el('button', {class: 'old', onclick: () => { const now = ses.olds.get(id); now.open = !now.open; keeps(d.fill) }}), d = el('div', {}, b);
+  d.fill = () => {
+    const x = ses.olds.get(id); if (!x) return; b.setAttribute('aria-expanded', String(!!x.open)); const says = `Steps: ${x.tasks.filter(t => t.state === 'done').length} of ${x.tasks.length} done`; if (b.textContent !== says) b.textContent = says;
+    b.nextSibling?.remove(); if (x.open) d.append(el('div', {class: 'block'}, el('ul', {'aria-label': 'Steps'}, ...x.tasks.map((t, i) => stepRow({...t, key: i, still: true, since: 0, note: t.state === 'busy' ? '' : t.note})))));
+  };
+  return d;
 }
 // toAsk goes to the open question of a subagent, if it stands in the conversation.
 function toAsk(sub) {
@@ -3712,6 +3738,7 @@ function stepAt(e) {
     reportError(err); d = el('div', {class: 'bad sm'}, 'One step could not be shown.');
     ses.flow.push(...ses.flow.splice(known).filter(x => !x.tool && !x.text)); ses.cards.length = cards; if (e.kind === 'ask') ses.asks.delete(e.id);
   }
+  if (e.kind === 'user' && d) ses.heads.set(e.id, d);
   if (d) d.at = e.seq; return d;
 }
 function add(events) {
@@ -3720,7 +3747,7 @@ function add(events) {
   keeps(() => addNow(events), own && !goesAlong($('log')) ? 'stay' : undefined);
 }
 function addNow(events) {
-  const log = $('log'), live = ses.last > 0; let marks = false;
+  const log = $('log'), live = ses.last > 0; let marks = false, shut = false;
   for (const e of events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
     if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d);
@@ -3730,10 +3757,12 @@ function addNow(events) {
     ses.last = e.seq; marks ||= !!e.choice || e.kind === 'showed';
     const wrote = !ses.partial.hidden; if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
+    if (e.closes && !ses.of) { shutList(e, live); shut = true }
     if (wrote && e.kind === 'text') ses.became ||= d;
     endWriting();
   }
   if (marks && !ses.of) { ses.adds = true; try { moves(drawBelow) } finally { ses.adds = false } lookBelow() }
+  const s = rowOf(ses.id); if (shut && live && s) ses.workers?.(s); else drawOlds(s);
   drawUndone(); tidy();
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
@@ -3770,7 +3799,8 @@ async function readBack(mine) {
         for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
         for (const d of log.querySelectorAll('.end')) d.tell();
         if (old.some(d => d.rows)) drawBelow(); // the newest list can be further back
-        drawUndone(); tidy(); return old;
+        for (const e of r.events) if (e.closes && !mine.of && !mine.olds.has(e.closes.id)) shutList(e);
+        drawOlds(rowOf(mine.id)); drawUndone(); tidy(); return old;
       }, 'end');
       shows ||= old.some(d => d.parentNode === log ? !d.hidden : d.closest('#log>.quiet:not([hidden])')); // not what went into the line of its turn, unless all of the turn is that line
     }
@@ -3813,7 +3843,7 @@ function openLog(id, of = '') {
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   // The strip comes and goes right under it. A press just after that was meant for what stood there.
   log.addEventListener('click', e => { if (e.detail && e.target.closest('.ask') && performance.now() - movedAt.strip < 500) { e.stopPropagation(); e.preventDefault() } }, true);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, along: true, put: 0, room: 0, wideAt: 0, high: 0, pressed: null, sight: [], kept: new Set, reads() { ses.put = log.scrollTop; ses.along = pastEnd(log) >= -4 }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, heads: new Map, olds: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, along: true, put: 0, room: 0, wideAt: 0, high: 0, pressed: null, sight: [], kept: new Set, reads() { ses.put = log.scrollTop; ses.along = pastEnd(log) >= -4 }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the

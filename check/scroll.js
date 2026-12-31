@@ -156,6 +156,28 @@ const cases = {
     }
     await t.rest(); await comes(t, 'text'); await t.atEnd('after the presses');
   },
+  // The next message makes the block one line, above that message, with the step that begins its turn.
+  ...Object.fromEntries([0, 10, 150].map(px => ['steps-sent-' + (px || 'end'), async t => {
+    await t.do(async () => { W.list(9, 9); W.news.text(); W.news.ends(); await W.frames(20) }); await t.rest(); if (px) await t.up(px);
+    const is = async what => { if (px) await t.still(`${px} px up, ${what}`); else await t.atEnd(what) };
+    await t.do(async () => { W.steps(['user', {id: 'm300', text: 'Question 300. And the next page?', by: 'phone'}]); await W.frames(4) }); await is('a message is sent');
+    const two = await t.do(async () => {
+      W.steps(['got', {id: 'm300', ok: true, closes: {id: 5, tasks: state.sessions.find(s => s.id === 's1').tasks}}]); const n = [document.querySelectorAll('.block').length, document.querySelectorAll('.old').length].join(); W.row({state: 'running', list: {id: 5, shut: true}, now: W.now()}); await W.frames(4); return n;
+    }); t.must(two === '0,1', `blocks and lines right then: ${two}`); await is('its turn begins');
+    await comes(t, 'text'); await is('a text comes'); await t.do(async () => { W.row({list: {id: 5}}); await W.frames(4) }); await is('the same list goes on'); t.must(await t.do(() => W.blocks().length === 1 && !document.querySelector('.old')), 'the block is not back alone');
+  }])),
+  'steps-old': [async t => { // reading back past those lines, and a press on one
+    for (let i = 0; i < 4; i++) for (const early of [true, false]) {
+      await t.do(async ([early]) => { const l = document.getElementById('log'); W.marks = null; l.scrollTop = 420; if (!early) await W.frames(1); W.mark(); if (ses.first > 1) await older(); await W.frames(4) }, early); await t.still('reading back');
+    }
+    const n = await t.do(() => [ses.first, document.querySelectorAll('.old').length].join()); t.must(n === '1,8', `the first step and the number of lines: ${n}`);
+    for (const at of [2, 6]) {
+      const off = await t.do(async ([at]) => {
+        const b = document.querySelectorAll('.old')[at], top = () => b.getBoundingClientRect().top; W.marks = null; b.scrollIntoView({block: 'center'}); await W.frames(3); let most = 0;
+        for (let i = 0; i < 2; i++) { const was = top(); b.click(); await W.frames(4); most = Math.max(most, Math.abs(top() - was)) } return most;
+      }, at); t.worst = Math.max(t.worst, off); t.must(off <= 1, `the line moves ${Math.round(off)} px from under the finger`);
+    }
+  }, {talk: [...Array(24)].flatMap((_, i) => turn(i + 1).map(([kind, more]) => [kind, kind === 'user' && i % 3 === 1 ? {...more, closes: {id: i + 1, tasks: [1, 2, 3].map(n => ({text: `Step ${n} of turn ${i}`, state: 'done'}))}} : more])), size: 40}],
   'keyboard': async t => { // it takes 320 px, and gives them back
     const {width, height} = t.p.viewportSize(), high = async h => { await t.p.setViewportSize({width, height: h}); await t.settle() };
     for (const px of [2, 10, 150]) { await t.rest(); await t.up(px); await high(height - 320); await t.still(`${px} px up, the keyboard comes`); await comes(t, 'text'); await high(height); await t.still(`${px} px up, the keyboard goes`) }
