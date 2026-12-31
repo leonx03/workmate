@@ -128,7 +128,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
 #in .dirs>.fo:focus-visible{outline-offset:-2px}.dirs>.step{margin:4px var(--edge) 12px;background:var(--bg)}.dirs>.step input{border:1.5px solid var(--line);min-height:48px}.dirs>.step input[readonly]{color:var(--dim)}.dirs>.step .bad{margin-top:8px;overflow-wrap:anywhere}
 @media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
-#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0;overflow-wrap:anywhere}
 #crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
 /* In a sidebar a title gets two lines before it is cut off. */
 #in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
@@ -196,6 +196,7 @@ details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5p
 .spot{display:grid;gap:10px}.spot>:empty{display:none}.opt{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 11px;width:100%;min-height:56px;align-items:center;border:1.5px solid var(--line);padding:9px 12px}.opt:hover:not(:disabled){border-color:var(--ink)}.opt:disabled{cursor:not-allowed;color:var(--dim)}
 .opt i{width:20px;height:20px;border:1.5px solid;display:grid;place-items:center;font-style:normal;font-weight:700;line-height:1}.opt:disabled i{border-color:var(--line)}.opt small{grid-column:2;font-size:13px;color:var(--dim)}.opt[aria-pressed=true] small{color:inherit}.may{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:8px;margin-top:12px}.may .opt{align-content:start}.may .opt:not([aria-pressed=true]){background:var(--bg)}.may .opt b{overflow-wrap:anywhere}.may+p{margin-top:10px}.spot .step{border-color:var(--hot)}.spot .step .ops{margin-top:10px}
 .duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
+.then table{width:100%;table-layout:fixed;overflow-wrap:anywhere}.then :is(th,td){white-space:normal;padding-right:12px}.then :is(th,td):first-child{width:36%}.then thead td{border-color:var(--ink)}.then tbody th{font-weight:400;border-color:var(--line)}.then .of th{font-weight:650;padding-top:16px}.then small{display:block;font-size:13px;color:var(--dim)}.then b.bad{font-weight:650}
 #fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
 input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
 .warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
@@ -629,7 +630,10 @@ async function look(id, path, again) {
   if (!c.online || !c.looks || !rightsOf(c, path) || asked.has(key) && !again) return;
   asked.add(key);
   try { disk.set(key, {on: id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(id)}&folder=${encodeURIComponent(path)}`)}) }
-  catch (e) { disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
+  catch (e) {
+    disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message});
+    if (/gets another place now/i.test(e.message)) setTimeout(() => disk.get(key)?.problem === e.message && look(id, path, true), 3000); // that ends by itself, so it does not stay there
+  }
   drawList(); hubNews();
 }
 // ---- Places ----
@@ -706,8 +710,8 @@ function whereIn(v) {
 // and one of a folder that got another name the place where that is now.
 function settle(v) {
   if (/^note\/./.test(v || '')) return noteNow(v);
-  const x = /^(l|new|c|f|rn|pb)\/./.test(v || '') && whereIn(v), kind = (v || '').split('/')[0]; if (!x) return v;
-  if (!x.old) { const now = x.path && pathNow(x.id, x.path); return !now || now === x.path || leftText(v, x.id, x.path) ? v : spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, now) }
+  const x = /^(l|new|c|f|rn|mv|pb)\/./.test(v || '') && whereIn(v), kind = (v || '').split('/')[0]; if (!x) return v;
+  if (!x.old) { const now = x.path && pathNow(x.id, x.path); return !now || now === x.path || leftText(v, x.id, x.path) ? v : spotAt(/^(rn|mv|pb)$/.test(kind) ? 'f' : kind, x.id, now) }
   const all = sites(), c = all.find(c => linksOf(c).some(f => holds(f, x.path))) || all.find(c => state.sessions.some(s => s.computer === c.id && plain(s.folder) === plain(x.path)));
   return c ? spotAt(kind, c.id, pathNow(c.id, x.path)) : v;
 }
@@ -768,9 +772,9 @@ function follow() {
   if (first || !late.length) return;
   // What is open goes along with what happened now, whatever had that name before.
   const over = location.hash.split('?')[1], put = v => history.replaceState({...history.state, ...isForm(v) && {fresh}}, '', '#' + v + (over ? '?' + over : '')), old = JSON.stringify(fresh), x = whereIn(view), kind = (view || '').split('/')[0];
-  const mine = late.filter(m => m.computer === x.id), path = /^(l|new|c|f|rn|pb)$/.test(kind) && x.path ? mine.reduce((p, m) => shifted(m, p), x.path) : x.path;
+  const mine = late.filter(m => m.computer === x.id), path = /^(l|new|c|f|rn|mv|pb)$/.test(kind) && x.path ? mine.reduce((p, m) => shifted(m, p), x.path) : x.path;
   fresh = {...moved(late, fresh), ...fresh.share && {share: moved(late, fresh.share)}};
-  if (path !== x.path) { const v = spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, path); if (isForm(v)) view = v; put(v) }
+  if (path !== x.path) { const v = spotAt(/^(rn|mv|pb)$/.test(kind) ? 'f' : kind, x.id, path); if (isForm(v)) view = v; put(v) }
   if (isForm(view) && (path !== x.path || old !== JSON.stringify(fresh))) { hold(); if (aim) aim.why = null } // so it is drawn again
   const goes = (id, path) => late.filter(m => m.computer === id).reduce((p, m) => shifted(m, p), path);
   if (SUBS.test(at)) { const x = whereIn(at), was = at; at = spotAt('l', x.id, goes(x.id, x.path)); if (making?.at === was) making.goes(goes(x.id, x.path)); keep('at', at) }
@@ -780,7 +784,8 @@ function follow() {
     for (const [k, l] of [...bags]) { const to = k.startsWith('c/') && place(m, k, 0); if (to) { bags.delete(k); bags.set(to, l) } }
     for (const [k, d] of [...disk]) {
       if (d.on !== m.computer) continue;
-      if (plain(d.path) === plain(aroundOf(m.from))) d.folders = d.folders.map(f => plain(join(d.path, f.name)) === plain(m.from) ? {...f, name: base(m.to)} : f);
+      if (plain(d.path) === plain(aroundOf(m.from))) d.folders = d.folders.flatMap(f => plain(join(d.path, f.name)) !== plain(m.from) ? [f] : intoOther(m) ? [] : [{...f, name: base(m.to)}]);
+      else if (plain(d.path) === plain(aroundOf(m.to))) d.folders = [...d.folders.filter(f => plain(join(d.path, f.name)) !== plain(m.to)), {name: base(m.to)}];
       else if (holds(m.from, d.path)) { disk.delete(k); d.path = shifted(m, d.path); disk.set(spot({id: d.on}, d.path), d) }
     }
   }
@@ -4967,9 +4972,12 @@ function folderCard(f, list, change, all, nested, page, c) {
   };
   // Whether an account may work here at all, or one of its models.
   const use = (a, label, now, model) => {
+    // The same as an account that only asks because nobody chose that: a session around it then reads there
+    // without a question, so from elsewhere the computer always says no. See ReadsMore.
+    const wide = model && !all && a.kind === 'own' && now === 'ask' && ruleOf(f, a.id).use === 'ask' ? outward(c.rights || [], f) : [], reads = wide.some(g => reachOf(g, a.id, model) !== 'no') && ![f, ...wide].some(g => setIn(g, a.id));
     const could = l => order.indexOf(l || ruleOf(f, a.id).use || 'yes') >= order.indexOf(model ? useOf(f, a.id, model) : now);
     const s = el('select', {'aria-label': label, disabled: !change, onchange: e => change(f.path, a.id, 'account', s.value, {model})(e)},
-      ...[...(model ? ['', ...order] : order)].map(l => el('option', {value: l, disabled: !all && l !== now && !could(l)}, l ? USE[l] : 'Same')));
+      ...[...(model ? ['', ...order] : order)].map(l => el('option', {value: l, disabled: !all && l !== now && (!could(l) || !l && reads)}, l ? USE[l] : !all && reads ? 'Same (only in the window)' : 'Same')));
     s.value = now;
     return s;
   };
@@ -6439,7 +6447,7 @@ function openFolder() {
   const pg = el('div', {class: 'pg'}, el('p', {class: 'dim sm'}, path)), title = 'Settings of ' + base(path);
   const way = underway(id, path); pg.append(...way);
   if (!c) { pg.append(el('p', {}, awaySays(id, 'Its settings show') + (byPhone() && computer(id).id && !way.length ? ' You can rename it then too.' : ''))); return putPage(title, pg) }
-  pg.append(...way.length ? [] : [...notFound(id, path).map(d => { d.className = 'in'; return d }), renamedBox(id, path), unnamedBox(id, path), mayName(id, path)], ...wentAlong(id, path));
+  pg.append(...way.length ? [] : [...notFound(id, path).map(d => { d.className = 'in'; return d }), renamedBox(id, path), unnamedBox(id, path), ...mayName(id, path)], ...wentAlong(id, path));
   const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, seat: _, ...now} = startOf(name), may = allowedIn(c, path);
   // A folder goes by its name for all that Workmate keeps of it, also if two computers have it.
   const same = folders().filter(x => x.c.id !== id && !x.c.removed && [...x.all.values()].some(f => folderName({folders: linksOf(x.c)}, f.path) === name)).map(x => x.c.name);
@@ -6508,30 +6516,32 @@ function openFolder() {
       : el('p', {class: 'dim sm'}, 'You delete a folder in the Workmate window on that computer.'));
   putPage(title, pg);
 }
-// ---- Another name for a folder ----
-// underway says that a folder gets another name now, or why that is not finished. A folder with
+// ---- Another name or place for a folder ----
+// intoOther says of a move whether the folder came in another one, and not only got another name.
+const intoOther = m => plain(aroundOf(m.from)) !== plain(aroundOf(m.to));
+// underway says that a folder gets another name or place now, or why that is not finished. A folder with
 // the same name on another computer waits for that too, because what is kept goes by the name.
 // Who asked it on a phone reads there that it goes on, and others who that was.
 function underway(id, path) {
   const c = computer(id), own = inWindow(c), over = x => !!x && [x.from, x.to].some(p => holds(p, path)), all = (state.moves || []).filter(m => m.held);
   const box = (title, ...lines) => [el('div', {class: 'lost', role: 'status', 'data-k': 'underway'}, el('b', {}, title), ...lines.filter(Boolean).map(t => el('div', {}, t)))];
   const a = own && over(app?.moving) && app.moving, m = a || all.find(m => m.computer === id && over(m)), gone = x => `If ${x.name} does not come back, remove it${APP ? ' on a linked phone' : ''}, in Settings under Linked devices. That ends this.`;
-  const goes = (was, now) => [el('p', {class: 'spin', role: 'status', 'data-k': 'underway'}, `Renaming ${was} to ${now}…`)];
+  const goes = (was, now, far) => [el('p', {class: 'spin', role: 'status', 'data-k': 'underway'}, `${far ? 'Moving' : 'Renaming'} ${was} to ${now}…`)];
   if (m) {
-    const was = base(m.from), now = base(m.to), wish = wishOf(m.id), why = sentence((a?.why || '').replace(/^it waits for the server[.:] */i, '')), NOT = 'Until then nothing can begin in it.';
-    if (!own && !c.online) return box(`${c.name} stopped while it renamed this folder`, `${was} gets the name ${now}. When ${c.name} is on again, it finishes that or takes it back by itself. ${NOT}`, gone(c));
-    if (!own) return wish && isMine(wish) ? goes(was, now) : box(`${was} on ${c.name} gets the name ${now} now`, wish && `Asked on ${wish.by}.`, NOT);
-    if (a?.stays) return box(alone() ? 'Almost done' : 'Waits for the server', `${was} keeps its name. Workmate still has to settle that${alone() ? '' : ' with the server'}, and tries again by itself. ${NOT}`, why);
-    if (a?.there) return box(alone() ? 'Almost done' : 'Waits for the server', `${was} is called ${now} now. ${alone() ? 'Workmate still finishes that' : 'The server does not know that yet. Workmate tries again'} by itself. ${NOT}`, why);
-    if (why) return box('This rename stopped halfway', `${was} gets the name ${now}. Workmate goes on with that by itself. ${NOT}`, why);
-    return goes(was, now);
+    const was = base(m.from), far = intoOther(m), now = base(far ? aroundOf(m.to) : m.to), gets = far ? `${was} goes to ${now}` : `${was} gets the name ${now}`, wish = wishOf(m.id), why = sentence((a?.why || '').replace(/^it waits for the server[.:] */i, '')), NOT = 'Until then nothing can begin in it.';
+    if (!own && !c.online) return box(`${c.name} stopped while it ${far ? 'moved' : 'renamed'} this folder`, `${gets}. When ${c.name} is on again, it finishes that or takes it back by itself. ${NOT}`, gone(c));
+    if (!own) return wish && isMine(wish) ? goes(was, now) : box(`${was} on ${c.name} ${far ? 'goes to' : 'gets the name'} ${now} now`, wish && `Asked on ${wish.by}.`, NOT);
+    if (a?.stays) return box(alone() ? 'Almost done' : 'Waits for the server', `${was} ${far ? 'stays in ' + base(aroundOf(m.from)) : 'keeps its name'}. Workmate still has to settle that${alone() ? '' : ' with the server'}, and tries again by itself. ${NOT}`, why);
+    if (a?.there) return box(alone() ? 'Almost done' : 'Waits for the server', `${was} is ${far ? 'in' : 'called'} ${now} now. ${alone() ? 'Workmate still finishes that' : 'The server does not know that yet. Workmate tries again'} by itself. ${NOT}`, why);
+    if (why) return box(`This ${far ? 'move' : 'rename'} stopped halfway`, `${gets}. Workmate goes on with that by itself. ${NOT}`, why);
+    return goes(was, now, far);
   }
   const wish = !own && (state.wishes || []).find(w => w.computer === id && !wishOver(w) && holds(w.folder, path));
   if (wish) return isMine(wish) ? goes(base(wish.folder), wish.name) : box(`${base(wish.folder)} on ${c.name} gets the name ${wish.name} now`, `Asked on ${wish.by}.`);
   const name = c.folders ? folderName(c, path) : '', far = all.find(m => m.computer !== id && [m.name, m.as].some(n => name === n || name.startsWith(n + '/'))), pc = far && computer(far.computer);
-  return far ? box(`${base(far.from)} on ${pc.name} gets the name ${base(far.to)} now`, 'This folder has the same name, and shares its instructions, skills, memory and files with that one. Until it is done those cannot change, and this folder cannot get another name.', pc.online ? '' : `${pc.name} is ${notThere(pc)}.`, gone(pc)) : [];
+  return far ? box(`${base(far.from)} on ${pc.name} ${intoOther(far) ? 'goes to ' + base(aroundOf(far.to)) : 'gets the name ' + base(far.to)} now`, 'This folder has the same name, and shares its instructions, skills, memory and files with that one. Until it is done those cannot change, and this folder cannot get another name.', pc.online ? '' : `${pc.name} is ${notThere(pc)}.`, gone(pc)) : [];
 }
-let lastName = null; // the last one from this page: {id, was, to, again, where, mends}
+let lastName = null; // the last one from this page: {id, was, from, to, again, where, mends}
 // On a phone the server knows it. The app drops one for the same reasons, and has the last word.
 const canBack = (id, path) => inWindow(computer(id)) ? app?.renamed?.find(e => plain(e.path) === plain(path)) : byPhone() ? renames(id).flatMap((m, i, all) => {
   let at = m.to, is = !m.back && !m.over && plain(aroundOf(m.from)) === plain(aroundOf(m.to));
@@ -6555,7 +6565,7 @@ async function asksName(q) {
     await next();
   }
 }
-const CHANGED = button => `Something changed since this page looked, so nothing was renamed. Look at what is below, and press “${button}” again if that is all right.`;
+const CHANGED = (button, moves) => `Something changed since this page looked, so nothing was ${moves ? 'moved' : 'renamed'}. Look at what is below, and press “${button}” again if that is all right.`;
 // It can begin with the name of a computer, so that stays as it is.
 const saysWhy = w => w.why + (/[.?!]$/.test(w.why) ? '' : '.');
 // unnamedBox says on the device that asked it why nothing was renamed, until a person closes it. The window
@@ -6571,17 +6581,22 @@ const andSo = list => list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' +
 function renamedBox(id, path) {
   const c = computer(id), own = inWindow(c), f = canBack(id, path), e = f && (own || c.renames && !load('movesRead', []).includes('b/' + f.id)) && f, w = e ? lastName?.id === e.id && lastName : lastName?.to && plain(lastName.to) === plain(path) && (lastName.again || lastName.mends?.length) && lastName;
   if (!e && !w) return ''; // one that was put back has no way back, but it can ask for something too
-  return el('div', {class: 'step', role: 'status', 'data-k': 'renamed'}, el('b', {}, `${e ? e.name : w.was} is now called ${base(path)}.`),
+  const from = e ? e.in : intoOther(w) && aroundOf(w.from);
+  return el('div', {class: 'step', role: 'status', 'data-k': 'renamed'}, el('b', {}, from ? `${base(path)} was moved from ${base(from)} to ${base(aroundOf(path))}.` : `${e ? e.name : w.was} is now called ${base(path)}.`),
     w?.again ? el('div', {}, `Install the packages in ${packagesIn(w.where)} again. They were linked by the old path.`) : '',
     w?.mends?.length ? el('div', {}, `Git does not know every copy of ${andSo(w.mends.map(base))} at its new place yet. Workmate tries that again before a session goes on there.`) : '',
     !e ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shutwent', onclick: () => { lastName = null; redraw() }}, 'Close')) : el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'putback', onclick: () => go(spotAt('pb', id, path))}, 'Put it back'),
       own ? el('button', {class: 'b', 'data-k': 'leave', onclick: act('/app/folder/move/leave', () => ({id: e.id}))}, 'Leave it here') : el('button', {class: 'b', 'data-k': 'leave', onclick: () => { readMove('b/' + e.id); if (lastName?.id === e.id) lastName = null; redraw() }}, 'Close')));
 }
 const olderThere = c => `Update Workmate on ${c.name} first. Then you can rename this folder here.`;
+const movesThere = (c, what = 'move') => `You ${what} a folder in the Workmate window on ${c.name}.`;
+// Moving is only for the window of the computer itself. A phone hears where it is, if it is possible there.
 function mayName(id, path) {
-  const c = computer(id), f = rightsOf(c, path); if (f?.root && plain(f.path) === plain(path) || missingOn(c, path)) return '';
-  if (byPhone() && !c.renames) return el('p', {class: 'dim sm'}, olderThere(c));
-  return inWindow(c) || byPhone() ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'rename', onclick: () => go(spotAt('rn', id, path))}, 'Rename')) : el('p', {class: 'dim sm'}, `You rename a folder in the Workmate window on ${c.name}.`);
+  const c = computer(id), f = rightsOf(c, path); if (f?.root && plain(f.path) === plain(path) || missingOn(c, path)) return [];
+  const says = text => el('p', {class: 'dim sm'}, text), button = (kind, k, text) => el('button', {class: 'b', 'data-k': k, onclick: () => go(spotAt(kind, id, path))}, text);
+  if (byPhone() && !c.renames) return [says(olderThere(c))];
+  if (!inWindow(c) && !byPhone()) return [says(movesThere(c, c.moves ? 'rename and move' : 'rename'))];
+  return [el('div', {class: 'ops'}, button('rn', 'rename', 'Rename'), inWindow(c) && c.moves ? button('mv', 'move', 'Move') : ''), !inWindow(c) && c.moves ? says(movesThere(c)) : ''];
 }
 const alongSays = a => andSo([a.instructions && 'instructions', a.skills && many(a.skills, 'skill'), a.memory && many(a.memory, 'memory', 'memories'), a.files && many(a.files, 'shared file'), a.starts && 'what new sessions begin with'].filter(Boolean));
 // wentAlong says on the page of the same folder elsewhere what it lost, until a person closes it.
@@ -6589,23 +6604,93 @@ function wentAlong(id, path) {
   const all = renames(), read = load('movesRead', []);
   return all.filter(m => !read.includes(m.id) && alongSays(m.along || {}) && !all.some(x => x.back === m.id) && m.others?.some(o => o.computer === id && plain(o.path) === plain(path))).map(m => {
     const day = new Date(m.at).toLocaleDateString('en-GB', {day: 'numeric', month: 'long', ...(Date.now() - m.at > 330 * 864e5 && {year: 'numeric'})}), pc = m.computer === id && m.computer === onTop() ? 'This computer' : computer(m.computer).name;
-    return el('div', {class: 'step', role: 'status', 'data-k': 'went/' + m.id}, el('b', {}, `${pc} renamed ${m.computer === id ? m.from : 'this folder'} to ${base(m.to)} on ${day}.`), el('div', {}, `This went along: ${alongSays(m.along)}. No file here was touched.`),
+    return el('div', {class: 'step', role: 'status', 'data-k': 'went/' + m.id}, el('b', {}, `${pc} ${intoOther(m) ? 'moved' : 'renamed'} ${m.computer === id ? m.from : 'this folder'} to ${base(intoOther(m) ? aroundOf(m.to) : m.to)} on ${day}.`), el('div', {}, `This went along: ${alongSays(m.along)}. No file here was touched.`),
       el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shut/' + m.id, onclick: () => { readMove(m.id); redraw() }}, 'Close')));
   });
 }
-// openName is the page on which a folder gets another name, or its old one back. The app looks first
+// ---- What is something else at the new place ----
+// The rows are those of rights.Table, in words for a person. For some of them no is more than yes.
+const WALLS = /^(local|sandbox|vpn|others)$/, ofNow = r => r.what === 'always' && r.allow?.startsWith('land ') && !r.account;
+const differs = t => !!t?.rows.some(r => r.was !== r.to || r.more);
+const thenWhat = r => ({local: 'GitHub', sandbox: 'In the sandbox', direct: 'Directly on the computer', vpn: 'Sandbox through the VPN', others: 'An account that is added later may work here', account: 'May work here', begin: 'Begin a session', 'begin in the sandbox': 'Begin a session in the sandbox', read: 'Read it from a folder around it',
+  push: 'Push' + (r.repo ? ' to ' + r.repo : ''), desk: 'Use the desktop', auto: 'Auto mode', github: 'Commands that use GitHub, directly on the computer', repo: `A copy of ${r.repo}`, 'all of the copy': `All of the copy of ${r.repo}`, merge: `Merge in ${r.repo}`,
+  always: 'Without a question: ' + (sayKinds([r.allow || ''])[0] || r.allow)})[r.what] || RIGHTS.find(([k]) => k === r.what)?.[1] || r.what;
+const thenSays = (r, l) => { if (r.what === 'others') l = l === 'yes' ? 'no' : 'yes'; return {yes: 'yes', ask: 'asks first', no: r.what === 'account' ? 'never' : 'no'}[l] || l };
+const thenLess = r => { const [a, b] = WALLS.test(r.what) ? [r.to, r.was] : [r.was, r.to]; return !r.more && order.indexOf(b) > order.indexOf(a) };
+const nameIn = (c, id) => accounts(c).find(a => a.id === id)?.name || id;
+// thenTable shows it with GitHub first, and then what counts for everybody and for each account. Accounts
+// with the same rows stand together, so it stays short with many of them. x is the look of the app, from the
+// folder as it is now, and old and at are the names of the folders around the two places.
+function thenTable(c, x, from, old, at) {
+  const rows = x.table.rows.filter(r => !ofNow(r)), here = r => plain(r.folder) === plain(x.to), inner = f => plain(f) === plain(x.to) ? '' : f.slice(x.to.length).replace(/^[\\/]+/, '');
+  const more = r => r.more ? [', ', el('b', {class: 'bad'}, 'more')] : thenLess(r) ? ', less' : '', small = t => t ? el('small', {}, t) : '';
+  const hub = r => {
+    const open = r.to === 'no', opens = r.was === 'yes' && open, only = r.repo && `open for ${r.repo} only`;
+    return [only || (r.was === 'yes' ? 'not linked' + (opens ? `, because ${here(r) ? old : 'the folder around it'} is not linked` : '') : 'linked'), [opens ? `linked, like ${at}. What is made here can go to GitHub, also what was made while it was closed` : open ? 'linked' : 'not linked', more(r), small(r.linkable && 'It stays closed. You can link it again there.')]];
+  };
+  const line = r => {
+    const [was, now] = r.what === 'local' ? hub(r) : [thenSays(r, r.was), [thenSays(r, r.to), more(r), small(r.text), small(r.sleeps && r.to !== r.was && !r.more && 'It only counts once something else allows it too.'), small(r.place && `This goes along with the folder. ${at} itself says: ${thenSays(r, r.place)}.`)]];
+    return el('tr', {}, el('th', {scope: 'row'}, thenWhat(r), small([r.what === 'local' && inner(r.folder) && 'for ' + inner(r.folder), r.model ? 'for ' + modelCalled(accounts(c).filter(a => a.id === r.account), r.model) : r.unknown ? 'for a model of which the name is not known' : ''].filter(Boolean).join(', '))), el('td', {}, was), el('td', {}, ...[now].flat(9)));
+  };
+  const body = (name, list) => el('tbody', {}, name ? el('tr', {class: 'of'}, el('th', {scope: 'rowgroup', colspan: '3'}, name)) : '', ...list.map(line)), groups = [], hubs = rows.filter(r => r.what === 'local');
+  if (hubs.length) groups.push(body('', hubs));
+  for (const f of new Set(rows.map(r => r.folder))) {
+    const mine = rows.filter(r => r.folder === f && r.what !== 'local'), all = mine.filter(r => !r.account && !r.later), who = new Map, where = inner(f) ? ', in ' + inner(f) : '';
+    if (all.length) groups.push(body(where || hubs.length ? 'Every account' + where : '', all));
+    for (const id of new Set(mine.filter(r => r.account || r.later).map(r => r.account || ''))) {
+      const list = mine.filter(r => (r.account || r.later) && (r.account || '') === id), key = JSON.stringify(list.map(r => ({...r, account: ''}))); who.set(key, {list, ids: [...who.get(key)?.ids || [], id]});
+    }
+    for (const {list, ids} of who.values()) groups.push(body(andSo(ids.map((id, i) => id ? nameIn(c, id) : `${i ? 'a' : 'A'}ccounts that come later`)) + where, list));
+  }
+  return el('div', {class: 'tb then', role: 'region', tabindex: '0', 'aria-label': 'What changes'}, el('table', {}, el('thead', {}, el('tr', {}, el('td', {}), el('th', {scope: 'col'}, `Now, in ${old}`), el('th', {scope: 'col'}, `After, in ${at}`))), ...groups));
+}
+// thenLines are what a person has to know of that table without reading it all: [key, text, more].
+function thenLines(c, x, at) {
+  const rows = x.table.rows, of = f => rows.filter(f), names = list => andSo([...new Set(list)]), out = [], add = (k, on, text, more = true) => { if (on) out.push([k, text(), more]) };
+  const push = of(r => r.what === 'push' && r.more && r.to === 'yes'), covers = [...new Set(rows.flatMap(r => r.covers || []))], place = of(r => r.place), repos = [...new Set(of(r => r.what === 'repo' && r.more).map(r => r.repo))];
+  add('push', push.length, () => 'Agents may push there without asking,');
+  for (const r of of(ofNow)) add('land/' + r.allow, true, () => `Merging into the main branch of ${r.allow.slice(5)} was approved for good before, and counts here ${r.more ? 'from now on,' : 'once an account may push here.'}`, r.more);
+  add('auto', covers.length, () => `With auto mode agents also do this at GitHub without a question: ${names(covers.map(k => ({issues: 'open and change issues', pulls: 'pull requests', comments: 'write comments', labels: 'labels', people: 'ask people for a review'})[k] || k))},`);
+  add('read', of(r => r.what === 'read' && r.more).length, () => 'A local model that works in a folder around it may read this one without a question,');
+  add('repos', repos.length, () => `Sessions in it can use ${repos.length > 1 ? 'these repositories' : 'this repository'}: ${names(repos.length > 8 ? [...repos.slice(0, 8), many(repos.length - 8, 'other')] : repos)},`);
+  add('own', place.length, () => `This goes along with the folder, though ${at} says less: ${names(place.map(r => r.what === 'vpn' ? 'its choice about the VPN' : r.what === 'always' ? 'what was approved for good in it' : r.what === 'account' && (r.model || r.unknown) ? 'its own models' : 'its own rules'))}.`, false);
+  return out;
+}
+// readOnly says how many sessions keep an account or a place that may not work there, so that they can only be
+// read, and which coordinator does not reach its sessions any more.
+function readOnly(c, x, from) {
+  const mine = state.sessions.filter(s => s.computer === c.id && !s.apart && !s.archived && holds(from, s.folder)), rows = x.table?.rows || [], own = [from, ...(c.rights || []).map(f => f.path).filter(p => holds(from, p))].sort((a, b) => b.length - a.length);
+  const stops = s => {
+    const f = own.find(p => holds(p, s.folder)), there = rows.filter(r => plain(r.folder) === plain(shifted({from, to: x.to}, f))), real = accounts(c).find(a => a.id === s.account)?.models?.find(m => m.id === s.model), m = real ? realOf(real) : s.model;
+    const who = there.filter(r => r.what === 'account' && r.account === s.account), r = who.find(r => r.model === m) || who.find(r => !r.model && !r.unknown), wall = there.find(r => r.what === (s.place === 'sandbox' ? 'sandbox' : 'direct') && !r.account);
+    return r?.to === 'no' || wall?.to === 'no';
+  };
+  const n = mine.filter(stops).length, far = [...new Map(mine.map(s => [above(s), s]).filter(([up]) => up?.computer === c.id && !holds(from, up.folder) && !holds(up.folder, x.to)).map(([up]) => [up.id, up])).values()];
+  return [n ? el('p', {'data-k': 'reads'}, `${many(n, 'session')} in it can only be read after this, because ${n > 1 ? 'their' : 'its'} account or place may not work there.`) : '', far.length ? el('p', {'data-k': 'leads'}, `${andSo(far.map(called))} ${far.length > 1 ? 'lead' : 'leads'} sessions in it, and ${far.length > 1 ? 'do' : 'does'} not reach them there any more.`) : ''];
+}
+// thenKnows lists what every model gets to know here by the folders around it, and what of that is something else there.
+function thenKnows(c, x, from) {
+  const was = folderName(c, from), now = folderName({folders: linksOf(c).filter(f => !holds(from, f))}, x.to), around = (n, name) => n.folder && name.startsWith(n.folder + '/'), all = state.notes || [], gone = all.filter(n => around(n, was) && !around(n, now)), come = all.filter(n => around(n, now) && !around(n, was));
+  const rows = [...gone.map(n => [n, 'counts no more']), ...come.map(n => [n, 'counts from now on'])], up = name => name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '', {from: a, ...one} = startOf(up(was)), {from: b, ...two} = startOf(up(now)), starts = !Object.hasOwn(state.starts || {}, was) && JSON.stringify(one) !== JSON.stringify(two), MOST = 12;
+  return [el('h2', {'data-k': 'knows'}, 'Instructions, skills and memory'), !rows.length ? el('p', {'data-k': 'knowsame'}, 'The same ones count there.') : el('div', {'data-k': 'knowlist'}, el('ul', {class: 'what'}, ...rows.slice(0, MOST).map(([n, says]) => el('li', {}, el('span', {}, `${KINDS[n.kind]}${n.name ? ': ' + n.name : ''} `, el('span', {class: 'dim sm'}, 'for ' + base(n.folder))), el('span', {}, says)))), rows.length > MOST ? el('p', {}, `And ${rows.length - MOST} more.`) : ''),
+    starts ? el('p', {'data-k': 'starts'}, b ? `New sessions begin with what was chosen for ${base(b)}.` : `New sessions do not begin with what was chosen for ${base(a)} any more.`) : ''];
+}
+// openName is the page on which a folder gets another name or place, or its old one back. The app looks first
 // what goes along and what is in the way, and one look goes after the other: it opens the folder for a
 // moment, so two at once would be in each other's way.
 let naming = null, looked = Promise.resolve();
 function openName() {
-  const {id, path} = whereIn(view), c = computer(id), back = view.startsWith('pb/'), was = base(path), up = spotAt('f', id, path), title = (back ? 'Put back the name of ' : 'Rename ') + was, pg = el('div', {class: 'pg'});
+  const {id, path} = whereIn(view), c = computer(id), back = view.startsWith('pb/'), move = view.startsWith('mv/'), was = base(path), up = spotAt('f', id, path), last = back && renames(id).findLast(m => plain(m.to) === plain(path));
+  const far = move || !!(back && (canBack(id, path)?.in || last && intoOther(last))), title = move ? `Move ${was}` : !back ? `Rename ${was}` : far ? `Put ${was} back` : `Put back the name of ${was}`, pg = el('div', {class: 'pg'});
   naming = null;
-  const own = inWindow(c); if (!c.id || !own && !byPhone()) { pg.append(el('p', {class: 'dim sm'}, path), el('p', {}, c.id ? `You rename a folder in the Workmate window on ${c.name}.` : awaySays(id, 'It can get another name'))); return putPage(title, pg, up) }
-  const n = naming = {at: view, got: null, of: null, wrong: '', said: '', busy: false, looking: false, sees: ''}, mine = () => naming === n && view === n.at;
+  const own = inWindow(c); if (!c.id || !own && (move || !byPhone())) { pg.append(el('p', {class: 'dim sm'}, path), el('p', {}, c.id ? movesThere(c, far ? 'move' : 'rename') : awaySays(id, `It can get another ${move ? 'place' : 'name'}`))); return putPage(title, pg, up) }
+  const n = naming = {at: view, got: null, of: null, wrong: '', said: '', busy: false, looking: false, sees: '', keep: false, both: false, why: null, list: null}, mine = () => naming === n && view === n.at;
   const entry = () => canBack(id, path), field = el('input', {'aria-label': 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'done'}); field.value = was;
-  const named = el('label', {'data-k': 'name'}, el('span', {class: 'lb'}, 'Name'), field), typed = () => field.value.trim(), bad = () => back || typed() === was || !typed() ? '' : badName(typed());
-  // of is what the last look was for: a name, or nothing while there is no other one yet.
-  const want = () => back ? entry()?.id || '' : typed() !== was && !bad() ? typed() : '', now = () => n.got && n.of === want() ? n.got : null;
+  const named = el('label', {'data-k': 'name'}, el('span', {class: 'lb'}, 'Name'), field), typed = () => field.value.trim(), bad = () => back || move || typed() === was || !typed() ? '' : badName(typed());
+  // of is what the last look was for: a name, or a place with the rules that count there, or nothing while
+  // there is no other one yet.
+  const into = el('select', {'aria-label': 'Into'}), placed = el('label', {'data-k': 'into'}, el('span', {class: 'lb'}, 'Into'), into), place = () => into.value;
+  const want = () => back ? entry()?.id || '' : move ? place() && (n.keep ? 'keep ' : 'follow ') + place() : typed() !== was && !bad() ? typed() : '', now = () => n.got && n.of === want() ? n.got : null;
   const states = () => (n.got?.inWay || []).map(h => h.id && rowOf(h.id)?.state || '').join();
   const ways = () => (now()?.inWay || []).filter(h => back || want() || h.what !== 'new'), blind = () => (now()?.unseen || []).some(x => !/^(files|open|update)$/.test(x));
   // Why this cannot be asked on a phone now. What is typed stays, for when it can.
@@ -6616,37 +6701,37 @@ function openName() {
     clearTimeout(timer); if (n.busy) return; if (off() || waits().length) return n.fill(); if (n.looking) return void (n.more = true); n.looking = true; n.fill();
     const before = looked; let done; looked = new Promise(r => done = r); await before;
     while (mine()) {
-      const of = want(); n.more = false; if (back && !of) break;
-      const q = back ? {back: of} : {...own && {path}, ...of && {name: of}};
+      const of = want(); n.more = false; if (back && !of) break; if (move && !of) { n.got = null; break }
+      const q = back ? {back: of} : move ? {path, in: place(), name: was, ...n.keep && {keep: '1'}} : {...own && {path}, ...of && {name: of}};
       try { n.got = own ? await call('GET', '/app/folder/move?' + new URLSearchParams(q)) : (await call('GET', '/api/folders?' + new URLSearchParams({computer: id, folder: path, about: 'rename', ...q}))).rename; n.wrong = n.said } catch (e) { n.got = null; n.wrong = e.status ? sentence(e.message) : 'Workmate gave no answer.' }
-      n.of = of; if (of === want() && !n.more) break;
+      n.of = of; if (move && !n.keep && n.got) n.both = differs(n.got.table); if (of === want() && !n.more) break;
     }
     n.looking = false; done(); n.sees = states(); if (mine()) n.fill();
   };
   const lookSoon = ms => { clearTimeout(timer); timer = setTimeout(() => mine() && lookNow(), ms) };
   const press = async () => {
     if (!ready()) return;
-    const to = back ? entry().name : want(), id0 = want(), look = n.got; let x = null, wrong = '', w; n.busy = true; n.wrong = n.said = ''; n.fill();
+    const to = back ? entry().name : move ? base(place()) : want(), id0 = want(), look = n.got, pressed = ok.textContent; let x = null, wrong = '', w; n.busy = true; n.wrong = n.said = ''; n.fill();
     if (!own) try {
       w = await asksName({computer: id, folder: path, ...back ? {back: id0} : {name: to}, saw: look.look});
-      if (w.phase === 'done') x = {id: w.id, to: join(aroundOf(w.folder), w.name), again: look.again, where: look.where}; else wrong = w.more ? CHANGED(back ? 'Put it back' : 'Rename') : saysWhy(w);
+      if (w.phase === 'done') x = {id: w.id, to: join(aroundOf(w.folder), w.name), again: look.again, where: look.where}; else wrong = w.more ? CHANGED(pressed) : saysWhy(w);
     } catch (e) { wrong = sentence(e.message) }
-    else try { x = await call('POST', '/app/folder/move', {...back ? {back: id0} : {path, name: to}, saw: n.got}) }
+    else try { x = await call('POST', '/app/folder/move', {...back ? {back: id0} : move ? {path, in: place(), name: was, ...n.keep && {keep: true}} : {path, name: to}, saw: n.got}) }
     catch (e) {
       let said = null; try { said = JSON.parse(e.message) } catch {}
-      if (said && typeof said === 'object') { n.got = said; n.of = id0; n.sees = states(); wrong = said.inWay?.length ? '' : said.more ? CHANGED(back ? 'Put it back' : 'Rename') : sentence(said.waits || 'Nothing changed. Try it again in a moment.') }
+      if (said && typeof said === 'object') { n.got = said; n.of = id0; n.sees = states(); if (move && !n.keep) n.both = differs(said.table); wrong = said.inWay?.length ? '' : said.more ? CHANGED(says(), far) : sentence(said.waits || 'Nothing changed. Try it again in a moment.') }
       else wrong = e.status ? sentence(e.message) : 'Workmate gave no answer, so it is not known whether this was done. Look at the folder first.';
     }
-    if (x) lastName = {...x, was, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
+    if (x) lastName = {...x, was, from: path, to: x.to || path, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
     if (own) await askApp(); n.busy = false; n.wrong = wrong;
     const shows = () => pg.querySelector('[data-k=wrong], [data-k=ways]')?.scrollIntoView({block: 'nearest'}); // the button can be far below it
     if (!x && mine()) {
       n.fill(); shows(); if (own) return;
       if (w?.id) readMove(w.id); n.said = wrong; n.of = null; await lookNow(); if (n.said && mine()) shows(); return; // what the app saw then is news here
     }
-    if (!x) return note(`${was} did not get another name. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
+    if (!x) return note(`${was} ${far ? 'was not moved' : 'did not get another name'}. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
     const at = whereIn(view), there = x.to || path; // the address follows once the server says so
-    if (view === n.at) go(up, true); else if (view.startsWith('f/') && at.id === id && plain(at.path) === plain(there)) redraw(); else note(x.waits ? `${was} gets the name ${to}. That is not finished yet.` : `${was} is now called ${to}.`);
+    if (view === n.at) go(up, true); else if (view.startsWith('f/') && at.id === id && plain(at.path) === plain(there)) redraw(); else { const at = base(aroundOf(there)); note(far ? x.waits ? `${was} goes to ${at}. That is not finished yet.` : `${was} is in ${at} now.` : x.waits ? `${was} gets the name ${to}. That is not finished yet.` : `${was} is now called ${to}.`) }
   };
   const ok = el('button', {class: 'b main', 'data-k': 'ok', onclick: press}), no = el('button', {class: 'b', 'data-k': 'no', onclick: () => go(up)}, 'Cancel');
   const button = (k, text, f) => el('button', {class: 'b', 'data-k': k, onclick: f}, text), again = () => button('again', 'Look again', () => { n.wrong = n.said = ''; lookNow() });
@@ -6694,39 +6779,60 @@ function openName() {
   const KIND = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory', start: 'Choice for new sessions', file: 'Shared file'};
   const tells = x => {
     const goes = goesWith(x.along || {}), un = x.unseen || [], repos = abouts.get(aboutKey(c, path))?.repos || [];
-    return [h2('along', 'Goes along'), p('files', goes.length ? 'All files in it, and:' : 'All files in it.'), goes.length ? rows('goes', goes) : '',
+    return [far && x.to ? thereRules(x) : '', h2('along', 'Goes along'), p('files', goes.length ? 'All files in it, and:' : 'All files in it.'), goes.length ? rows('goes', goes) : '',
       loses(x), joins(x),
-      x.stays?.length ? [h2('stays', `Stays under ${was}`), p('staysay', `This was there before the folder got that name, so it does not go back with it.`), rows('stay', x.stays.slice(0, MOST).map(s => [[KIND[s.kind] || s.kind, s.name].filter(Boolean).join(': '), s.folder === folderName(computer(id), path) ? '' : base(s.folder)])), x.stays.length > MOST ? p('staymore', `And ${x.stays.length - MOST} more.`) : ''] : '',
+      x.stays?.length ? [h2('stays', far ? `Stays in ${base(aroundOf(path))}` : `Stays under ${was}`), p('staysay', `This was there before the folder ${far ? 'came there' : 'got that name'}, so it does not go back with it.`), rows('stay', x.stays.slice(0, MOST).map(s => [[KIND[s.kind] || s.kind, s.name].filter(Boolean).join(': '), s.folder === folderName(computer(id), path) ? '' : base(s.folder)])), x.stays.length > MOST ? p('staymore', `And ${x.stays.length - MOST} more.`) : ''] : '',
       x.again ? p('install', `After this, install the packages in ${packagesIn(x.where)} again. They are linked by the present path.`) : '',
       x.closes?.length ? p('closes', `${andSo(x.closes)} ${x.closes.length > 1 ? 'are' : 'is'} open for one repository on GitHub. That closes, and you can open it again after this.`) : '',
-      x.long ? p('long', `${many(x.long, 'file gets', 'files get')} a path that is too long for some programs. A shorter name prevents that.`) : '',
+      x.long ? p('long', `${many(x.long, 'file gets', 'files get')} a path that is too long for some programs. A ${far ? 'place with a shorter path' : 'shorter name'} prevents that.`) : '',
       un.includes('files') ? p('unfiles', 'There was no time to look at every file, so a path can get too long for some programs, or a link in it can stop working.', true) : '', un.includes('open') ? p('unopen', 'Workmate cannot see here whether another program has a file open in it. Close those first.', true) : '',
       un.includes('update') ? p('unupdate', 'Workmate could not see whether an update that is ready names this folder.', true) : '',
-      p('rest', `Rules and accounts stay the same.${repos.length ? ' A repository on GitHub keeps its own name.' : ''}`), p('others0', `Other programs that know the old place, such as an editor or a shortcut, do not follow.${back ? '' : ' You can put it back afterwards.'}`, true)];
+      far ? '' : p('rest', `Rules and accounts stay the same.${repos.length ? ' A repository on GitHub keeps its own name.' : ''}`), p('others0', `Other programs that know the old place, such as an editor or a shortcut, do not follow.${back ? '' : ' You can put it back afterwards.'}`, true)];
+  };
+  // What the button says now. More has to be in it before a person presses.
+  const says = () => (back ? 'Put it back' : move ? 'Move' : 'Rename') + (far && now()?.table?.rows.some(r => r.more) ? ', and allow more' : '');
+  const choose = keep => () => { if (n.keep === keep || n.busy) return; n.keep = keep; n.wrong = n.said = ''; n.fill(); lookNow() };
+  // The rules of the folder around it, or those that count now. With no difference there is nothing to choose.
+  const which = () => n.both || n.keep ? [el('div', {class: 'duo', role: 'group', 'aria-label': 'Which rules', 'data-k': 'which'},
+    el('button', {'data-k': 'follow', 'aria-pressed': String(!n.keep), disabled: n.busy, onclick: choose(false)}, `Follow ${base(place())}`, el('small', {}, 'The rules of its new place')), el('button', {'data-k': 'keep', 'aria-pressed': String(n.keep), disabled: n.busy, onclick: choose(true)}, 'Keep what counts now', el('small', {}, 'As rules of its own'))),
+    p('keeps', `With “Keep what counts now” all that counts here now becomes a rule of this folder, also what comes from the choice for this computer. Later changes in ${base(place())} do not reach it. An account that is added later is not in it, and goes by ${base(place())}.`, true)] : [];
+  // What is something else at the new place: the rules, and what every model gets to know there.
+  const thereRules = x => {
+    const old = base(rightsOf(c, aroundOf(path))?.path || aroundOf(path)), at = base(move ? place() : rightsOf(c, aroundOf(x.to))?.path || aroundOf(x.to)), t = x.table, rows = t?.rows || [], names = old === at ? [placeName(c, aroundOf(path)), placeName(c, aroundOf(x.to))] : [old, at];
+    return [h2('rules', 'Rules and accounts'), move ? which() : '', !t ? '' : rows.length ? [rows.some(r => r.more) ? el('p', {class: 'bad', 'data-k': 'more'}, `Agents may do more there than in ${names[0]}.`) : '', el('div', {'data-k': 'table'}, thenTable(c, x, path, ...names)), ...thenLines(c, x, names[1]).map(([k, text, more]) => el('p', {'data-k': 'line/' + k}, text, ...more ? [' ', el('b', {class: 'bad'}, 'more')] : []))]
+      : p('same', n.keep ? 'All that counts now stays the same.' : 'The same rules count there.'), ...readOnly(c, x, path), ...thenKnows(c, x, path)];
+  };
+  // The places to choose from. The app says once why one of them cannot be, and has the last word at each look.
+  const fillPlaces = () => {
+    const list = places().filter(p => p.c.id === id).map(p => ({...p, name: placeName(p.c, p.f)})), sig = list.map(p => p.f).join('|'); if (sig === n.list) return;
+    const draw = () => { const at = into.value; into.replaceChildren(el('option', {value: ''}, 'Choose a folder'), ...placeSelect('', list, p => plain(p.f) === plain(path) ? 'the folder itself' : holds(path, p.f) ? 'in the folder itself' : plain(p.f) === plain(aroundOf(path)) ? 'it is here now' : n.why?.[p.f] || '').children); for (const o of into.options) if (o.value) o.value = list[o.value].f; into.value = [...into.options].some(o => o.value === at) ? at : '' };
+    n.list = sig; draw(); call('POST', '/app/folder/move/places', {path, in: list.map(p => p.f)}).then(x => { n.why = x.why || {}; if (mine() && n.list === sig) { draw(); n.fill() } }, () => {}); // without it the look says it
   };
   n.fill = () => {
     if (!mine()) return;
+    if (move) { fillPlaces(); into.disabled = n.busy }
     const e = back && entry(), x = now(), all = ways(), to = back ? e?.name : typed(), wrong = bad(), under = h => /^(new|kept|name|note|start)$/.test(h.what);
     const over = back && (app || !own) && !e && !n.busy, on = off(), goes = over ? [] : waits();
     no.textContent = over || on || goes.length ? 'Close' : 'Cancel';
     if (on || goes.length) { n.stood = true; no.disabled = false; return swap(pg, [p('path', path, true), goes.length ? goes : p('off', on), back || on && computer(id).online ? '' : named, el('div', {class: 'ops', 'data-k': 'ops'}, no)].flat(9)) }
     if (n.stood) { n.stood = false; n.got = null; lookSoon(0) }
-    if (over) return swap(pg, [p('path', path, true), app?.moving ? p('gone', 'This folder gets another name now. That has to be finished first.') : p('gone', 'This name cannot be put back any more. The folder got another name since then, or somebody left it. Rename it yourself if you want the old name.'), el('div', {class: 'ops', 'data-k': 'ops'}, no)]);
+    if (over) return swap(pg, [p('path', path, true), app?.moving ? p('gone', `This folder gets another ${far ? 'place' : 'name'} now. That has to be finished first.`) : p('gone', far ? 'This cannot be put back any more. The folder got another name or place since then, or somebody left it. Move it yourself if you want it where it was.' : 'This name cannot be put back any more. The folder got another name since then, or somebody left it. Rename it yourself if you want the old name.'), el('div', {class: 'ops', 'data-k': 'ops'}, no)]);
     // After a session stopped or went on it looks again.
     if (x && !n.looking && !n.busy && n.sees !== states()) { n.sees = states(); lookSoon(600) }
     if (back && e && !n.got && !n.looking && !n.busy && !n.wrong) lookSoon(0);
-    field.readOnly = n.busy; ok.disabled = !ready(); ok.textContent = n.busy ? 'Renaming…' : onlyOpen() ? 'Try again' : back ? 'Put it back' : 'Rename'; ok.classList.toggle('spin', n.busy); no.disabled = n.busy;
-    const will = wrong ? '' : p('will', back ? `${was} gets its old name back: ${join(aroundOf(path), to)}` : typed() === was || !typed() ? `Now ${path}. The folder really gets the new name on ${nameOf(c)}.` : `Will be ${join(aroundOf(path), to)}. The folder really gets this name on ${nameOf(c)}.`, true);
-    swap(pg, [back ? '' : [inWay(all.filter(h => !under(h))), named], wrong ? el('p', {class: 'bad', role: 'alert', 'data-k': 'badname'}, wrong) : will,
+    field.readOnly = n.busy; ok.disabled = !ready(); ok.textContent = n.busy ? far ? 'Moving…' : 'Renaming…' : onlyOpen() ? 'Try again' : says(); ok.classList.toggle('spin', n.busy); no.disabled = n.busy;
+    const will = wrong ? '' : move ? [p('will', place() ? `From ${path} to ${join(place(), was)}. The folder really moves on ${nameOf(c)}.` : `Now ${path}.`, true), place() ? '' : p('first', n.why && ![...into.options].some(o => o.value && !o.disabled) ? 'There is no other linked folder that it can go to. Link one first, in Settings.' : 'You first see what changes. Nothing moves before you say so.', true)] : far && e ? p('will', `From ${path} back to ${join(e.in || aroundOf(path), to)}. The folder really moves on ${nameOf(c)}.`, true) : p('will', back ? `${was} gets its old name back: ${join(aroundOf(path), to)}` : typed() === was || !typed() ? `Now ${path}. The folder really gets the new name on ${nameOf(c)}.` : `Will be ${join(aroundOf(path), to)}. The folder really gets this name on ${nameOf(c)}.`, true);
+    swap(pg, [back ? '' : [inWay(all.filter(h => !under(h))), move ? placed : named], wrong ? el('p', {class: 'bad', role: 'alert', 'data-k': 'badname'}, wrong) : will,
       n.wrong && !all.some(h => h.text === n.wrong) ? el('div', {class: 'lost', role: 'alert', 'data-k': 'wrong'}, el('div', {}, n.wrong), el('div', {class: 'ops'}, again())) : '',
       back ? inWay(all) : inWay(all.filter(under)),
       blind() ? el('div', {class: 'lost', role: 'alert', 'data-k': 'blind'}, el('div', {}, 'Workmate could not look everywhere in time, so it does not know yet what is in the way.'), el('div', {class: 'ops'}, again())) : '',
       n.looking && !n.busy ? el('p', {class: 'spin dim sm', role: 'status', 'data-k': 'looks'}, 'Looking what goes along and what is in the way…') : '',
-      n.got && !wrong ? tells(n.got) : '', el('div', {class: 'ops', 'data-k': 'ops'}, ok, no)].flat(9));
+      far && !now() ? move && place() && (n.both || n.keep) ? [h2('rules', 'Rules and accounts'), which()] : '' : n.got && !wrong ? tells(n.got) : '', el('div', {class: 'ops', 'data-k': 'ops'}, ok, no)].flat(9));
   };
+  into.addEventListener('change', () => { n.keep = n.both = false; n.wrong = n.said = ''; n.fill(); lookNow() });
   field.addEventListener('input', () => { n.wrong = n.said = ''; n.fill(); lookSoon(400) });
   field.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); press() } });
-  putPage(title, pg, up); insideOf(c, path); n.fill(); if (!back) { field.focus(); field.select() } lookNow();
+  putPage(title, pg, up); insideOf(c, path); n.fill(); if (move) into.focus(); else if (!back) { field.focus(); field.select() } lookNow();
 }
 const sizeOf = n => n < 1000 ? n + ' bytes' : n < 1e6 ? Math.round(n / 1000) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
 // ---- Pages that a session made ----
@@ -7314,7 +7420,7 @@ function draw() {
   else if (keyPage()) showKeys(changed);
   else if (privPage()) showPrivs(changed);
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
-  else if (/^(rn|pb)\//.test(v)) { if (changed || naming?.at !== v) openName(); else naming.fill() }
+  else if (/^(rn|mv|pb)\//.test(v)) { if (changed || naming?.at !== v) openName(); else naming.fill() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else { const todo = stillToDo(), says = todo.map(x => x.textContent).join(); if (changed || !$('main').firstChild || todoSaid !== says) { todoSaid = says; $('main').replaceChildren(el('div', {class: todo.length ? 'pg undone' : 'pg'}, ...todo, el('p', {class: 'dim'}, 'Choose a session, or start a new one.'))) } }
@@ -7712,7 +7818,7 @@ document.addEventListener('visibilitychange', wake); addEventListener('online', 
 setInterval(() => { if (looks() && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
 
 // mayHere says that the page tells who may do something, which goes by this device and this computer too.
-const mayHere = () => /^(new|[gs]\/|rn\/|pb\/)/.test(view || '');
+const mayHere = () => /^(new|[gs]\/|rn\/|mv\/|pb\/)/.test(view || '');
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
   try { me = await call('GET', '/api/me'); keep('me', me); privSure ||= !APP } catch {}

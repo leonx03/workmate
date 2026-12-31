@@ -110,8 +110,6 @@ type shifts struct {
 	cut   bool          // for tests: the app is gone
 	last  []shift       // what was finished since this start
 
-	places bool // a folder can get another place too. The page for that comes later, so only a test turns it on
-
 	not    *wire.NotRenamed // why the folder of bars keeps its name, for who asked it on a phone
 	wishes map[string]bool  // what phones asked since this start, so that nothing is done twice
 	shown  []shownLook      // the last looks that went to a phone
@@ -119,7 +117,7 @@ type shifts struct {
 
 var (
 	errMoves      = errors.New("another folder gets another name now; try it again after that")
-	errOnlyName   = errors.New("a folder can only get another name now, and not another place")
+	errOnlyName   = errors.New("a phone can only give a folder another name, and not another place")
 	errMoveCut    = errors.New("stopped by a test")
 	errDisk       = errors.New("The disk does not answer.")
 	errUnheard    = errors.New("a right that was taken away on another device did not come through yet")
@@ -526,7 +524,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 			return Moved{}, errNamedSince
 		}
 	}
-	if g.in != "" && (!m.places || q.wish != "") {
+	if g.in != "" && q.wish != "" { // only a person in the window of this computer moves one
 		return Moved{}, errOnlyName
 	}
 	back := g.back

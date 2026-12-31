@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,7 +28,6 @@ func newMover(t *testing.T) *mover {
 	t.Helper()
 	quickShifts(t)
 	k := newKeeper(t, func(k *keeper) {
-		k.places = true
 		k.before = func(a *App) {
 			a.update.times = quick
 			a.keep(func(c *Config) {
@@ -1032,6 +1032,37 @@ func TestWhereAFolderCannotGo(t *testing.T) {
 			}
 		}
 	}
+	// The list to choose from says it in some words, for all of them at once, and that changes nothing.
+	diskOf = func(path string) (string, error) {
+		if within(filepath.Join(two, "file"), path) {
+			return "another", nil
+		}
+		return disk(path)
+	}
+	list := map[string]string{shop: "the folder itself", filepath.Join(shop, "in"): "in the folder itself", one: "it is here now", loose: "not linked",
+		filepath.Join(two, "gone"): "not found", filepath.Join(two, "full"): "has something with this name", filepath.Join(two, "repo"): "a repository, or in one", two: ""}
+	os.Remove(filepath.Join(two, "file", "shop"))
+	list[filepath.Join(two, "file")] = "on another disk"
+	var got struct{ Why map[string]string }
+	if code, text := inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": shop, "in": slices.Collect(maps.Keys(list))}, &got); code != 200 {
+		t.Fatal(code, text)
+	}
+	for at, why := range list {
+		if got.Why[at] != why {
+			t.Errorf("%s: the list says %q, and not %q", at, got.Why[at], why)
+		}
+	}
+	if inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": inWork, "in": []string{two}}, &got); !strings.Contains(got.Why[two], "git keeps") {
+		t.Errorf("a part of a repository: %q", got.Why[two])
+	}
+	x.app.guard(1)
+	if code, _ := inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": shop, "in": []string{two}}, nil); code != 403 {
+		t.Errorf("while a session has the mouse: %d", code)
+	}
+	x.app.guard(-1)
+	if asJSON(t, x.app.Config()) != was {
+		t.Error("asking which places there are changed something")
+	}
 	diskOf = disk
 
 	// Rules of a deleted folder are in no table. Without them it is no hurdle.
@@ -1081,8 +1112,8 @@ func TestWhatIsClosedAtTheNewPlace(t *testing.T) {
 	}
 }
 
-// Nothing leads to a move: this app does not take one, also not from its own window. With it on, still no
-// phone, agent, proposal or other computer can ask one.
+// The window of the computer moves a folder, for a person. No phone, agent, proposal or other computer can
+// ask it, and nobody while a session has the mouse, because it could press the button itself.
 func TestNobodyElseMovesAFolder(t *testing.T) {
 	x := newMover(t)
 	one, two := x.links("one"), x.links("two")
@@ -1095,26 +1126,17 @@ func TestNobodyElseMovesAFolder(t *testing.T) {
 		}
 	}
 	saw := x.looks(shop, two, false)
-	x.app.moves.places = false
-	for _, keep := range []bool{false, true} {
-		if code, out := x.press(shop, two, keep, saw); code != 409 || out.Done {
-			t.Errorf("it is off: %d %+v", code, out)
-		}
-	}
-	if stays("the window"); (&App{}).moves.places {
-		t.Error("it is on by itself")
-	}
-
-	x.app.moves.places = true
 	x.app.guard(1) // a session has the mouse
-	if code, _ := x.press(shop, two, false, saw); code != 403 {
-		t.Errorf("while a session has the mouse: %d", code)
+	for _, keep := range []bool{false, true} {
+		if code, _ := x.press(shop, two, keep, saw); code != 403 {
+			t.Errorf("while a session has the mouse: %d", code)
+		}
 	}
 	x.app.guard(-1)
 	stays("a session with the mouse")
 	body := map[string]any{"path": shop, "in": two, "name": "shop", "saw": saw}
 	for _, name := range []string{"phone", "pc", "laptop", "stranger"} {
-		for _, at := range []string{"/app/folder/move", "/api/app/folder/move"} {
+		for _, at := range []string{"/app/folder/move", "/api/app/folder/move", "/app/folder/move/places"} {
 			if code, text := x.do(&http.Client{Transport: peer{name, x.url}}, "POST", at, body, nil); code < 300 {
 				t.Errorf("%s, %s: %d %s", name, at, code, text)
 			}
@@ -1137,8 +1159,14 @@ func TestNobodyElseMovesAFolder(t *testing.T) {
 	}
 	stays("a proposal")
 
-	// What was moved is only put back here.
-	out := x.goes(shop, two, false)
+	// The window does, and says to the other pages that it can. What was moved is only put back here.
+	eventually(t, "the server says that this computer moves folders", func() bool {
+		return slices.ContainsFunc(liveState(t, x.phone).Computers, func(c wire.Computer) bool { return c.Name == "pc" && c.Moves })
+	})
+	code, out := x.press(shop, two, false, saw)
+	if code != 200 || !out.Done || there(shop) || !there(filepath.Join(two, "shop")) {
+		t.Fatalf("the window: %d %+v", code, out)
+	}
 	for _, c := range offered(t, x.app) {
 		if look, err := x.app.LookAtBack(t.Context(), c.ID); err != nil || len(x.app.onlyHere(look, c.ID)) == 0 {
 			t.Errorf("a phone may put it back: %+v %v", look, err)

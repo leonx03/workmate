@@ -65,11 +65,20 @@ func Back(list, was, after []wire.Folder, from, to string, s Setting) (now []wir
 			since.folder(p, p, old, Around(since.now, p))
 		}
 	}
-	return now, Table{withSince(append([]Row{}, d.rows...), since.rows), d.counts}, nil
+	rows := withSince(append([]Row{}, d.rows...), since.rows)
+	if place != nil && !s.Chosen {
+		for _, p := range pathsIn(now, to) {
+			rows = withBehind(rows, now, Find(now, p), Around(now, place.Path), Around(list, Rebase(to, from, p)), s)
+		}
+	}
+	return now, Table{rows, d.counts}, nil
 }
 
 // sinceText is what a row says of something that a person allowed since the move.
 const sinceText = "A person allowed this after the move. Where the folder goes back to, it was less."
+
+// behindText is what a row says where the folder does not follow the one around it, though no rule says so.
+const behindText = "The folder around it allows more. This stays as it was before the move, because nobody set it here."
 
 // withSince adds to the rows of a table what is more by what a person changed since the move. That is so
 // too where the present place gives the same, so that there is no row, or none that says it.
@@ -88,6 +97,33 @@ func withSince(rows, since []Row) []Row {
 			rows = append(rows, r)
 		} else if x := &rows[i]; !x.More {
 			x.More, x.Text = true, cmp.Or(x.Text, sinceText)
+		}
+	}
+	return rows
+}
+
+// withBehind adds where a folder has less than the one around the old place, and no rule says so. Before a
+// person confirmed the setup such a folder does not follow; see Fill and follows. Nobody can tell there
+// whether one that never moved would have followed by now, and following could give more than that one has.
+func withBehind(rows []Row, now []wire.Folder, f, up, was *wire.Folder, s Setting) []Row {
+	add := func(account, what, had, to string) {
+		c := wire.Change{Folder: f.Path, Account: account, What: what, To: to}
+		i := slices.IndexFunc(rows, func(r Row) bool { return r.Change == c && !r.Unknown && !r.Later })
+		if i < 0 {
+			rows = append(rows, Row{Change: c, Was: had, Text: behindText})
+		} else if x := &rows[i]; !x.More {
+			x.Text = cmp.Or(x.Text, behindText)
+		}
+	}
+	if RuleOf(now, f, "", wire.Place) == nil && up.Direct && !f.Direct {
+		add("", wire.Direct, yesNo(was.Direct), wire.No)
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Accounts)) {
+		for _, what := range marks {
+			if what == wire.Auto && asks(f, id) || RuleOf(now, f, id, what) != nil || !gains(level(f, id, what), level(up, id, what)) {
+				continue
+			}
+			add(id, what, level(was, id, what), level(f, id, what))
 		}
 	}
 	return rows
@@ -173,7 +209,7 @@ func lessens(f, n, a, b, w *wire.Folder) (took bool) {
 	}
 	direct, sandbox := f.Direct, f.Sandbox
 	if !n.Direct || a.Direct {
-		direct = direct && b.Direct && (n.Direct || w == nil || w.Direct)
+		direct = direct && b.Direct && (n.Direct || !a.Direct || w == nil || w.Direct)
 	}
 	if n.Sandbox || !a.Sandbox {
 		sandbox = sandbox || b.Sandbox || n.Sandbox && !a.Sandbox

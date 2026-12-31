@@ -598,3 +598,115 @@ func TestWhichYesesWakeUp(t *testing.T) {
 		t.Error("what is more is wrong")
 	}
 }
+
+// around gives a folder with a rule of its own in one of two folders, moved to the other one, and put back
+// after a person changed something around the old place. It also gives what the folder would have if it had
+// never moved.
+func around(t *testing.T, s Setting, since func(list []wire.Folder) []wire.Folder) (back, never []wire.Folder, rows []Row) {
+	t.Helper()
+	const from, to = "/w/old/in", "/w/new/in"
+	list := two(func(old, in, deep, place *wire.Folder) {
+		for _, f := range []*wire.Folder{old, in, deep, place} {
+			f.Who["a"] = wire.Rule{Net: wire.Asks, Push: wire.Asks}
+		}
+		set(in, "a", wire.Net, wire.No) // a rule of its own, about something else
+		mark(in, "a", wire.Net)
+	})
+	list = Fill(list, s)
+	there, _, err := Move(list, from, to, false, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, table, err := Back(since(Clone(there)), inOf(list, from), inOf(there, to), to, from, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return back, since(Clone(list)), table.Rows
+}
+
+// allowed is a yes of a person in the window for the folder around the old place, as App.plannedFrom does it.
+func allowed(t *testing.T, s Setting, c wire.Change) func(list []wire.Folder) []wire.Folder {
+	return func(list []wire.Folder) []wire.Folder {
+		c.Folder = "/w/old"
+		now, _, err := Apply(list, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Loosen(Fill(now, s), s, c)
+	}
+}
+
+// Direct work that a person allowed around the old place meanwhile counts for the folder that comes back,
+// as for one that never moved, and the folder gets no rule about it that nobody gave.
+func TestBackFollowsDirectWorkAllowedMeanwhile(t *testing.T) {
+	s := setting(wire.ModeAsk, true)
+	back, never, rows := around(t, s, allowed(t, s, wire.Change{What: wire.Direct, To: wire.Yes}))
+	f, want := Find(back, "/w/old/in"), Find(never, "/w/old/in")
+	if !want.Direct || !f.Direct || Marked(f, "", wire.Place) || Marked(f, "", wire.Direct) {
+		t.Errorf("it is %+v, and without the move it is %+v", f, want)
+	}
+	if !slices.ContainsFunc(rows, func(r Row) bool {
+		return r.Folder == "/w/old/in" && r.What == wire.Direct && r.To == wire.Yes && r.More
+	}) {
+		t.Errorf("the table does not say it: %q", said(rows))
+	}
+}
+
+// In a setup that nobody confirmed, what no rule says stays as it was before the move. Nobody can tell there
+// whether a folder that never moved had followed, and following could give more than that one has. So the
+// folder has less then, and the table says so.
+func TestBackSaysWhereItStaysBehind(t *testing.T) {
+	for _, c := range []struct {
+		mode string // in which a yes says the same as the setting, so that it is no rule
+		wire.Change
+	}{
+		{wire.ModeAsk, wire.Change{What: wire.Direct, To: wire.Yes}},
+		{wire.ModeAuto, wire.Change{What: wire.Net, Account: "b", To: wire.Yes}},
+		{wire.ModeAuto, wire.Change{What: wire.Push, Account: "a", To: wire.Yes}},
+	} {
+		s := setting(c.mode, false)
+		s.Direct = true
+		has := func(list []wire.Folder, path string) string {
+			if f := Find(list, path); c.What != wire.Direct {
+				return level(f, c.Account, c.What)
+			} else {
+				return yesNo(f.Direct)
+			}
+		}
+		says := func(rows []Row) bool {
+			return slices.ContainsFunc(rows, func(r Row) bool {
+				return r.Folder == "/w/old/in" && r.What == c.What && r.Account == c.Account && r.Text == behindText && r.To != wire.Yes && !r.More
+			})
+		}
+		back, never, rows := around(t, s, allowed(t, s, c.Change))
+		if has(back, "/w/old") != wire.Yes || has(never, "/w/old/in") != wire.Yes || has(back, "/w/old/in") == wire.Yes {
+			t.Fatalf("%s: %s around it, %s in it, and %s without the move", c.What, has(back, "/w/old"), has(back, "/w/old/in"), has(never, "/w/old/in"))
+		}
+		if !says(rows) {
+			t.Errorf("%s: the table does not say that it stays behind: %q", c.What, said(rows))
+		}
+		if _, _, rows = around(t, s, func(list []wire.Folder) []wire.Folder { return list }); says(rows) {
+			t.Errorf("%s: the table says it though nothing changed: %q", c.What, said(rows))
+		}
+	}
+
+	// Following could give more: a no around it that is taken away again leaves one that never moved at no.
+	s := setting(wire.ModeAsk, false)
+	list := Fill(two(func(old, in, deep, place *wire.Folder) {
+		for _, f := range []*wire.Folder{old, in, deep, place} {
+			f.Who["a"] = every
+		}
+		set(old, "a", wire.Net, wire.No)
+		mark(old, "a", wire.Net)
+	}), s)
+	now, _, err := Apply(list, wire.Change{Folder: "/w/old", Account: "a", What: wire.Net})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now = Fill(now, s); level(Find(now, "/w/old/in"), "a", wire.Net) != wire.No || level(Find(now, "/w/old"), "a", wire.Net) == wire.No {
+		t.Errorf("a folder that never moved follows here, so one that comes back can too: %+v", Find(now, "/w/old/in"))
+	}
+	if Marked(Find(now, "/w/old"), "a", wire.Net) {
+		t.Error("it is still a rule")
+	}
+}
