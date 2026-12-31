@@ -328,6 +328,9 @@ func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 				for _, p := range y.PRs {
 					if f := (wire.Fault{Repo: p.Repo, Number: p.Number, Commit: x.Commit}); sameRepo(x, p.Repo, p.Number) && !slices.Contains(ev.Faults, f) {
 						ev.Faults = append(ev.Faults, f)
+						if me.Role == wire.Lead && len(x.Failed) > 0 { // else it has conflicts, and says nothing of checks
+							ev.Checks = append(ev.Checks, wire.Checked{Repo: p.Repo, Number: p.Number, Commit: x.Commit, State: wire.ChecksFailed})
+						}
 					}
 				}
 			}

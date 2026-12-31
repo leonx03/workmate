@@ -1769,6 +1769,7 @@ func (s *Server) faults(computer string) {
 			s.tellFaults(x.Parent, l, piece)
 		}
 	}
+	s.tellChecks(l) // last, so that a coordinator hears of its lead what it did before
 }
 
 // reportWaits reports whether the end of the work of a session is still told later. If
@@ -1873,6 +1874,9 @@ func (s *Server) tell(r ending) error {
 		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
+		if me.Role == wire.Lead { // the row says these
+			ev.Checks = slices.Collect(maps.Keys(s.store.Checked(x.ID)))
+		}
 		ev.Fine = s.reportFine(me, r, ev)
 		return ev
 	})
