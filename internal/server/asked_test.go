@@ -209,6 +209,49 @@ func TestAskedSaysWhoAndHowFar(t *testing.T) {
 	}
 }
 
+// A message of which a person stopped the turn is still given back, and says so: it is no order that is
+// still to do, but its words can matter for what came after it.
+func TestAskedSaysWhatAPersonStopped(t *testing.T) {
+	halfway, before := " (the user stopped your turn on this)", " (the user stopped this before you began with it, so it is no order any more)"
+	for _, x := range []struct {
+		what, text, mark, model string
+		did                     []wire.Event
+	}{
+		{"halfway", "Empty the table of orders", halfway, "big", []wire.Event{said("I begin.")}},
+		{"before it did anything", "Empty the table of orders", before, "big", nil},
+		{"a long one", "Empty the table of orders" + strings.Repeat(" now", 3000), halfway, "big", []wire.Event{said("I begin.")}},
+		{"a long one in a small window", "Empty the table of orders" + strings.Repeat(" 🙂", 3000), before, "small", nil},
+	} {
+		for _, first := range []bool{false, true} { // it is the first message, or the newest
+			p := newWorker(t, wire.Session{}, "THE GOAL")
+			if first {
+				p.id = p.session(wire.Session{Title: "work", Account: "c", Model: "big"}, x.text)
+				p.add(wire.Event{Kind: wire.Agent, ID: "t0", Account: "c"})
+			} else {
+				p.add(user(x.text))
+			}
+			p.got()
+			p.add(append(x.did, wire.Event{Kind: wire.Halt, By: "phone"}, wire.Event{Kind: wire.Done})...)
+			if first {
+				p.says("Paint it red")
+			}
+			p.add(summary("short"))
+			text, _ := above(t, p.send(at("d", x.model, "go on")))
+			what := fmt.Sprintf("%s, first %v", x.what, first)
+			with(t, what, text, "the user"+x.mark+"; its turn ended]\nEmpty the table of orders")
+			if n := strings.Count(text, "the user stopped"); n != 1 {
+				t.Errorf("%s: %d marks:\n%.900s", what, n, text)
+			}
+			if n := utf8.RuneCountInString(text); n > maxAsked || x.model == "small" && n > minAsked {
+				t.Errorf("%s: %d characters", what, n)
+			}
+			if len(x.text) > 5000 {
+				with(t, what, text, "characters are left out here")
+			}
+		}
+	}
+}
+
 // A turn that goes on with another account after a limit: what comes along with that by itself is in
 // neither, and the rest of its turn says that the agent was at work on it.
 func TestAskedWhenATurnGoesOn(t *testing.T) {

@@ -33,6 +33,7 @@ const (
 // asking is a message as it stands in that text.
 type asking struct {
 	store.Question
+	halt  string // that a person stopped the work on it, as stopNote says it
 	words string // all of them
 	shown string // what of it is given back, or nothing
 }
@@ -47,7 +48,7 @@ func (q asking) head() string {
 	if q.Open {
 		how = "you were at work on it"
 	}
-	return "[" + store.Stamp(q.At) + " UTC, " + who + "; " + how + "]\n"
+	return "[" + store.Stamp(q.At) + " UTC, " + who + q.halt + "; " + how + "]\n"
 }
 
 func (q asking) cut() bool { return q.shown != "" && q.shown != q.words }
@@ -56,6 +57,7 @@ func (q asking) cut() bool { return q.shown != "" && q.shown != q.words }
 func (s *Server) questions(me wire.Session, ev wire.Event) (list []asking, err error) {
 	me.Own = ev.Own
 	asked, err := s.store.Questions(me.ID, ev.Seq, s.store.CutWith(me.ID, ev)...)
+	stops := s.store.Stops(me.ID)
 	for _, q := range asked {
 		text := s.wordsFor(me, q.Event)
 		if !me.Own {
@@ -67,7 +69,7 @@ func (s *Server) questions(me wire.Session, ev wire.Event) (list []asking, err e
 		if q.Led { // so that nothing in it looks like a message of the user
 			text = signed(text)
 		}
-		list = append(list, asking{Question: q, words: text})
+		list = append(list, asking{Question: q, halt: stopNote(stops, q.Seq), words: text})
 	}
 	return list, err
 }
@@ -122,7 +124,7 @@ func choose(list []asking, room int) {
 	}
 	last := len(list) - 1
 	// In a small room the lines of its own take more, and the shares stay the same.
-	share := min(room*5/9, (free-2*utf8.RuneCountInString(list[last].head()))*5/7)
+	share := min(room*5/9, (free-utf8.RuneCountInString(list[0].head()+list[last].head()))*5/7)
 	share -= take(last, share, false)
 	for i := last - 1; i >= 0; i-- {
 		if list[i].Open {
