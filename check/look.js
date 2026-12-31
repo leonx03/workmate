@@ -4131,7 +4131,7 @@ const states = {
   }},
   // The conversation gets less room in the moment it goes to its end: that is not somebody who reads back.
   'end-stays': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
-    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await calm(p); const box = p.locator('main .cmp'), room = high => box.evaluate((e, high) => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight; l.scrollTop -= 9; e.style.paddingTop = high }, high);
+    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await calm(p); const box = p.locator('main .cmp'), room = high => box.evaluate((e, high) => { const l = document.querySelector('#log'); l.scrollTop -= 90; looked(); l.scrollTop = l.scrollHeight; e.style.paddingTop = high }, high);
     await p.evaluate(() => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight }); await calm(p); await room('200px'); await calm(p); if (!await asEnd(p)) throw new Error('the end went out of sight when the conversation got less room');
     await p.locator('#log').evaluate(l => { l.scrollTop -= 300 }); await calm(p); const was = await p.locator('#log').evaluate(l => l.scrollTop); await box.evaluate(e => { e.style.paddingTop = '' }); await calm(p);
     if (await p.locator('#log').evaluate(l => l.scrollTop) !== was) throw new Error('who reads back loses the place');

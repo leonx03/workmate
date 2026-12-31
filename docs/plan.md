@@ -1930,6 +1930,17 @@ Focus keeps the screen calm, and it is on from the start: between what you say a
 - It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
 - What the model says itself does not get shorter. That takes an instruction or a skill.
 
+### What you read never moves
+
+A conversation that you read stands still, whatever comes in. The page only goes along with the end for who is there: from the start, and again once you are at most 4 pixels from it. It stops as soon as you scroll up, however little. That holds for every conversation, also of a coordinator and of a subagent.
+
+- **One value says who goes along** (`ses.along` in `web/index.html`), and `looked()` reads it. A browser can tell of a scroll after new text is already in, so every change asks `looked()` first, and not only the scroll does.
+- **One function changes the conversation**, `keeps()`. Who goes along is at the end after it. For anyone else the text that takes most of the screen stays where it is, also when the head above it gets higher. What you press stays under your finger.
+- **Nothing that you read folds.** Steps and short remarks that are in sight while you read back fold once they are out of sight.
+- **When something under it gets shorter**, such as a question that got its answer, the room stays empty until it is used or scrolled away. So nothing falls down.
+- The keyboard of a phone takes room and gives it back: the end stays in sight for who is there, and the place for anyone else.
+- `node check/scroll.js` measures it on the real page, on every picture of the screen, in Chromium and WebKit, on a phone and in the window. A text that moves more than 1 pixel stops the build.
+
 ### What a session does now
 
 A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. A coordinator or lead that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If a session of a lead, however deep below it, asks you something or waits for you at its desktop, it says that. In a coordinator that has a bar of its own, above this one, also while it works: **3 wait for you**, with the names and **Answer**. See [what asks you something](#coordinator-and-lead). On a phone the bar has two lines.
