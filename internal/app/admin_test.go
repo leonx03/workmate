@@ -366,7 +366,10 @@ func TestAdminAfterARestart(t *testing.T) {
 		t.Errorf("%d starts", starts)
 	}
 	os.WriteFile(a.admins.path, []byte("{"), 0o600)
-	if err := a.readsAdmin(); err != nil || a.hasAdmin("boxed") {
+	a.admins.mu.Lock()
+	err := a.admins.open(a.admins.path) // on top of what it knows, so nothing of that may stay
+	a.admins.mu.Unlock()
+	if err != nil || a.hasAdmin("boxed") {
 		t.Errorf("a file that is broken: %v", err)
 	}
 }
