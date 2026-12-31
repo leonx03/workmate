@@ -1894,14 +1894,16 @@ const MaxHistory = 60 << 10
 // end comes along, at most size bytes besides that summary. Skip are steps to leave out.
 // What was stopped before a model got it is not in it. It is as an outside model may hear it.
 func (s *Store) History(id string, before int64, size int, skip ...int64) string {
-	return s.HistoryFor(false, id, before, size, skip...)
+	text, _ := s.HistoryFor(false, id, before, size, nil, skip...)
+	return text
 }
 
-// HistoryFor is History, for a local model if own is set.
-func (s *Store) HistoryFor(own bool, id string, before int64, size int, skip ...int64) string {
+// HistoryFor is History, for a local model if own is set. Above are messages that the model gets
+// before this, so here they are only named. Whole are the messages that stand in it with all their words.
+func (s *Store) HistoryFor(own bool, id string, before int64, size int, above []int64, skip ...int64) (told string, whole []int64) {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	parts, used, never := []string{}, 0, s.Never(id)
 	full := false
@@ -1927,17 +1929,24 @@ func (s *Store) HistoryFor(own bool, id string, before int64, size int, skip ...
 		for _, f := range ev.Files {
 			text += "\n[added file: " + f.Name + "]"
 		}
+		named := slices.Contains(above, ev.Seq)
+		if named {
+			text = "(the message of " + Stamp(ev.At) + ", above)"
+		}
 		if used += len(who) + len(text) + 2; used > size {
 			full = true
 			continue
 		}
 		parts = append(parts, who+text)
+		if ev.Kind == wire.User && !named {
+			whole = append(whole, ev.Seq)
+		}
 	}
 	if full {
 		parts = append(parts, "(The beginning is left out.)")
 	}
 	slices.Reverse(parts)
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, "\n\n"), whole
 }
 
 // Pending returns what the computer still has to hear in this session. Answers come

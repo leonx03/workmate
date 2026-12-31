@@ -45,6 +45,12 @@ const (
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
+// GaveBack says that the agent got again what was asked of the session, because its conversation was
+// shortened or began anew. Text is exactly what it got, and More how many messages stand in that
+// after the first one. From is the session that wrote the first one, if no person did. Without OK it
+// did not get it yet, and Why says the reason.
+const GaveBack = "gaveback"
+
 // Halt is a person who stops what a session does. The server keeps it before the
 // computer hears of it, so that nothing of that goes on after a crash. ID is that of the
 // Stop, if it is for a turn that the agent began by itself.
@@ -454,6 +460,7 @@ type Event struct {
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
 	Fine bool `json:"fine,omitempty"`
 
+	More  int      `json:"more,omitempty"`  // of a GaveBack
 	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
 	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
 

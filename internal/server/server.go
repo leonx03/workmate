@@ -1682,7 +1682,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
 					before, skip := s.store.CutFrom(id, ev) // the text of that message comes along
-					c.History = s.store.HistoryFor(ev.Own, id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
+					c.History, _ = s.store.HistoryFor(ev.Own, id, before, s.historyFor(l, ev.Account, ev.Model, 0), nil, skip...)
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
