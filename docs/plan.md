@@ -1080,21 +1080,25 @@ An agent made that page, so it is not trusted:
 
 You can add files to a message with **+** beside it, or **Add files** at a new session, and paste an image from the clipboard. A message can also be only files. This works on every device and in the app window, for every model.
 
-- At most 10 files in a message and 10 MB for one file. The files in all messages together take at most 10 GB on the server, apart from the [shared files](#shared-files). When that is full, a new file is refused; deleting sessions makes room.
-- Until all files are on the server **✕** stops the sending. A file that takes longer than a really slow phone needs, stops by itself: a minute, and up to 7 minutes more for the largest one. The files and the words stay, and **Try again** sends them. What went wrong with a file stays beside the message until you remove it or send.
+- **There is no limit of Workmate** on the size of a file, on how many go with a message, or on how long they take. That is for a person: on a device that may approve, or in the window. A browser on a computer that runs agents can be used by an agent, so it keeps its limits: 10 files in a message and 10 MB for one, 10 GB of those together on the server, and 30 that wait. Shared files keep theirs too.
+- **A file goes in pieces** of 128 KB to 8 MB, as large as go in a second or two. The page, the server and the app each hold no more than a piece or a buffer of it. The state on the file itself says how far it is, such as `45% of 1.2 GB`. If the connection breaks it says `waits, 45%`, asks the server how much is there and goes on from that byte, by itself for about a minute and later with **Try again**. If the server started again meanwhile, the file begins anew.
+- Until all files are on the server **✕** stops the sending, and the message is only sent after that. The files and the words stay, and **Try again** goes on. What went wrong with a file stays beside the message until you remove it or send. Removing a file takes what there is of it off the server.
+- **The disk is the real border.** The server, and the app before it fetches, keep a twentieth of the disk free, and at most 1 GB, for what Workmate writes itself. A file that does not fit is refused before it is sent, with how much room there is. If the disk fills up meanwhile, the sending stops, what came goes away, and the page says so.
 - If the clipboard holds text too, only the text is pasted: a table also comes with a picture of itself.
 - PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
-- The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether a local model can, the page warns.
+- The agent gets the path of each file, and never what is in it. With one above 10 MB it hears to look only at the parts that it needs. Claude Code opens it with its own tool; Codex gets the images themselves too, up to 20 MB each and 40 MB together, because a message to it has a border. A larger one goes as a file, and the page says so before you send. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether a local model can, the page warns.
+- An image above 25 MB shows as a file, so that a phone does not load all of it.
+- A message that you change or send again names the files that the session has already. They are not sent a second time.
 - When a session goes to another model, that one hears the names of the earlier files and where they are.
-- If the connection breaks while the app fetches a file, it tries again, at most six times with pauses of a minute together. A try also ends when nothing comes in for 20 seconds, so a slow connection has the time it needs, up to 10 minutes for all files of a message. Meanwhile the session counts as busy, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
-- An app that is too old for this gets no message with files, because it would leave them out without a word.
+- If the connection breaks while the app fetches a file, it goes on from where it was. After six tries in a row without a new byte, with pauses of a minute together, it gives up. A try also ends when nothing comes in for 20 seconds. There is no limit on the whole. Meanwhile the session counts as busy and can be stopped, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
+- An app that is too old for this gets no message with files, because it would leave them out without a word. One from before files of any size gets no message with a file above 10 MB or with more than 10; the page says that before it sends them. An older server takes 10 files of 10 MB, and the page says that when you add one.
 
 **Where they are, and for how long:**
 
 | Place | How long |
 | --- | --- |
 | In the page | Until you send them. They are gone when the page loads again |
-| On the server, without a message | One hour, or until the server starts again. At most 30 of one device; then the oldest goes. Only that device can use them |
+| On the server, without a message, also half files | One hour after the device last brought something, or until the server starts again. Only that device can use them |
 | On the server, with a message | Until the session is deleted |
 | On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted, also if the folder is not linked any more |
 | In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. If removing fails, for example because Docker does not run, the app tries again at its next start, and so it does for a whole sandbox. The copy that the app makes on the way there goes at once |

@@ -1,17 +1,22 @@
 package app
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -56,7 +61,6 @@ func TestAddedFilesBelieveNothing(t *testing.T) {
 	bad := map[string]wire.Command{
 		"a file that is a path": withAdded(folder, wire.File{ID: "../../abcdefghij", Name: "x", Size: 5}),
 		"half a file":           withAdded(folder, wire.File{ID: addedID, Name: "x", Size: 6}),
-		"too many":              withAdded(folder, make([]wire.File, wire.MostAdded+1)...),
 	}
 	for _, name := range []string{"../../../config.json", `..\..\config.json`, "/etc/x", `C:\x`, "", "..", ".git", "a/b"} {
 		if name == `..\..\config.json` && filepath.Separator == '/' || name == `C:\x` && filepath.Separator == '/' {
@@ -72,9 +76,9 @@ func TestAddedFilesBelieveNothing(t *testing.T) {
 			t.Errorf("%s: %+v", what, got)
 		}
 	}
-	big := serving(t, strings.Repeat("x", wire.MaxAdded+1))
-	if _, _, err := big.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: wire.MaxAdded + 1}), nil); err == nil {
-		t.Error("a file over the limit was taken")
+	big := serving(t, strings.Repeat("x", wire.MaxAdded+1)) // no size is too large
+	if got, _, err := big.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: wire.MaxAdded + 1}), nil); err != nil || got[0].Size != wire.MaxAdded+1 {
+		t.Errorf("%+v, %v", got, err)
 	}
 	// A link in the place of the folder is not followed.
 	elsewhere, other := t.TempDir(), t.TempDir()
@@ -164,11 +168,168 @@ func TestAddedFilesAfterACrash(t *testing.T) {
 	if err := os.Chtimes(old, then, then); err != nil {
 		t.Fatal(err)
 	}
+	slow := filepath.Join(a.opt.Dir, "added-3") // a large file can take hours
+	if err := os.MkdirAll(slow, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(slow, then, then); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(slow)
+	a.adding.Store(real, true)
 	a.sweepAdded()
+	if _, err := os.Stat(slow); err != nil {
+		t.Error("what comes in for long went")
+	}
 	if _, err := os.Stat(old); err == nil {
 		t.Error("what a crash left stays")
 	}
 	if _, err := os.Stat(now); err != nil {
 		t.Error("what is on its way went too")
+	}
+}
+
+// pattern is a file of any size that costs no memory. Each byte depends on its place.
+type pattern struct{ at int64 }
+
+func (p *pattern) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = byte((p.at + int64(i)) * 7 >> 3)
+	}
+	p.at += int64(len(b))
+	return len(b), nil
+}
+
+// breaksOff is an app whose server breaks off each answer after so many bytes. An older server does not
+// know how to give the rest of a file.
+func breaksOff(t *testing.T, size, after int64, older bool) (*App, *atomic.Int64) {
+	asked := new(atomic.Int64)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/files/") {
+			io.WriteString(w, "{}")
+			return
+		}
+		asked.Add(1)
+		from := int64(0)
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from); err == nil && !older {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, size-1, size))
+			w.Header().Set("Content-Length", fmt.Sprint(size-from))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			from = 0
+			w.Header().Set("Content-Length", fmt.Sprint(size))
+		}
+		give := size - from
+		if give > after && (!older || asked.Load() < 3) {
+			give = after
+		}
+		io.CopyN(w, &pattern{from}, give)
+		if give < size-from {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	t.Cleanup(hs.Close)
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}, Client: hs.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.outbox.file.Close() })
+	a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
+	was := addedWaits
+	addedWaits = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { addedWaits = was })
+	return a, asked
+}
+
+func isPattern(t *testing.T, path string, size int64) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	want, got, buf, at := &pattern{}, make([]byte, 64<<10), make([]byte, 64<<10), int64(0)
+	for {
+		n, err := io.ReadFull(f, got)
+		want.Read(buf[:n])
+		if at += int64(n); !bytes.Equal(got[:n], buf[:n]) {
+			t.Fatalf("it is not the same before byte %d", at)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if at != size {
+		t.Errorf("%d bytes, want %d", at, size)
+	}
+}
+
+// A large file comes through a connection that breaks more often than there are tries, and
+// takes no memory.
+func TestALargeAddedFileGoesOnAfterABreak(t *testing.T) {
+	const size = 300 << 20
+	a, asked := breaksOff(t, size, 40<<20, false)
+	folder := t.TempDir()
+	at, _ := takenAt(folder, addedTo)
+	putFile(t, filepath.Join(at, addedID, ".new-1")) // of a start that broke off
+	var most atomic.Uint64
+	stop, over := make(chan struct{}), make(chan struct{})
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapInuse
+	}
+	runtime.GC()
+	before := heap()
+	go func() {
+		defer close(over)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				most.Store(max(most.Load(), heap()))
+			}
+		}
+	}()
+	got, _, err := a.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "large.bin", Size: size}), nil)
+	close(stop)
+	<-over
+	if err != nil {
+		t.Fatal(err)
+	}
+	more := int64(most.Load()) - int64(before)
+	t.Logf("%d MB came in %d times; memory rose by at most %.1f MB", got[0].Size>>20, asked.Load(), float64(more)/(1<<20))
+	if more > 20<<20 || asked.Load() != 8 {
+		t.Errorf("it took %d MB and %d times", more>>20, asked.Load())
+	}
+	isPattern(t, got[0].Path, size)
+	if left, _ := os.ReadDir(filepath.Dir(got[0].Path)); len(left) != 1 {
+		t.Errorf("half files stay: %v", left)
+	}
+}
+
+func TestAddedFilesFromAnOlderServer(t *testing.T) {
+	a, _ := breaksOff(t, 5<<20, 2<<20, true)
+	got, _, err := a.bringAdded(t.Context(), withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x", Size: 5 << 20}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isPattern(t, got[0].Path, 5<<20)
+}
+
+func TestAddedFilesThatDoNotFitOnTheDisk(t *testing.T) {
+	a, folder := serving(t, "hello"), t.TempDir()
+	a.diskOf = func(string) (store.Disk, error) { return store.Disk{Free: 3 << 30, Total: 100 << 30}, nil }
+	for place, size := range map[string]int64{wire.Direct: 3e9, wire.Sandbox: 15e8} { // in a sandbox it is there twice
+		c := withAdded(folder, wire.File{ID: addedID, Name: "x", Size: size})
+		c.Place = place
+		_, _, err := a.bringAdded(t.Context(), c, nil)
+		if err == nil || !strings.Contains(err.Error(), "has room for 2.1 GB, and this needs 3.0 GB; make room, and send this again") {
+			t.Errorf("%s: %v", place, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*")); len(left) != 0 {
+		t.Errorf("something was made: %v", left)
 	}
 }

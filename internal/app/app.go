@@ -164,6 +164,10 @@ type App struct {
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
 	releases releases
+
+	adding  sync.Map                         // folders with files that are on their way to a sandbox
+	diskOf  func(string) (store.Disk, error) // for tests; nil is the system
+	brought func()                           // for tests: the files of a message are in their place
 }
 
 // States of the connection.
@@ -595,7 +599,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks, hello.Files = a.moves.told(cfg.Folders), cfg.Cut, true, true
+	hello.Rights, hello.Cut, hello.Looks, hello.Files, hello.AnyFiles = a.moves.told(cfg.Folders), cfg.Cut, true, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()

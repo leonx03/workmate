@@ -25,6 +25,8 @@ var statePlaces = map[string]string{
 
 	"gave":    isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there
 	"lookUp":  isAgain, // only a test has one
+	"diskOf":  isAgain, // the same
+	"brought": isAgain, // the same
 	"through": isAgain, // the switch is on disk
 	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
 	"keys":    isAgain, // on disk; its keeper goes on by itself, and the next app sees that
@@ -44,6 +46,7 @@ var statePlaces = map[string]string{
 	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
 	"ends":    isAgain, // on disk is which of those rest or have to go. What they said and the server does not have is lost on purpose, and an update waits for it
 	"outs":    isAgain, // of private threads only. A person looks once more before they take something out
+	"adding":  isAgain, // of sandboxes only, whose sessions are never handed on; what a gone app left half goes with the next files, or when a session closes
 	"orders":  isAgain, // no session asks for anything in it. What did not begin yet is lost, and the server hears that when it asks
 }
 
