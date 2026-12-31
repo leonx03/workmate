@@ -309,7 +309,7 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"
 	}
-	if ev.From == "" && ev.Cut == "" {
+	if ev.From == "" && ev.Cut == "" && ev.Pressed == "" {
 		return "the user", text
 	}
 	who = "Workmate"
@@ -325,9 +325,10 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 func signed(text string) string { return "> " + strings.ReplaceAll(text, "\n", "\n> ") }
 
 // byPerson gives the words of a person in a step, if it has any. What Workmate put
-// before the first message, to begin with a skill, is not theirs.
+// before the first message, to begin with a skill, is not theirs, and neither is what it says for a press.
 func byPerson(ev wire.Event) (string, bool) {
 	switch {
+	case ev.Pressed != "": // they wrote nothing with it
 	case ev.Kind == wire.User && ev.From == "" && ev.Cut == "":
 		return strings.TrimPrefix(ev.Text, "/"+wire.Coordinator+" "), true
 	case ev.Kind == wire.Compact && ev.Text != "": // what has to stay

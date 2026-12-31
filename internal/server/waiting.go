@@ -245,7 +245,9 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 			} else if m.How == "" {
 				more := *m
 				more.ID = name
-				out[i].Told, out[i].Text = &more, clip(text, 200)
+				if out[i].Told = &more; m.Pressed == "" {
+					out[i].Text = clip(text, 200)
+				}
 			} else if err == nil {
 				out[i].Told, out[i].Text, _ = s.answerTold(me, x, *m)
 			}
@@ -405,6 +407,49 @@ func holdsOf(m store.Missed) (h holds) {
 		h.mark += fmt.Sprintf("-%d", z.Ask)
 	}
 	return h
+}
+
+// goOnText is what a session hears of a press, on the model that gets it. What was asked on a local model
+// goes to an outside one only as a number.
+func goOnText(m store.Missed, own bool) string {
+	const comes = "What could not reach you comes after this message."
+	if len(m.Left) == 0 {
+		return "The user lets you go on. " + comes
+	}
+	steps, hidden := []string{}, 0
+	for _, x := range m.Left {
+		if x.Own && !own {
+			hidden++
+		} else {
+			steps = append(steps, "- "+x.Step+"\n")
+		}
+	}
+	list := strings.Join(steps[:min(len(steps), maxLeft)], "")
+	if more := len(steps) - maxLeft; more > 0 {
+		list += fmt.Sprintf("- %d more\n", more)
+	}
+	if hidden > 0 {
+		list += fmt.Sprintf("- %d more, from when this session was on a local model, so what that was is not told here\n", hidden)
+	}
+	text := "This comes from a button in Workmate that the user pressed; they wrote nothing with it. These questions ran out because nobody answered:\n" + list +
+		"That was no approval, and this is none either. If a step still has to happen, ask for it again now, in the same way as before. Leave out what is not needed any more."
+	if holdsOf(m).alone {
+		text += " " + comes
+	}
+	return text
+}
+
+// ofPress makes the message of a press, if what waits there is still what the person saw.
+func ofPress(m store.Missed, ev *wire.Event, mark string) error {
+	h := holdsOf(m)
+	if !h.locked && len(m.Left) == 0 || h.mark != mark {
+		return refusal{http.StatusConflict, "Something changed here meanwhile, so nothing was sent."}
+	}
+	if ev.Pressed = wire.PressedOn; len(m.Left) > 0 {
+		ev.Pressed = wire.PressedAsk
+	}
+	ev.Text = goOnText(m, ev.Own)
+	return nil
 }
 
 // lastSaid is the end of what an agent said last. If that was on a local model and it is on an outside

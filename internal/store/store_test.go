@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -2438,5 +2439,41 @@ func TestMissed(t *testing.T) {
 	is("put away and back", true)
 	if _, err := s.Missed("nothing"); err != ErrUnknown {
 		t.Error(err)
+	}
+}
+
+// What a press says is made in the write itself, of how things are then. A no stores nothing.
+func TestAPressIsMadeWhenItIsStored(t *testing.T) {
+	s := open(t, t.TempDir())
+	boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "push"}, Nobody("q"))
+	press := func(name string, no error) ([]wire.Event, int) {
+		saw := -1
+		out, err := s.Press(id, wire.Event{Kind: wire.User, ID: name, Via: boss, By: "phone"}, func(m Missed, ev *wire.Event) error {
+			saw = len(m.Left)
+			ev.Text, ev.Pressed = "again: "+m.Left[0].Step, wire.PressedAsk
+			return no
+		})
+		if err != no {
+			t.Errorf("%s: %v", name, err)
+		}
+		return out, saw
+	}
+	last := func() int64 { x, _ := s.Session(id); return x.Last }
+	was := last()
+	if out, saw := press("a", io.EOF); out != nil || saw != 1 || last() != was {
+		t.Errorf("a no: %+v, %d", out, saw)
+	}
+	if out, saw := press("a", nil); len(out) != 1 || out[0].Text != "again: Bash: push" || out[0].Pressed != wire.PressedAsk || saw != 1 {
+		t.Errorf("%+v, %d", out, saw)
+	} else if MayJoin(out[0]) {
+		t.Error("it joins a turn that goes on")
+	}
+	if out, saw := press("a", nil); out != nil || saw != -1 || last() != was+1 {
+		t.Errorf("the same one again: %+v, %d", out, saw)
+	}
+	if list := s.Replies(id); len(list) != 1 || list[0].Pressed != wire.PressedAsk {
+		t.Errorf("%+v", list)
 	}
 }

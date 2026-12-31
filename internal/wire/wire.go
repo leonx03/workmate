@@ -250,6 +250,7 @@ type ReplyMark struct {
 	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
 	How     string `json:"how,omitempty"`     // it ended; empty until then
 	Shows   bool   `json:"shows,omitempty"`   // the page that sent it shows the answer, as the message says
+	Pressed string `json:"pressed,omitempty"` // a person pressed this and wrote nothing, as the message says
 	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
 
 	// The rest is only made on the way to a page, and never stored. Event.Text is then the answer.
@@ -257,6 +258,13 @@ type ReplyMark struct {
 	Says string `json:"says,omitempty"` // what of the answer is there, once it ended
 	Why  string `json:"why,omitempty"`  // it went wrong, and how
 }
+
+// What a person can press to let a session go on, for Event.Pressed and ReplyMark.Pressed. Neither
+// approves anything.
+const (
+	PressedAsk = "ask" // Ask again: it may ask once more what nobody answered
+	PressedOn  = "on"  // Go on
+)
 
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
 const (
@@ -430,6 +438,7 @@ type Event struct {
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
 	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
+	Pressed  string   `json:"pressed,omitempty"` // of a message of a person: they pressed this, and the text is of Workmate
 	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right
 
 	Limited  *AtLimit   `json:"limited,omitempty"`
