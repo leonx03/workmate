@@ -218,11 +218,13 @@ func (s *Server) closeAsk(x *far) {
 }
 
 func (s *Server) farAnswer(session string, ev wire.Event) bool {
+	was, _ := s.store.Session(session)
 	evs, open, _, err := s.store.AnswerAsk(session, ev)
 	if err != nil || !open {
 		return false
 	}
 	s.pushEvents(session, evs)
+	s.personAnswered(was)
 	return true
 }
 

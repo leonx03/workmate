@@ -1900,3 +1900,95 @@ func TestGoOnStaysPrivate(t *testing.T) {
 		t.Errorf("%+v", ev)
 	}
 }
+
+// A yes or a no of a person counts as a message of theirs for the lock of too many messages in a row:
+// what could not reach that session comes, each once, and nothing comes elsewhere.
+func TestAnAnswerEndsTheLockOfALead(t *testing.T) {
+	phone := func(ok bool) func(*quiet, string, string) {
+		return func(q *quiet, id, ask string) {
+			if code := q.answer(id, ask, ok); code != http.StatusNoContent {
+				q.t.Fatal(code)
+			}
+		}
+	}
+	window := func(ok bool) func(*quiet, string, string) {
+		return func(q *quiet, id, ask string) {
+			q.happen(id, wire.Event{Kind: wire.Answer, ID: ask, OK: ok, By: "pc"})
+		}
+	}
+	for what, x := range map[string]struct {
+		does  func(q *quiet, id, ask string)
+		lifts bool
+	}{
+		"a yes":               {phone(true), true},
+		"a no":                {phone(false), true},
+		"a yes in the window": {window(true), true},
+		"a no in the window":  {window(false), true},
+		"a yes in the window of another computer": {func(q *quiet, id, _ string) {
+			q.s.fars.mu.Lock()
+			q.s.fars.all = map[string]*far{"one": {Far: wire.Far{ID: "one", Session: id}, from: q.pc, to: q.pc, began: time.Now(), done: make(chan struct{})}}
+			q.s.fars.mu.Unlock()
+			for _, x := range []wire.FarStep{{Do: "ask", ID: "1", Tool: "Run", Text: "ls"}, {Do: "answer", ID: "1", OK: true}} {
+				q.must("pc", "POST", "/api/app/far/one/step", x)
+			}
+		}, true},
+		"nobody": {func(q *quiet, _, _ string) { q.later(tenMinutes) }, false},
+		"taken back": {func(q *quiet, id, ask string) {
+			q.happen(id, wire.Event{Kind: wire.Answer, ID: ask, By: "cancelled"})
+		}, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			q := newQuiet(t)
+			lead, other := q.thread(q.boss, wire.Lead, "lead"), q.thread(q.boss, wire.Lead, "other")
+			kid := q.thread(lead, "", "kid")
+			q.takes(kid)
+			q.talks(lead, q.boss)
+			q.talks(other, q.boss)
+			q.talks(q.boss, lead)
+			q.speaks(kid, "the page is ready")
+			if len(q.reports(lead, kid)) != 0 {
+				t.Fatal("the lead hears it while it is locked")
+			}
+			q.holdsUp("before", "lead locked alone", "other locked alone", "coordinator in /w locked alone")
+			q.work(lead)
+			ask := q.asks(lead, "push")
+			x.does(q, lead, ask)
+
+			want := []string{"coordinator in /w locked alone", "other locked alone", "lead locked alone"}
+			reports := 0
+			if x.lifts {
+				want, reports = want[:2], 1
+			}
+			if n := len(q.reports(lead, kid)); n != reports {
+				t.Errorf("%d reports, not %d", n, reports)
+			}
+			if now := q.session(lead); (now.Alone == reports) != x.lifts || now.Asker != q.boss || now.Wrote || now.Aside {
+				t.Errorf("%+v", now)
+			}
+			for _, id := range []string{q.boss, other} {
+				if now := q.session(id); now.Alone != maxAlone || busy(now) {
+					t.Errorf("%s is no longer as it was: %d in a row, at work %v", now.Title, now.Alone, busy(now))
+				}
+			}
+			q.ends(lead)
+			names := []string{}
+			for _, x := range q.held() {
+				if x.Alone {
+					names = append(names, q.name(x.Session)+" locked alone")
+				}
+			}
+			slices.Sort(names)
+			slices.Sort(want)
+			if !slices.Equal(names, want) {
+				t.Errorf("%q waits, not %q", names, want)
+			}
+			q.again()
+			if n := len(q.reports(lead, kid)); n != reports {
+				t.Errorf("after a new start %d reports, not %d", n, reports)
+			}
+			if now := q.session(lead).Alone; now >= maxAlone == x.lifts {
+				t.Errorf("after a new start %d in a row", now)
+			}
+		})
+	}
+}
