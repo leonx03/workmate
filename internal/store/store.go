@@ -121,6 +121,7 @@ type session struct {
 	closed  map[int64]shutList          // by the place of a message that made a list one line, and by that where its turn began
 
 	presses // on messages that wait
+	mixed   // whether another session has a part in what the agent does
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -326,6 +327,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place, s.sum.Apart = ev.Text, ev.Computer, ev.Folder, ev.Place, ev.Apart
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
+	case wire.Lost: // it can have been a message of another session
+		s.mix, s.mixGone = true, false
 	case wire.User:
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)

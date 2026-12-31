@@ -37,6 +37,8 @@ type carded struct {
 	drive *cardDriver
 	used  time.Time // when the mouse or keyboard was last used
 	who   *somebody // notices a person; nil if nothing can
+
+	locked error // why nobody can use the screen
 }
 
 var (
@@ -80,6 +82,10 @@ func (c *carded) Start(context.Context) (DeskDriver, error) {
 	c.set(func() { c.next++ })
 	return nil, errors.New("no other one")
 }
+func (c *carded) Hands(ctx context.Context, _ DeskPerson, _ desk.May) (DeskDriver, error) {
+	return c.Start(ctx)
+}
+func (c *carded) Locked() (err error) { c.set(func() { err = c.locked }); return err }
 func (c *carded) Person() (DeskPerson, error) {
 	if c.who == nil {
 		return nil, errors.New("no hook")
@@ -96,6 +102,7 @@ type somebody struct {
 	twice  chan struct{}
 	once   sync.Once
 	closed int
+	marked bool // only what has the mark of Workmate is of no person
 }
 
 func newSomebody() *somebody { return &somebody{twice: make(chan struct{})} }
@@ -103,6 +110,8 @@ func newSomebody() *somebody { return &somebody{twice: make(chan struct{})} }
 func (s *somebody) Last() time.Time        { s.mu.Lock(); defer s.mu.Unlock(); return s.last }
 func (s *somebody) Twice() <-chan struct{} { return s.twice }
 func (s *somebody) Close()                 { s.mu.Lock(); defer s.mu.Unlock(); s.closed++ }
+func (s *somebody) Marked(only bool)       { s.mu.Lock(); defer s.mu.Unlock(); s.marked = only }
+func (s *somebody) marks() bool            { s.mu.Lock(); defer s.mu.Unlock(); return s.marked }
 func (s *somebody) touches()               { s.mu.Lock(); defer s.mu.Unlock(); s.last = time.Now() }
 func (s *somebody) escapes()               { s.once.Do(func() { close(s.twice) }) }
 func (s *somebody) left() bool             { s.mu.Lock(); defer s.mu.Unlock(); return s.closed > 0 }

@@ -187,7 +187,7 @@ The app can carry the server itself, so that it works alone. A person chooses th
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
-What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
+What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your local models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. A [tool](#tools) has rights of its own, apart from those of the folder, and never opens a folder.
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -776,7 +776,7 @@ In a session you can say "look on the laptop", "get that file", "run this there"
 
 ## The desktop
 
-A model that reads pictures can see the screen of a Windows computer and use its mouse and keyboard: in one program and for a short time, or in each program that Workmate allows if you let the session use the computer. You watch it live on another device. [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) does the work on the screen; Workmate decides what it may do.
+A model that reads pictures can see the screen of a Windows computer and use its mouse and keyboard: in one program and for a short time, or in each program that Workmate allows if you let the session use the computer. You watch it live on another device. With a yes for one program [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) does the work on the screen; with the one for the whole computer Workmate [does it itself](#the-desktop). Workmate decides what may be done with both.
 
 **Three times yes.** It takes all of these:
 
@@ -791,7 +791,7 @@ A model that reads pictures can see the screen of a Windows computer and use its
 - It is only there where the commands of a session [go on by themselves](#who-goes-on-by-themselves) directly on the computer, and not while Workmate runs as administrator. Elsewhere the page says why it is not there. Workmate looks at this again before each step.
 - A task on it has no time of its own, and still ends with the turn. The model goes to another program with `start`, or by what a click brings up; a click or a key in a program that is not in front is refused as always. A program that does not come to the front calls nobody: the model hears it and can try another one.
 - What can never be used stays closed, at each change of program. A program that runs as administrator is not used either.
-- For Enter, Delete and the like DeskDive still wants a click at the computer.
+- No key and no text waits for a click. Workmate takes the pictures and uses the mouse and keyboard itself for this yes, see **Hands** below. The other yes keeps DeskDive and its card. If this one comes while DeskDive is at work, Workmate takes over at the next call of the agent, and the model gets a new picture before it does anything.
 - It is only used where Workmate can [notice a person](#the-desktop) at the mouse or keyboard. If that does not work on a computer, the model gets no task on this yes and says why. Take it back, and it asks for one program.
 - While it counts, the page has a line with **Take back**, also when the agent rests and while its computer is away, however long: the app gets that as soon as it is back. In the window of that computer each Stop and Take back goes straight to the app, also without the server, and takes this yes whatever the page last heard. A Stop for a use takes it too, whichever of the two was there first, and so does a Stop of the turn, also while the session waits for a limit. It ends with that, and with Stop, Escape twice, another session that you let take over, putting the session away or deleting it, the switch, Never, another account, and rules under which the session has to ask for its commands, also when its folder moves there.
 - It is only in memory. After a restart or an update Workmate asks once again. An answer that has to wait for the end of an update, or for a computer that was away, counts for one program.
@@ -813,6 +813,18 @@ For own models you say which ones read images. If the server of a model says tha
 
 **Why a task waited or stopped** is counted beside it, in `halts.jsonl`, for as long and in the same place. One line for each time has the reason in one of a few words, when it was, how long the wait took, and whether the task ended by it. There is no name of a program, window, model or session in it, and no text or picture. Settings adds them up for each reason, and clears them. A pause that ends by itself is in it too. A break that is over before the task has to pause is not, and neither is a task that ended because the agent was ready or its turn was over.
 
+**Hands** is that part of Workmate (`internal/desk/hands.go`). It takes the place of DeskDive for a task on the yes for the whole computer, and does the same steps.
+
+- **It looks before each input**, not only before each step: whether the turn, the yes, the switch and the rights are still there, the commands of the session still go on by themselves, the server can be reached, the window that gets it may be used, and nobody touched anything. A text goes in pieces of at most 20 characters, with that look before each piece. Such a text ends at once if one of these is not so, and the model hears that a part can be there.
+- **It gives way at once.** From the first touch of a person it does nothing more, and what was going on ends within a tenth of a second. It also does nothing while somebody holds down a key such as Shift or a button of the mouse.
+- **Nothing stays down.** The keys of one step go down and up in one call to Windows, and so does a click. After a drag the button comes up, however that ended: also after an error, a Stop or a panic.
+- **What Hands does carries a mark.** While it works, all other input counts as a person, also what another program makes: that can be somebody who works on this computer from afar.
+- **In a pause it lets go of everything.** So the window of Workmate on that computer gives approvals again until the task goes on. A browser there still can only read and stop.
+- **Pictures** are of one screen, at most 1280 pixels wide and high. The window of Workmate and the line at the top of the screen are not in them, and what is behind those is.
+- **A locked screen**, or a question of Windows for an administrator, is no pause: the model hears it at once. The yes stays.
+- **Three steps in a row that change nothing** in the window end the call, as DeskDive does it.
+- There is never more than one Hands, and none beside a DeskDive. What stands below about DeskDive at a step holds for Hands too. Only its card, its silence and a Stop that it hears itself are of DeskDive alone.
+
 **After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for some hours or for the rest of the session, or let the session use the computer. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
@@ -822,7 +834,7 @@ For own models you say which ones read images. If the server of a model says tha
 - The window in front has not moved since the picture that the model points at.
 - The key does not switch to another program, open the start menu or the like.
 
-While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. That also holds while a text waits for a click at the computer, and after that click. Only the card of the DeskDive that Workmate started for this task is no other window: Workmate knows it by its process, and what Windows does not tell counts as another window. An approved text can close its own window by its end. So Workmate looks for the click all the time, and once it saw one with the very same window still in front, another window of the approved program is no reason to stop. If the text is ended, the model hears that it may be complete. DeskDive still gets the text in one piece, because it judges the whole of it. A step has at most 1500 characters, because DeskDive ends each step after 60 seconds; a longer text goes in several steps. If typing goes wrong, the model hears that a part can be there and looks before it types the rest, unless it is certain that nothing was typed. A program that does not come to the front is not used.
+While a text is typed, Workmate keeps looking at the window in front, and ends the typing at once when another one comes there. That also holds while a text waits for a click at the computer, and after that click. Only the card of the DeskDive that Workmate started for this task is no other window: Workmate knows it by its process, and what Windows does not tell counts as another window. An approved text can close its own window by its end. So Workmate looks for the click all the time, and once it saw one with the very same window still in front, another window of the approved program is no reason to stop. If the text is ended, the model hears that it may be complete. DeskDive gets the text in one piece, because it judges the whole of it. A step has at most 1500 characters, because DeskDive ends each step after 60 seconds; a longer text goes in several steps. If typing goes wrong, the model hears that a part can be there and looks before it types the rest, unless it is certain that nothing was typed. A program that does not come to the front is not used.
 
 The window of Workmate, the terminals that Workmate knows, the desktop of Windows itself, DeskDive, programs that show a phone or another computer and programs that are there to start others can never be approved. Workmate knows them by the name of the program (`internal/desk/program.go`), and terminals by the class of the window too. The class also gives away the console window of a program that was approved. A terminal inside the window of another program, such as an editor, is only seen if it is a window of its own to Windows.
 
@@ -830,28 +842,28 @@ The window of Workmate, the terminals that Workmate knows, the desktop of Window
 
 **A browser on a computer in use can only read and stop.** While a session uses the desktop of a computer, the server takes nothing from a browser there but a Stop: of a turn, of the desktop, of a merge that waits, and switching off [administrator rights](#administrator-rights-on-windows). For all else it says to use the Workmate window there, or another device. Those do what they always did.
 
-- A pause counts as use. It lasts until the app says that DeskDive is closed, also if the session is deleted meanwhile. A computer that goes away counts as in use for two minutes more, longer than a step can last. When it is back, its app says which sessions use the desktop.
+- A pause counts as use. It lasts until the app says that DeskDive or Hands is closed, also if the session is deleted meanwhile. A computer that goes away counts as in use for two minutes more, longer than a step can last. When it is back, its app says which sessions use the desktop.
 - The server knows a browser there by the addresses of that computer. The app looks every two seconds whether they changed, and tells the server at once. An address from before counts as well until the app connects again.
 - No step begins before the server confirmed on the line of now that it knows of that use, and of the addresses. If that takes more than 10 seconds, the step is not done and the model hears why.
 - An older app says none of this with its connection, so there a computer that comes back is in use from its next message about the desktop.
 
 **Watching.** The conversation shows the live picture, what happens now, and a line with the program, the time left and Stop. **Full screen** gives the picture the whole phone, with an open question under it. The window of the computer itself shows no picture: you are looking at it. A device that may not approve, such as the window of another computer that runs agents, gets no picture. Pictures are only in the memory of the server, the last one of each session, and gone with the end of the turn, the task or the connection. They are not in the steps of a session. The provider of the model gets them, and the agent program can keep them with its own data of the conversation on that computer.
 
-**A person goes first.** While a task runs, Workmate notices each key, click and movement of the mouse of a person at that computer. It keeps no more of it than when the last one was, and whether Escape was pressed twice: no key and no place. What a program does there is no person. In doubt it is one. This begins with the task and ends with it. If it stops by itself in between, it begins again, and until then it counts as if somebody is there.
+**A person goes first.** While a task runs, Workmate notices each key, click and movement of the mouse of a person at that computer. It keeps no more of it than when the last one was, and whether Escape was pressed twice: no key and no place. What a program does there is no person, but while Hands works only what it does itself is not. In doubt it is one. This begins with the task and ends with it. If it stops by itself in between, it begins again, and until then it counts as if somebody is there.
 
 **A pause ends by itself.** A task pauses when somebody uses the mouse or keyboard, when another window comes to the front, when the connection with the server breaks during a step, when steps change nothing and when DeskDive gives no answer. Nobody has to press anything. Ten seconds after the last touch it goes on.
 
 - **With a yes for one program** those seconds count from the pause or from the last touch, whichever is later. So there is always a countdown in which you can stop it, and the approved program comes to the front again. **With the yes for the whole computer** a task goes on at once if nobody touched anything for ten seconds.
 - **What the page says**: "Waits while you use" that computer, and then "Goes on in 8 seconds". Each new touch begins that anew. The app sends how long it still takes with each message, so the clock of a phone does not matter, and a message that comes late does not make it longer. **Go on** lets it go on sooner. Such a pause is no [question](#who-needs-a-person) and calls nobody.
-- **After it** another DeskDive starts, and the model hears why there was a pause and gets a new picture before it does anything. No step is done again by itself.
-- **Escape twice and Stop always count**: during a step, in a pause, during the countdown and while another DeskDive starts, also when none runs. Such a Stop closes DeskDive at once, also while it types. If the task ends or goes on for another reason, a Stop that DeskDive took itself is looked for once more before it closes.
+- **After it** another DeskDive or Hands starts, and the model hears why there was a pause and gets a new picture before it does anything. No step is done again by itself.
+- **Escape twice and Stop always count**: during a step, in a pause, during the countdown and while another DeskDive or Hands starts, also when none runs. Such a Stop closes it at once, also while it types. If the task ends or goes on for another reason, a Stop that DeskDive took itself is looked for once more before it closes.
 - **Three times in a row** that steps change nothing, or that DeskDive gives no answer, ends the call. The model then stops there and tells you. The first two times it hears that it has to find another way. A picture in which the window changed begins the count anew for the first, and a call that went well for the second.
 - **The time of a task runs on** in a pause.
 - **If Workmate cannot notice a person** on a computer, a task on a yes for one program waits for **Go on**, as told below.
 
 **A line on the screen itself** says "Workmate uses this computer. Press Escape twice to stop." as long as there is a task, and in a pause how many seconds are left. It stands at the top of the first screen, above other windows. It takes no focus, a click goes through it, and it is in no picture. If it cannot be shown, the task goes on without it.
 
-**When a person is needed.** For Enter, Delete, Backspace, keys that close something, and text that looks like a command, it wants a click on its own card at the computer itself. No setting changes that, and Workmate does not go around it. From a phone you can skip such a step.
+**When a person is needed.** With a yes for one program DeskDive does the work. For Enter, Delete, Backspace, keys that close something, and text that looks like a command, it wants a click on its own card at the computer itself. No setting changes that, and Workmate does not go around it. From a phone you can skip such a step.
 
 That card goes away after 10 seconds, and DeskDive then pauses. Nothing of the step was done. The page says that, and that you go to the computer first and then press **Go on** to have it done after all. The pause ends by itself like any other, and the task goes on without that step: the model hears that it was not done, and to tell you so. If it tries the same step again in that turn, Workmate refuses it. After **Go on** by a person it may do it once more, and then there is a new card. Nothing is done without the click. A yes for longer stays, because nobody stopped anything, and a next task on it can bring that card once more. If DeskDive calls off a step that waited for another reason, such as another picture on the screen, the page says that and the task pauses in the same way.
 
@@ -859,7 +871,7 @@ If another window comes to the front before the click, also one of the same prog
 
 **Where Workmate cannot notice a person**, nobody knows whether one took over. Then a pause does not end by itself: the task waits for **Go on**, which only a device that may approve can press, and it looks again first. DeskDive still pauses when somebody uses the mouse or keyboard, and when steps change nothing. Such a wait counts as [a question](#who-needs-a-person), because another window can also come by itself, or the connection break, while nobody is there. It does not if DeskDive said that a person came in, or if Windows says that the mouse or keyboard was used in the last five seconds by something else than DeskDive: that person is there and knows. When DeskDive was typing itself, only what comes after its end tells that, so then it can take five seconds before it counts. If it is not known, it counts. A pause that DeskDive reports itself, because somebody uses the mouse or keyboard, stays quiet. With the [server inside the app](#the-server-inside-the-app) nobody can press **Go on**, so there the task ends instead, and so does a yes for some hours or for the rest of the session. A break there is something else, as told below under Without the server. The page and the model hear why, the turn goes on, and a new task needs a new yes.
 
-**Stopping.** Stop on the page, Escape twice at the computer, or the end of the time. It ends the step that runs and closes DeskDive. DeskDive is also closed when it does not answer in time, so that a step cannot still happen later, and Windows closes it when Workmate itself is gone. The ordinary Stop of the session ends the task too, also when it is about a message that still waits. If all that it is about is over, a task that began later goes on, unless it began without a question on a yes for longer: that ends with any Stop, and the task with it.
+**Stopping.** Stop on the page, Escape twice at the computer, or the end of the time. It ends the step that runs and closes DeskDive or Hands. DeskDive is also closed when it does not answer in time, so that a step cannot still happen later, and Windows closes it when Workmate itself is gone. The ordinary Stop of the session ends the task too, also when it is about a message that still waits. If all that it is about is over, a task that began later goes on, unless it began without a question on a yes for longer: that ends with any Stop, and the task with it.
 
 **A Stop arrives, or you see that it did not.** The app confirms each Stop, Go on and Skip for the desktop as soon as it has it, also while DeskDive still closes. If that takes more than three seconds, the page says under the line with Stop that the computer does not answer and that the word goes on trying. That goes away as soon as it arrives.
 
@@ -1192,7 +1204,7 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 - They are found by the branches on which the session committed, also with a merge that made a commit, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
 - The app asks GitHub after each turn and every minute while a pull request is open. News of a pull request, such as a check that begins or ends, does not move the session in the list and does not count as using it.
 - It asks about 40 branches or pull requests at a time. If that takes GitHub too long, it asks them once more in groups of 10. Of a group that fails, what was known stays, and the others go on. A session that just ended a turn is asked about again after a minute then. If all of the first 40 fail, it tries 10 of the rest, and only stops if those fail too: then GitHub is down.
-- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once [Connectors](#connectors) exist, that sign-in takes over.
+- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. If that does not work either, it asks GitHub nothing for five minutes. Some addresses refuse each sign-in of this kind. So it first asks whose sign-in this is, and if GitHub answers that, only that one address gives an error and the rest goes on. Once GitHub is one of the [tools](#tools), that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
 - For an open pull request the app also keeps its last commit, the names of its checks with how each one is, and whether it can be merged. Of a check that ran twice for the same event only the newest counts. At most 30 names go to the server, those that failed first, and a number for the rest. The names of all pull requests of a session together take at most 4 KB on the way to a page, shared evenly, and the rest counts in that number. A name comes from the repository, so it is cut at 80 characters and loses what cannot be printed. The page shows these with the [piece of work](#pieces-of-work) of a coordinator.
 - It can be merged if it is no draft, GitHub says that it can be merged, all checks passed, no review is still required and nobody asked for changes. While GitHub works out whether there are conflicts, what was known stays, as long as the commit, the state and the checks are the same.
@@ -2284,13 +2296,36 @@ A coordinator can start a lead, for one goal of several steps that have to be do
 
 Still to do: work on other computers, and projects with files of their own.
 
-## Connectors
+## Tools
 
-One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
+A tool is a service outside Workmate that a person added, such as an app for notes, with one sign-in for all agents. An action is one thing that it can do. Workmate talks to it with MCP (Model Context Protocol). The plan for all of it is in [#508](https://github.com/leonx03/workmate/issues/508).
+
+**Built so far** is reading from an open service: one that is added by its address and lets Workmate register itself. Changing or sending something, more than one computer or folder for a tool, and work directly on the computer come later.
+
+- **Adding** is only possible in the window of Workmate on a computer. The person gives an address, signs in at the service in the browser, and then chooses which actions only read, one folder, and which accounts and models. Before that the tool does nothing. An address with a `?` in it is refused, because a key could stand there. Workmate cannot see a key in another part of an address.
+- **The sign-in stays with the server**, or with the app for who works alone. No agent, page, log or other computer gets it. The server makes each call itself, and an agent gets only the answer.
+- **The server checks each call**: the computer, the folder, the account and model, the sandbox, and the action as the person saw it. A new action is off, and one whose name, text or fields changed goes off, until a person looked at it. A private thread has no tools, and neither has a session without a linked folder, one that another session started, or a turn that another session began. That holds for the whole of such a turn: also when it goes on after a crash, a limit or an update, when a message of a person joins it, and for what the agent does by itself after it. A turn that a person begins afterwards has its tools again.
+- **Each computer gives its own yes.** The app keeps it in `toolbox.json` in its settings folder and looks at it before each call. So the server cannot switch a tool on there by itself. It is gone after unlinking.
+- **Once per session a question.** It names the tool and the actions that read, and the yes counts for those, for that account and model. Another account, a changed action or a new sign-in asks again.
+- **A call goes out once.** If nobody knows whether it was carried out, the agent hears that, and Workmate does not send it again.
+- **The server reaches only the internet** for a tool, over HTTPS, and follows no redirect to another site. So a tool is no way into the network where the server stands.
+- **An answer is information.** It stands between two lines that say that it comes from outside and is never an instruction. That helps a model, and is not a wall. What an agent reads goes to the maker of its model.
+- **At most 40 actions** go to a session, and 20 to a local model. A tool that does not fit whole is left out. A conversation of Codex that runs already does not get a new tool.
+- **Signing in again** asks whether it is the same account at the service. With another one all actions are off again.
+- **Removing** can be done from any window, for all computers at once. Workmate signs out at the service if that has a way for it, and says if that did not work. Then end the access at the service itself.
+
+**Who can reach a sign-in.** It is locked on disk, in `tools/signins.json` of the data of the server.
+
+- **On Windows** the lock belongs to the account of Windows that runs the server. A copy of the disk or a backup gives nothing without that account.
+- **On Linux and in Docker** a random key in `tools/keys` opens it. Whoever has the disk, or a backup of the whole folder, has all sign-ins. So leave `tools/keys` out of a backup. After it is put back without that folder, each tool asks to sign in again.
+- **Whoever takes over the server** can use every tool with all that its sign-in allows, also what is off in Workmate. End the access at the service then.
+- **If the server runs on a computer where agents work directly**, also inside the app, a sign-in is shielded and not private: what runs there has the rights of your account. For an agent in the sandbox it is a wall.
+
+`go test -tags check -run TestTools ./check` lets Claude Code, Codex and a local model use a made-up service from the sandbox, and looks for the sign-in in all that they and the page can reach. No real service was tried yet.
 
 ### GitHub
 
-Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+Until GitHub is a tool, it works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
 
 - Only the repositories of the folder in which the session works, also those that are [linked to it](#repositories-from-github), and only their REST addresses.
 - It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
@@ -2334,10 +2369,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
+| Server program | 29.2 MB on Linux, measured on 31 December 2026. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 34.0 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 2.0 MB | 40 MB |
-| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 36.8 MB, measured on 31 December 2026. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
+| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The client for [tools](#tools) is not in that yet. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2844,7 +2879,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.4** Private threads | A separate store for private threads on a local model | A test fails to read a private thread |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and lead | Sessions that lead others in a folder (built, ahead of 0.3). Then on several computers, with projects and notifications | Tests that try to reach a folder, a session on a local model or a merge without you, and fail. One task split over two models and two computers |
-| **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
+| **0.7** [Tools](#tools) | One sign-in per service, with rules for computers, folders, accounts and actions (built: reading from an open service, ahead of 0.3) | A tool works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
@@ -2857,16 +2892,18 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
+- [The Go SDK of MCP](https://github.com/modelcontextprotocol/go-sdk) (MIT and Apache-2.0), for [tools](#tools): the server, or the app for who works alone, is the client.
 - [1Password's library for Go](https://github.com/1password/onepassword-sdk-go) (MIT), for [vaults](#vaults). Only the keeper has it. Its core is a closed part in WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) (Apache-2.0) runs without C.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
 
 ## Not proven yet
 
-- The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
+- The desktop on a real Windows computer: with a real model, more than one screen, a locked screen, and with DeskDive also scaled screens and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive and Hands only on a build machine. There Hands worked on a scaled screen, and left out a window that asks for that. Its programs are not signed, so Windows may warn.
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
+- [Tools](#tools) at a real service: signing in, a sign-in that renews itself after a day, and signing out there. They were tried with a made-up service on one computer.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.

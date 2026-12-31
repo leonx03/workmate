@@ -34,6 +34,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
+	internet "github.com/leonx03/workmate/internal/outward"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -523,22 +524,12 @@ func TestANoticeNeverGoesInward(t *testing.T) {
 	_, port, _ := stdnet.SplitHostPort(here.Addr().String())
 	client := pushClient()
 	for _, host := range []string{"127.0.0.1", "localhost"} {
-		if resp, err := client.Get("https://" + host + ":" + port + "/"); err == nil || !strings.Contains(err.Error(), errInward.Error()) {
+		if resp, err := client.Get("https://" + host + ":" + port + "/"); err == nil || !strings.Contains(err.Error(), internet.ErrInward.Error()) {
 			t.Errorf("%s: %v %v", host, resp, err)
 		}
 	}
 	if len(came) > 0 {
 		t.Error("something came in")
-	}
-	for _, a := range []string{"127.0.0.1", "10.0.0.1", "172.16.3.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "[::1]", "[::]", "[fe80::1]", "[fd7a:115c:a1e0::1]", "[::ffff:10.0.0.1]", "[64:ff9b::a00:1]", "[2002:a00:1::]", "[2001::1]"} {
-		if onlyOutward("tcp", a+":443", nil) == nil {
-			t.Errorf("%s is no address on the internet", a)
-		}
-	}
-	for _, a := range []string{"142.250.1.95", "[2a00:1450:4000::5f]"} {
-		if onlyOutward("tcp", a+":443", nil) != nil {
-			t.Errorf("%s is refused", a)
-		}
 	}
 	if client.Transport.(*http.Transport).Proxy != nil {
 		t.Error("a proxy could be anywhere")

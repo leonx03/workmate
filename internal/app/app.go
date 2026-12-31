@@ -143,25 +143,29 @@ type App struct {
 	files   noteFiles
 	desks   desks
 
-	wideThere atomic.Bool // the server knows wire.ThisComputer
-	aims      aims
-	clicks    clicks
-	halts     halts
-	runs      runs
-	update    updating
-	lands     landings
-	homes     homes
-	tries     tries
-	through   through
-	vaults    vaults
-	keys      keychanges
-	orders    privateOrders
-	outs      privateOuts
-	yeses     yeses
-	threads   privateThreads
-	ends      privateEnds
-	moves     shifts
-	widths    atomic.Int64 // how often wide looked at the disk, for tests
+	wideThere  atomic.Bool // the server knows wire.ThisComputer
+	toolsThere atomic.Bool // it knows the rules of tools that this app knows
+	toolLists  toolLists
+	yesHere    toolsHere
+	toolSigns  toolSigning
+	aims       aims
+	clicks     clicks
+	halts      halts
+	runs       runs
+	update     updating
+	lands      landings
+	homes      homes
+	tries      tries
+	through    through
+	vaults     vaults
+	keys       keychanges
+	orders     privateOrders
+	outs       privateOuts
+	yeses      yeses
+	threads    privateThreads
+	ends       privateEnds
+	moves      shifts
+	widths     atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
@@ -294,6 +298,7 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	a.yesHere.path = filepath.Join(opt.Dir, "toolbox.json")
 	if err := a.works.open(filepath.Join(opt.Dir, "work.json")); err != nil {
 		return nil, err
 	}
@@ -580,6 +585,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		Private  bool
 		Privates bool
 		Wide     bool // it knows wire.ThisComputer
+		Tools    int  // the rules of tools that it knows
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -592,6 +598,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 	a.wideThere.Store(me.Wide)
+	a.toolsThere.Store(me.Tools >= wire.ToolRules)
 	a.comes.mu.Lock()
 	a.comes.own = me.ID
 	a.comes.mu.Unlock()
@@ -619,6 +626,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart(), Free: a.apartFree()}
+	hello.Tools = wire.ToolRules
 	hello.Wide = a.opt.Desk.Here() && !a.opt.Desk.Elevated()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}

@@ -34,6 +34,8 @@ type madeUp struct {
 	moved  int
 	steps  []desk.Step
 	runs   int // drivers now
+	hands  int // how many of all that began are Hands
+	dives  int // and how many a DeskDive
 	most   int
 	state  string // that a driver is in
 	slow   bool   // a step takes until the driver closes
@@ -52,6 +54,8 @@ type madeUp struct {
 	bare     bool   // no sign can be shown
 	sign     *madeUpSign
 	somebody *somebody
+	locked   error // why nobody can use the screen
+	cards    bool  // DeskDive wants a click for each step
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -147,12 +151,72 @@ type madeUpDriver struct {
 }
 
 func (m *madeUp) Start(context.Context) (DeskDriver, error) {
+	m.set(func() { m.dives++ })
+	return m.begins(), nil
+}
+
+func (m *madeUp) begins() *madeUpDriver {
 	var starts func()
 	m.set(func() { m.runs++; m.most = max(m.most, m.runs); m.state = "running"; starts = m.starts })
 	if starts != nil {
 		starts()
 	}
-	return &madeUpDriver{m: m, gone: make(chan struct{})}, nil
+	return &madeUpDriver{m: m, gone: make(chan struct{})}
+}
+func (m *madeUp) Locked() (err error) { m.set(func() { err = m.locked }); return err }
+
+// madeUpHands is a madeUpDriver that asks before each step, and before each letter of a text, as
+// Hands does. It gives way to a person by itself.
+type madeUpHands struct {
+	*madeUpDriver
+	who  DeskPerson
+	may  desk.May
+	from time.Time
+}
+
+func (m *madeUp) Hands(_ context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	m.set(func() { m.hands++ })
+	from := time.Now() // so a touch while it starts is one
+	return &madeUpHands{m.begins(), who, may, from}, nil
+}
+func (d *madeUpHands) State(ctx context.Context) (string, error) {
+	if d.who.Last().After(d.from) {
+		return desk.Paused, nil
+	}
+	return d.madeUpDriver.State(ctx)
+}
+func (d *madeUpHands) asks(ctx context.Context, s desk.Step) error {
+	select {
+	case <-d.gone:
+		return errors.New("this was stopped")
+	default:
+	}
+	if state, _ := d.State(ctx); state != "running" {
+		return &desk.Halt{State: state}
+	}
+	w, _ := d.m.Front()
+	if s.Do != desk.Type && s.Do != desk.Key {
+		w, _ = d.m.At(s.X, s.Y)
+	}
+	if err := d.may(w); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+func (d *madeUpHands) Do(ctx context.Context, s desk.Step) error {
+	if err := d.asks(ctx, s); err != nil {
+		return err
+	}
+	slow := false
+	d.m.set(func() { d.m.steps = append(d.m.steps, s); slow = d.m.slow })
+	for ; slow; time.Sleep(time.Millisecond) {
+		if err := d.asks(ctx, s); err != nil {
+			return err
+		}
+	}
+	var fails error
+	d.m.set(func() { fails = d.m.fails })
+	return fails
 }
 func (d *madeUpDriver) halt() error {
 	d.m.mu.Lock()
@@ -192,9 +256,16 @@ func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 		return err
 	}
 	d.m.mu.Lock()
-	slow, fails := d.m.slow, d.m.fails
-	d.m.steps = append(d.m.steps, s)
+	slow, fails, card := d.m.slow, d.m.fails, d.m.cards
+	if card {
+		d.m.state = desk.Reviewing
+	} else {
+		d.m.steps = append(d.m.steps, s)
+	}
 	d.m.mu.Unlock()
+	if card {
+		return &desk.Halt{State: desk.Reviewing}
+	}
 	if slow {
 		select {
 		case <-d.gone:
@@ -551,6 +622,195 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 	}
 }
 
+// TestWindowApprovesInAPause: when a person takes the mouse, Hands lets go of everything. So the
+// window at that computer approves again, until the task goes on by itself.
+func TestWindowApprovesInAPause(t *testing.T) {
+	quietFor(t, inTime)
+	deskBusy = time.Millisecond
+	r := newWide(t)
+	c := r.deskCase
+	other := c.session(c.phone, c.a, c.dir, "c")
+	number := 0
+	answers := func(when string, want int) {
+		t.Helper()
+		out, id := make(chan bool, 1), ""
+		go func() { out <- c.a.opt.Agent.Ask(other, wire.Event{Tool: "Bash", Text: "x", Detail: "x"}) }()
+		number++
+		eventually(t, when+": a question", func() bool {
+			n := 0
+			for _, e := range c.events(c.phone, other) {
+				if e.Kind == wire.Ask {
+					n, id = n+1, e.ID
+				}
+			}
+			return n == number
+		})
+		if code := atHandler(c.win, "POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": true}); code != want {
+			t.Errorf("%s: a yes in the window gives %d, and not %d", when, code, want)
+		}
+		if want != 204 {
+			atHandler(c.win, "POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": false})
+		}
+		if yes := <-out; yes != (want == 204) {
+			t.Errorf("%s: the agent hears %v", when, yes)
+		}
+	}
+	c.press(c.id, wire.DeskAll)
+	r.may("given", true)
+	r.goesOn("at work", "notes")
+	answers("while it works", 403)
+	c.m.somebody.touches()
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "a pause", func() bool { d := c.state(c.id); return d.State == wire.DeskPaused && d.Itself })
+	eventually(t, "Hands let go", func() bool { return !c.a.guarded() && c.m.running() == 0 })
+	if len(c.m.done()) != 0 {
+		t.Error("it did the step over a person")
+	}
+	answers("in the pause", 204)
+	c.press(c.id, wire.DeskResume)
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "at the computer in between") {
+		t.Errorf("%+v", got)
+	}
+	answers("after it", 403)
+	if got := c.act(click(5, 5)); !got.ok || len(c.m.done()) != 1 {
+		t.Errorf("the step after it: %+v", got)
+	}
+}
+
+// cardSteps are those for which DeskDive wants a click at the computer.
+func cardSteps() []map[string]any {
+	key := func(keys ...string) map[string]any { return map[string]any{"do": "key", "keys": keys} }
+	return []map[string]any{key("enter"), key("delete"), key("backspace"), key("ctrl", "w"), key("alt", "f4"), {"do": "type", "text": "one\ntwo\nshutdown now\n"}}
+}
+
+// TestWideNeedsNoCard: with a yes for the computer Workmate does these steps itself, and nobody
+// has to click.
+func TestWideNeedsNoCard(t *testing.T) {
+	r := newWide(t)
+	r.m.set(func() { r.m.cards = true }) // of a DeskDive, if one starts
+	r.press(r.id, wire.DeskAll)
+	r.may("given", true)
+	if got := get(t, r.start("notes")); !got.ok || !strings.Contains(got.text, "No key and no text waits for a click") {
+		t.Fatalf("%+v", got)
+	}
+	steps := cardSteps()
+	if got := r.act(steps...); !got.ok || !strings.Contains(got.text, fmt.Sprintf("Did %d of %d steps", len(steps), len(steps))) {
+		t.Errorf("%+v", got)
+	}
+	r.m.set(func() {
+		if len(r.m.steps) != len(steps) || r.m.steps[5].Text != "one\ntwo\nshutdown now\n" || r.m.hands != 1 || r.m.dives != 0 {
+			t.Errorf("%d steps, with %d Hands and %d DeskDives", len(r.m.steps), r.m.hands, r.m.dives)
+		}
+	})
+	if !r.m.somebody.marks() {
+		t.Error("what another program does counts as input of Workmate")
+	}
+	if n := r.count(wire.Ask); n != 0 {
+		t.Errorf("%d questions", n)
+	}
+}
+
+// TestOrdinaryKeepsItsCard: with a yes for one program it is DeskDive that works, and nothing
+// happens before a click on its card.
+func TestOrdinaryKeepsItsCard(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.cards = true })
+	wait := int64(0)
+	for i, s := range cardSteps() {
+		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s}})
+		eventually(t, "it waits for a click", func() bool { d := c.state(c.id); return d.State == wire.DeskReview && d.Wait > wait })
+		wait = c.state(c.id).Wait
+		c.press(c.id, wire.DeskSkip)
+		if got := get(t, out); !strings.Contains(got.text, skipped) {
+			t.Errorf("%v: %+v", s, got)
+		}
+		c.m.set(func() {
+			if len(c.m.steps) != 0 || c.m.hands != 0 || c.m.dives != i+2 {
+				t.Errorf("%v: done %v, with %d Hands and %d DeskDives", s, c.m.steps, c.m.hands, c.m.dives)
+			}
+		})
+	}
+	if c.m.somebody.marks() {
+		t.Error("what DeskDive does counts as a person")
+	}
+	if !strings.Contains(deskTool.Description, "With a yes for one program, the keys Enter") || !strings.Contains(deskTool.Description, "no key and no text waits for a click") {
+		t.Error("the tool does not say when a click is needed")
+	}
+}
+
+// TestHandsLookBeforeEachPiece: what may change while a text is typed ends it there. Nothing tells
+// the task of it, so this is what Hands asks itself.
+func TestHandsLookBeforeEachPiece(t *testing.T) {
+	for name, x := range map[string]struct {
+		do    func(r *deskRuns)
+		hears string
+		ends  bool
+	}{
+		"its commands do not go on by themselves": {func(r *deskRuns) {
+			r.a.keep(func(c *Config) {
+				c.Folders = slices.Clone(c.Folders)
+				for i := range c.Folders {
+					c.Folders[i].Always = nil
+				}
+			})
+		}, notWide, true},
+		"the switch is off":             {func(r *deskRuns) { r.a.keep(func(c *Config) { c.Desk = false }) }, "switched off", true},
+		"Workmate itself is in front":   {func(r *deskRuns) { r.front(2) }, partThere, false},
+		"a program of an administrator": {func(r *deskRuns) { r.m.set(func() { r.m.above = 1 }) }, partThere, false},
+		"a terminal":                    {func(r *deskRuns) { r.m.set(func() { r.m.class = []string{"ConsoleWindowClass"} }) }, partThere, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			was := deskEye
+			deskEye = 2 * time.Second // so it is not the look beside the typing that sees it first
+			defer func() { deskEye = was }()
+			r := newWide(t)
+			r.press(r.id, wire.DeskAll)
+			r.may("given", true)
+			r.goesOn("at first", "notes")
+			r.m.set(func() { r.m.slow = true })
+			out := r.use(r.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}}})
+			eventually(t, "it types", func() bool { return len(r.m.done()) == 1 })
+			at := time.Now()
+			x.do(r)
+			got := get(t, out)
+			if took := time.Since(at); took > deskEye/2 {
+				t.Errorf("it ends after %v", took)
+			}
+			if !strings.Contains(got.text, x.hears) {
+				t.Errorf("the model hears %+v", got)
+			}
+			if over := r.a.desks.of(r.id) == nil; over != x.ends {
+				t.Errorf("the task is over: %v", over)
+			}
+			if n := len(r.m.done()); n != 1 {
+				t.Errorf("%d steps", n)
+			}
+		})
+	}
+}
+
+// TestALockedScreenIsNoWait: the model hears it at once, and the yes stays.
+func TestALockedScreenIsNoWait(t *testing.T) {
+	r := newWide(t)
+	r.press(r.id, wire.DeskAll)
+	r.may("given", true)
+	r.m.set(func() { r.m.locked = desk.ErrLocked })
+	if got := get(t, r.start("notes")); got.ok || !strings.Contains(got.text, "is locked") {
+		t.Errorf("at the start: %+v", got)
+	}
+	r.m.set(func() { r.m.locked = nil })
+	if got := get(t, r.start("notes")); !got.ok {
+		t.Errorf("after it: %+v", got)
+	}
+	r.m.somebody.touches() // as who locks it does
+	r.m.set(func() { r.m.locked = desk.ErrLocked })
+	if got := r.act(click(5, 5)); got.ok || !strings.Contains(got.text, "is locked") || len(r.m.done()) != 0 {
+		t.Errorf("during a task: %+v", got)
+	}
+	r.may("after all of that", true)
+}
+
 // The same for a question of a thread, which a person answers in the conversation of
 // its coordinator.
 func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
@@ -571,7 +831,7 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	if !got.ok || !strings.HasPrefix(got.text, "Started as ") {
 		t.Fatalf("no thread: %+v", got)
 	}
-	eventually(t, "the thread is at work", func() bool { return c.a.works.get(thread).Folder != "" && c.a.opt.Agent.Ready(thread, "c", "") })
+	eventually(t, "the thread is at work", func() bool { return c.a.works.get(thread).Folder != "" && c.a.opt.Agent.Ready(thread, "c", "", nil) })
 	type waits struct {
 		Asks []struct {
 			Session string
@@ -1852,6 +2112,10 @@ func (u *untouched) Fetch(ctx context.Context) error {
 func (u *untouched) Start(ctx context.Context) (DeskDriver, error) {
 	u.called("start")
 	return u.madeUp.Start(ctx)
+}
+func (u *untouched) Hands(ctx context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	u.called("hands")
+	return u.madeUp.Hands(ctx, who, may)
 }
 func (u *untouched) Programs() ([]desk.Program, error) {
 	u.called("programs")

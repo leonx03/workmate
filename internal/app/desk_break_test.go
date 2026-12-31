@@ -28,6 +28,7 @@ type breaking struct {
 	fails error           // what comes of a step
 	did   []string
 	runs  int // drivers that began after the first
+	hands int // of those, how many are Hands
 	shots int
 
 	raises bool          // a program that is asked for comes to the front
@@ -48,6 +49,39 @@ func (b *breaking) Start(context.Context) (DeskDriver, error) {
 		starts()
 	}
 	return d, nil
+}
+
+// breakHands asks before each step, and says itself that a person came, as Hands does.
+type breakHands struct {
+	breakDriver
+	may  desk.May
+	who  DeskPerson
+	from time.Time
+}
+
+func (b *breaking) Hands(ctx context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	b.set(func() { b.hands++ })
+	from := time.Now()
+	d, err := b.Start(ctx)
+	return breakHands{d.(breakDriver), may, who, from}, err
+}
+
+func (d breakHands) Do(ctx context.Context, s desk.Step) error {
+	if state, _ := d.State(ctx); state != "running" {
+		return &desk.Halt{State: state}
+	}
+	w, _ := d.b.Front()
+	if err := d.may(w); err != nil {
+		return err
+	}
+	return d.breakDriver.Do(ctx, s)
+}
+
+func (d breakHands) State(ctx context.Context) (string, error) {
+	if d.who.Last().After(d.from) {
+		return desk.Paused, nil
+	}
+	return d.breakDriver.State(ctx)
 }
 
 func (b *breaking) Programs() ([]desk.Program, error) {

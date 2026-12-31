@@ -33,7 +33,7 @@ const (
 type message struct {
 	window windows.HWND
 	what   uint32
-	_      uintptr
+	with   uintptr
 	_      uintptr
 	_      uint32
 	x, y   int32
@@ -146,7 +146,7 @@ func heard(code uintptr, x func() touch) {
 var onMouse = sync.OnceValue(func() uintptr {
 	return syscall.NewCallback(func(code, what uintptr, in *mouseInput) uintptr {
 		heard(code, func() touch {
-			out := touch{at: time.Now(), made: in.flags&madeMouse != 0, moves: what == mouseMoves}
+			out := touch{at: time.Now(), made: in.flags&madeMouse != 0, marked: in.extra == mark, moves: what == mouseMoves}
 			if out.moves { // the mouse is not there yet, so this is how far it goes
 				var was struct{ x, y int32 }
 				if ok, _, _ := cursorAt.Call(uintptr(unsafe.Pointer(&was))); ok == 0 {
@@ -164,7 +164,7 @@ var onMouse = sync.OnceValue(func() uintptr {
 var onKey = sync.OnceValue(func() uintptr {
 	return syscall.NewCallback(func(code, what uintptr, in *keyInput) uintptr {
 		heard(code, func() touch {
-			return touch{at: time.Now(), made: in.flags&madeKey != 0, escape: in.code == escapeKey, down: in.flags&keyUp == 0}
+			return touch{at: time.Now(), made: in.flags&madeKey != 0, marked: in.extra == mark, escape: in.code == escapeKey, down: in.flags&keyUp == 0}
 		})
 		out, _, _ := nextHook.Call(0, code, what, uintptr(unsafe.Pointer(in)))
 		return out

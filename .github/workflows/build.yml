@@ -416,8 +416,10 @@ jobs:
         run: |
           go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk 2>&1 | tee desktop.txt
           # These use the real mouse, keyboard and screen, so elsewhere they skip. Here they may not.
-          for name in TestWindowsPerson TestWindowsSign; do grep -q -- "--- PASS: $name " desktop.txt; done
-          go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
+          for name in TestWindowsPerson TestWindowsSign TestWindowsHands; do grep -q -- "--- PASS: $name " desktop.txt; done
+          go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check 2>&1 | tee both.txt
+          # For both kinds of yes: DeskDive, and the mouse and keyboard of Workmate itself.
+          for kind in one_program the_computer; do grep -q -- "--- PASS: TestDesk/a_yes_for_$kind " both.txt; done
   windows-through:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
