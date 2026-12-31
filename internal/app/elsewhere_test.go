@@ -84,3 +84,6 @@ func TestPuttingBackThatStopsFromInside(t *testing.T) { alsoInside(t, TestPuttin
 func TestWhatIsInTheWayOfPuttingBackFromInside(t *testing.T) {
 	alsoInside(t, TestWhatIsInTheWayOfPuttingBack)
 }
+func TestAddedFilesGoAlongWithAFolderElsewhere(t *testing.T) {
+	alsoElsewhere(t, TestAddedFilesGoAlongWithAFolder)
+}
