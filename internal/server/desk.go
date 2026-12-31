@@ -580,7 +580,7 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request, c caller) (id stri
 // deskNow takes from the app what a session does on the desktop.
 func (s *Server) deskNow(w http.ResponseWriter, r *http.Request, c caller) {
 	var now wire.Desktop
-	if !read(w, r, 8<<10, &now) {
+	if !read(w, r, 32<<10, &now) { // with all of a text that waits for a yes
 		return
 	}
 	if !slices.Contains(append([]string{"", wire.DeskTaken, wire.DeskOver, wire.DeskEnded, wire.DeskRest}, using...), now.State) {
@@ -597,6 +597,9 @@ func (s *Server) deskNow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	now.Program, now.Task, now.Now = clip(now.Program, 100), clip(now.Task, 300), clip(now.Now, 300)
+	if now.State != wire.DeskReview {
+		now.Press, now.Type = "", ""
+	}
 	if !s.setDesk(c.id, id, now) {
 		off(w)
 		return
@@ -668,16 +671,19 @@ func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
 
 // deskWord passes on what a person wants with the desktop. Everybody can stop
 // it; the rest lets an agent go on, so that is for who may approve. The window is on
-// that desktop itself, so an agent with the mouse could press it there. DeskAll goes out
-// once and is never kept: it is for how things are when somebody presses it.
+// that desktop itself, so an agent with the mouse could press it there. DeskAll and DeskApprove
+// go out once and are never kept: they are for how things are when somebody presses them.
 func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Do string }
+	var q struct {
+		Do   string
+		Wait int64 // of DeskApprove: the wait that the page showed
+	}
 	if !read(w, r, 1<<10, &q) {
 		return
 	}
 	switch q.Do {
 	case wire.DeskStop:
-	case wire.DeskAll:
+	case wire.DeskAll, wire.DeskApprove:
 	case wire.DeskResume, wire.DeskSkip, wire.DeskTake:
 		if !c.mayApprove || c.person {
 			http.Error(w, "a computer that runs agents cannot do this; use a phone", http.StatusForbidden)
@@ -698,6 +704,12 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	if q.Do == wire.DeskApprove {
+		if err := s.mayApproveStep(c, sum, q.Wait); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	l := s.linkOf(sum.Computer)
 	if l == nil && q.Do == wire.DeskStop && s.deskDrop(sum.ID) { // it waits for that computer
 		w.WriteHeader(http.StatusNoContent)
@@ -707,8 +719,8 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	if q.Do == wire.DeskAll {
-		l.send(wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do})
+	if q.Do == wire.DeskAll || q.Do == wire.DeskApprove {
+		l.send(wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: q.Wait})
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -731,6 +743,23 @@ func (s *Server) mayGiveAll(c caller, sum wire.Session) error {
 		return refusal{http.StatusConflict, errUpdating.Error()}
 	case sum.Archived || sum.Parked || !l.hello.Wide:
 		return refusal{http.StatusConflict, "this cannot be done for this session now"}
+	}
+	return nil
+}
+
+// mayApproveStep says why a person may not approve the step that waits from here now, if so. It
+// has to be the one that they saw. A window tells its own app here too.
+func (s *Server) mayApproveStep(c caller, sum wire.Session, wait int64) error {
+	now := s.desks.list()[sum.ID]
+	switch {
+	case s.besideDesk(c):
+		return refusal{http.StatusForbidden, errInUse}
+	case !c.mayApprove || c.isComputer:
+		return refusal{http.StatusForbidden, "a computer that runs agents cannot do this; use a phone"}
+	case s.linkOf(sum.Computer) == nil:
+		return refusal{http.StatusConflict, "this computer is not reachable"}
+	case now.State != wire.DeskReview || now.Press+now.Type == "" || wait == 0 || now.Wait != wait:
+		return refusal{http.StatusConflict, "this step does not wait for you any more. Look what is there now"}
 	}
 	return nil
 }

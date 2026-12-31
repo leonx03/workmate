@@ -253,6 +253,7 @@ func TestInUseTakesOnlyStop(t *testing.T) {
 		body any
 		want int
 	}{{web + "/desk", map[string]string{"do": wire.DeskResume}, 403}, {web + "/desk", map[string]string{"do": wire.DeskTake}, 403},
+		{web + "/desk", map[string]any{"do": wire.DeskApprove, "wait": 1}, 403},
 		{"/api/computers/" + pc + "/admin", wire.AdminWord{Do: wire.AdminTurnOn, Minutes: 60}, 403},
 		{web + "/desk", map[string]string{"do": wire.DeskStop}, 204}, {web + "/stop", nil, 204}} {
 		if got := n.do("browser-on-pc", "", "POST", c.path, c.body); got != c.want {
@@ -613,5 +614,101 @@ func TestWhoGivesTheWideYes(t *testing.T) {
 	n.connect("pc", "key", hello)
 	if got := n.do("phone", "", "POST", web+"/desk", all); got != 409 {
 		t.Errorf("an app that does not know it: %d", got)
+	}
+}
+
+// TestWhoApprovesACard: a yes for a step that waits comes only from a device that may approve, away
+// from the computer in use, and names the wait that it is for. It goes out once, and is never kept.
+func TestWhoApprovesACard(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("laptop", "key2")
+	for _, x := range []string{"browser-on-pc", "phone"} {
+		n.join(x, "")
+	}
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Addrs, hello.Presses, hello.Wide = []string{"addr-of-browser-on-pc"}, true, true
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("stranger", "", "GET", "/api/me", nil)
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop", Account: "a"}, "hi", "me")
+	app, web := "/api/app/sessions/"+id+"/desk", "/api/sessions/"+id+"/desk"
+	yes := func(wait int64) map[string]any { return map[string]any{"do": wire.DeskApprove, "wait": wait} }
+	text := strings.Repeat("<", 1499) + "\n" // the longest that a step can have, and each of these takes six bytes on the way
+	card := wire.Desktop{State: wire.DeskReview, Program: "Notes", Run: 5, Wait: 9, Type: text}
+	if got := n.do("pc", "key", "POST", app, card); got != 200 {
+		t.Fatalf("the card: %d", got)
+	}
+	if d := n.srv.desks.list()[id]; d.Type != text || n.srv.desks.waits()[id].seq == 0 {
+		t.Errorf("the page has %+v", d)
+	}
+	for _, c := range []struct{ name, peer, key string }{{"another computer", "laptop", "key2"}, {"the computer itself", "pc", "key"}, {"a device that waits", "stranger", ""}, {"a browser on the computer", "browser-on-pc", ""}} {
+		if got := n.do(c.peer, c.key, "POST", web, yes(9)); got != 403 {
+			t.Errorf("from %s: %d", c.name, got)
+		}
+	}
+	if code, why := n.text("browser-on-pc", "POST", web, yes(9)); code != 403 || strings.TrimSpace(why) != errInUse {
+		t.Errorf("what a browser there hears: %d %s", code, why)
+	}
+	for _, wait := range []int64{0, 8, 10} {
+		if got := n.do("phone", "", "POST", web, yes(wait)); got != 409 {
+			t.Errorf("wait %d: %d", wait, got)
+		}
+	}
+	if got := n.do("phone", "", "POST", web, yes(9)); got != 204 {
+		t.Errorf("a phone: %d", got)
+	}
+	n.do("phone", "", "POST", web, map[string]string{"do": wire.DeskStop})
+	next := func() (c wire.Command) {
+		t.Helper()
+		for c = command(t, cmds); c.Type != wire.UseDesk; c = command(t, cmds) {
+		}
+		return c
+	}
+	if c := next(); c.Text != wire.DeskApprove || c.About != 9 || c.Session != id || c.ID != "" {
+		t.Errorf("the computer gets %+v", c)
+	}
+	if c := next(); c.Text != wire.DeskStop {
+		t.Errorf("one that was refused goes there too: %+v", c)
+	}
+	for name, now := range map[string]wire.Desktop{
+		"at work":                 {State: wire.DeskLive, Wait: 9, Type: text},
+		"a pause":                 {State: wire.DeskPaused, Wait: 9, Press: "Enter"},
+		"a card of an older app":  {State: wire.DeskReview, Wait: 9},
+		"a step without a number": {State: wire.DeskReview, Press: "Enter"},
+	} {
+		now.Program, now.Run = "Notes", 5
+		n.do("pc", "key", "POST", app, now)
+		if got := n.do("phone", "", "POST", web, yes(now.Wait)); got != 409 {
+			t.Errorf("%s: %d", name, got)
+		}
+		if d := n.srv.desks.list()[id]; now.State != wire.DeskReview && d.Press+d.Type != "" {
+			t.Errorf("%s: the page still has the step", name)
+		}
+	}
+	n.do("pc", "key", "POST", app, card)
+	n.do("phone", "", "POST", web, yes(9))
+	n.srv.desks.mu.Lock()
+	for _, x := range n.srv.desks.pressed {
+		if x.Text == wire.DeskApprove {
+			t.Error("it is kept to be sent again")
+		}
+	}
+	n.srv.desks.mu.Unlock()
+	if b, _ := os.ReadFile(filepath.Join(n.srv.opt.Dir, "stops.json")); strings.Contains(string(b), wire.DeskApprove) {
+		t.Errorf("it is on disk: %s", b)
+	}
+	cut()
+	for i := 0; n.srv.linkOf(pc) != nil; i++ {
+		if i > 200 {
+			t.Fatal("the computer stays")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := n.do("phone", "", "POST", web, yes(9)); got != 409 {
+		t.Errorf("while the computer is away: %d", got)
+	}
+	if d := n.srv.desks.list()[id]; d.Press+d.Type != "" {
+		t.Errorf("the step stays without its computer: %+v", d)
 	}
 }
