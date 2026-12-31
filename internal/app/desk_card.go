@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -86,12 +87,14 @@ func (a *App) asksYes(ctx context.Context, t *task, x DeskDriver, step int, s de
 	if err == nil {
 		err = a.leftAlone(t, s, &got)
 	}
-	if err != nil {
-		return nil, nil, err
+	if err == nil {
+		x, ctx, err = a.ready(t)
 	}
-	x, ctx, err = a.ready(t)
-	if err == nil && t.breaksNow() != got.breaks {
+	if err == nil && got.word != wire.DeskSkip && t.breaksNow() != got.breaks {
 		err = errBroke
+	}
+	if err != nil && got.word == wire.DeskSkip { // whatever else there was, the model hears that too
+		err = fmt.Errorf("%w. %w", errSkipped, err)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -195,7 +198,7 @@ func (a *App) leftAlone(t *task, s deskStep, got *stepWord) error {
 		if from := began.Add(quiet); from.After(at) {
 			at = from
 		}
-		if t.breaksNow() != got.breaks {
+		if t.breaksNow() != got.breaks && got.word != wire.DeskSkip { // that one needs nobody who can stop it
 			return errBroke
 		}
 		if !now.Before(at) {

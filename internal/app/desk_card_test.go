@@ -462,4 +462,28 @@ func TestAYesForAllWhileACardWaits(t *testing.T) {
 	if n := len(c.m.done()); n != 1 || c.m.done()[0].Do != desk.Key {
 		t.Errorf("%d steps", n)
 	}
+
+	// A Skip needs no server, so in the window it counts at once. The model has to hear it, also
+	// when the break is what it hears of first.
+	for name, first := range map[string]bool{"a Skip during a break": true, "a break just after a Skip": false} {
+		c.m.somebody.mu.Lock()
+		c.m.somebody.last = time.Time{}
+		c.m.somebody.mu.Unlock()
+		out = c.does(pressEnter)
+		now = c.waits(out)
+		if first {
+			gone()
+		}
+		if code := c.inWindow(wire.DeskSkip, now.Wait); code != 204 {
+			t.Errorf("%s: %d", name, code)
+		}
+		if !first {
+			gone()
+		}
+		time.Sleep(4 * deskPace)
+		back()
+		if got := get(t, out); !strings.Contains(got.text, "The user skipped the last step. Do not try it again") || len(c.m.done()) != 1 {
+			t.Errorf("%s: %d steps, and the model hears %+v", name, len(c.m.done()), got)
+		}
+	}
 }
