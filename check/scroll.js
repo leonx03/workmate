@@ -36,7 +36,7 @@ function stand({talk, row, size}) {
   const tell = (kind, data) => line.enqueue(text.encode(`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`));
   window.fetch = async (url, o) => {
     const at = String(url).split('?')[0], before = +/before=(\d+)/.exec(url)?.[1];
-    if (o?.method === 'POST') W.posts.push(at);
+    if (o?.method === 'POST') W.posts.push(at.replace('/api/sessions/', ''));
     if (at === '/api/me') return json({id: 'p1', name: 'phone', mayApprove: true, version: '0.0', page: 'old'});
     if (at === '/api/live') return new Response(new ReadableStream({start(c) { line = c; tell('state', {sessions: [s, ...W.others || []], computers: [{id: 'c1', name: 'desktop', os: 'linux', online: true, folders: ['/work'], accounts: [account], rights: []}], devices: [], files: [], notes: []}) }}));
     if (/\/events$/.test(at)) { const end = before ? before - 1 : all.length, from = Math.max(0, end - size); return json({first: from + 1, last: end, events: all.slice(from, end), partial: ''}) }
@@ -88,10 +88,24 @@ function stand({talk, row, size}) {
     kid(i, more) { const id = 'w' + i; on.session({id, title: `Look at page ${i + 1}`, parent: 's1', state: 'running', computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: Date.now(), last: 1, ...rowOf(id), ...more}) },
     asks(n, ...done) {
       const all = [...Array(n)].map((_, i) => ({session: 'w' + i % 2, id: 'q' + (i + 1), seq: 30 + i})), was = W.asked ||= new Set;
-      W.waits = {...W.waits, replies: true, asks: all.filter((x, i) => !done.includes(i + 1)).map(x => ({session: x.session, way: [x.session], event: {kind: 'ask', id: x.id, seq: x.seq, at: Date.now(), tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(5)}}))};
+      W.waits = {...W.waits, replies: true, asks: all.filter((x, i) => !done.includes(i + 1)).map(x => ({session: x.session, way: [x.session], event: {kind: 'ask', id: x.id, seq: x.seq, at: Date.now(), tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(x.id === 'q2' && W.short ? 1 : 5)}}))};
       for (const [i, x] of all.entries()) for (const how of done.includes(i + 1) ? ['', 'approved'] : ['']) if (!was.has(x.id + how)) { was.add(x.id + how); W.steps(['asked', {...(!how && {text: 'Bash: npm publish'}), asked: {session: x.session, id: x.id, seq: x.seq, ...(how && {how, by: 'phone'})}}]) }
     },
     leaves(how) { const c = W.choice ||= {id: 'z1', question: 'Which colour gets the button? '.repeat(4), options: ['Blue', 'Red'], session: 'w0', at: Date.now(), seq: W.seq + 1}; W.waits = {replies: true, choices: how ? [] : [c]}; W.steps(['choice', {choice: how ? {...c, how: 'taken', why: 'It is blue already.'} : c}]) },
+    // The list between two texts, 2 px up from the end, and then more than has room in it: a second question, a choice and one that was missed.
+    async listed() { W.waits = {held: []}; W.asks(1); W.steps(['showed', {}]); W.news.text(1); await W.seen(); W.end(); await W.frames(2); W.up(2); await W.frames(2) },
+    more() {
+      W.kid(2, {state: 'idle'}); W.asks(2); const at = Date.now(); W.choice = {id: 'z1', question: 'Which colour gets the button?', options: ['Blue', 'Red'], session: 'w0', at, seq: W.seq + 1};
+      Object.assign(W.waits, {choices: [W.choice], held: [{session: 'w2', way: ['w2'], since: at, mark: 'one', locked: true, missed: [{seq: 40, at, kind: 'ask', id: 'q9', tool: 'Bash', text: 'npm test'}]}]}); W.steps(['choice', {choice: W.choice}]);
+    },
+    calm: () => new Promise(r => setTimeout(r, 700)), // what moved before counts no more
+    async seen() { lookBelow(); await W.frames(3); while (ses.below.soon || ses.below.got < ses.below.asked) await W.frame(); await W.frames(4) },
+    // freed waits until no box keeps an old height and there are this many buttons that answer, and gives how long that took.
+    answers: () => [...log().querySelectorAll(':is(.askq, .wfy, .cq, .told) button:not([data-to])')].filter(e => e.checkVisibility()),
+    async freed(n) { const from = performance.now(); while (!ses?.last || ses.fixed.size || W.answers().length < n) { if (performance.now() - from > 3000) throw new Error('it is not freed'); await new Promise(r => requestAnimationFrame(r)) } return performance.now() - from },
+    middle: e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] },
+    // approve is the button of the question of this session, there where it shows.
+    approve: i => [...log().querySelectorAll('.askq')].find(e => e.checkVisibility() && e.textContent.includes('Look at page ' + (i + 1)) && e.querySelector('.ops .b'))?.querySelector('.ops .b'),
     hears(n) { W.from = W.seq + 2; W.steps(['user', {id: 'r' + n, from: 'w1', threads: ['w1'], by: 'Workmate', text: 'This comes from Workmate.'}], ['got', {id: 'r' + n, ok: true}]); W.row({state: 'running', now: W.now()}) },
     hides() { W.steps(['tool', {id: 'v1', tool: 'mcp__workmate__nothing_for_user', text: '', detail: 'why: its checks run'}], ['result', {id: 'v1', ok: true, text: 'Noted.'}], ['text', {text: 'HIDDEN. Its checks run now, so there is nothing to do.'}]); const last = W.seq + 1; W.steps(['done', {ms: 9000}], ['quiet', {threads: ['w1'], quiet: {first: W.from, last}}]); W.row({state: 'idle', now: undefined}) },
     blocks: () => [...log().querySelectorAll('.block')].map(e => (e.nextElementSibling ? 'not the last: ' : '') + e.textContent),
@@ -347,6 +361,43 @@ const cases = {
     // Once that is out of sight, all of it has its own height again.
     const left = await t.do(async () => { W.marks = null; W.up(3000); await new Promise(r => setTimeout(r, 250)); await W.frames(3); return document.querySelectorAll('#log > .fixed').length }); t.must(!left, `${left} boxes keep an old height`);
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]]))),
+  // A box that kept its height gets another one, and its buttons go to another place. A press right after that was meant
+  // for what stood there, so it does nothing: in each way that it is freed, for each button in it. And a moment later they work.
+  ...Object.fromEntries(Object.entries({
+    end: () => W.end(), row: () => { W.end(); W.kid(0, {updated: Date.now()}) }, text: () => { W.end(); W.news.text() }, link: () => { W.end(); on.state({...state}) }, away: () => W.up(3000),
+    press: () => W.approve(0).click(), other: async () => { go('s/w1'); await W.frames(4); go('s/s1') }, turned: null,
+  }).map(([way, f]) => [`held-${way}`, [async t => {
+    await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.more(); await W.seen(); await W.calm(); W.others = state.sessions.filter(s => s.id !== 's1') }); t.must(await t.do(() => ses.fixed.size > 0), 'no box keeps its height');
+    const back = way === 'other'; // then the steps of the server come again, and those have no list
+    await t.do(([n]) => { W.posts = []; W.after = W.freed(0).then(() => W.freed(n)).then(() => { const all = W.answers(); all.forEach(b => b.click()); return all.map(b => b.textContent) }); W.after.catch(() => {}) }, back ? 4 : 7);
+    if (f) await t.do(f); else await t.p.setViewportSize({width: 800, height: 390});
+    const keys = await t.do(() => W.after), said = keys.join(', '); for (const k of back ? ['Approve', 'Refuse'] : ['Approve', 'Refuse', 'Blue', 'Something else…', 'Answer', 'Ask again', 'Reply']) t.must(said.includes(k), `there is no ${k} in ${said}`);
+    await t.settle(6); const did = await t.do(() => [...W.posts, ses.reply && 'a reply opens', ses.below.open && 'the tray opens', document.activeElement.matches('.cmp textarea') && 'own words'].filter(Boolean).join()), mine = way === 'press' ? 'w0/answer' : '';
+    t.must(did === mine, `right after that these did something: ${did}`);
+    await t.do(async () => { await W.calm(); W.posts = []; W.approve(1)?.click(); await W.frames(3) }); t.must(await t.do(() => W.posts[0]) === 'w1/answer', 'a moment later the button does nothing');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]])),
+  // The same with a real mouse, and with a finger: one press for the first question, 60 ms after the second one took its place,
+  // and two presses in the room of a question that somebody answered elsewhere.
+  ...Object.fromEntries(['mouse', 'touch'].map(by => [`held-by-${by}`, [async t => {
+    const press = (x, y) => by === 'touch' ? t.p.touchscreen.tap(x, y) : t.p.mouse.click(x, y), none = async what => { await t.settle(6); const did = await t.do(() => W.posts.join()); t.must(!did, `${what}: ${did}`) };
+    await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.asks(2); await W.seen(); await W.calm(); W.posts = [] });
+    const [was, now] = await t.do(async () => { W.end(); await W.frame(); const was = W.middle(W.approve(0)); W.kid(0, {updated: Date.now()}); await W.freed(4); await new Promise(r => setTimeout(r, 60)); return [was, W.middle(W.approve(1))] });
+    await press(...was); await press(...now); await none('a press right after the list got longer');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads], touch: by === 'touch'}]])),
+  // A question of the coordinator itself stands under such a box, and moves with it.
+  'held-own': [async t => {
+    const press = () => t.do(() => { [...document.querySelectorAll('#log > .ask .b')].find(b => b.textContent === 'Approve').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, detail: 1})); return W.frames(3).then(() => W.posts.join()) }), at = () => t.do(() => document.querySelector('#log > .ask').getBoundingClientRect().top);
+    await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.asks(2); await W.seen(); W.steps(['ask', {id: 'q0', tool: 'Bash', text: 'npm run release', detail: 'command: npm run release'}]); W.row({state: 'asking'}); await W.frames(3); W.up(6 - W.left()); await W.calm(); W.posts = [] });
+    const was = await at(); await t.do(async () => { movedAt.log = performance.now(); W.approve(0).click(); await W.freed(4) }); const by = await at() - was; // a press in the list that comes too soon frees it, and does nothing else
+    t.must(Math.abs(by) > 20, `it moved only ${by} px`); const did = await press(); t.must(!did, `a press right after it moved: ${did}`);
+    await t.do(() => W.calm()); t.must(await press() === 's1/answer', 'a moment later the button does nothing');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
+  ...Object.fromEntries(['mouse', 'touch'].map(by => [`held-room-${by}`, [async t => {
+    const press = (x, y) => by === 'touch' ? t.p.touchscreen.tap(x, y) : t.p.mouse.click(x, y);
+    await t.do(async () => { W.kid(0, {}); W.kid(1, {}); W.short = true; W.asks(2); await W.seen(); W.end(); await W.frames(2); W.up(2); await W.frames(2); W.asks(2, 1); await W.seen(); await W.calm(); W.posts = [] });
+    const [x, y] = await t.do(() => { const d = document.querySelector('#log > .askq.over'), b = W.approve(1), [x, y] = W.middle(b), high = Math.max(...[...d.children].map(e => e.getBoundingClientRect().bottom)) - d.getBoundingClientRect().top; const at = y - (d.offsetHeight - high); if (at > d.getBoundingClientRect().bottom) throw new Error('that is not in the room'); return [x, at] });
+    await press(x, y); await t.p.waitForTimeout(150); await press(x, y); await t.settle(6); const did = await t.do(() => W.posts.join()); t.must(!did, `two presses in that room: ${did}`);
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads], touch: by === 'touch'}]])),
   'coordinator': [async t => {
     for (const px of [2, 40, 150]) for (const what of ['text', 'step']) { await t.rest(); await t.up(px); await comes(t, what); await t.still(`${px} px up, ${what}`) }
     await t.rest(); await t.up(40); await comes(t, 'ends'); await t.do(() => W.frames(20)); await t.still('40 px up, the turn ends');
@@ -364,8 +415,8 @@ const cases = {
     await (size ? r.fulfill({contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${size[1]}" height="${size[2]}"><rect width="100%" height="100%" fill="teal"/></svg>`}) : r.fulfill({status: 404})).catch(() => {});
   };
   const run = async ({engine, width, viewport, name, c}) => {
-    const [act, {row, talk: said = [...talk, ...goes], size = 90} = {}] = [c].flat(), context = await browsers[engine].newContext({viewport, reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), t = new Tab(p, name);
-    p.setDefaultTimeout(8000); p.on('pageerror', e => t.wrong.push(e.message));
+    const [act, {row, talk: said = [...talk, ...goes], size = 90, touch = false} = {}] = [c].flat(), context = await browsers[engine].newContext({viewport, hasTouch: touch, reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), t = new Tab(p, name);
+    p.setDefaultTimeout(8000); p.on('pageerror', e => /^ResizeObserver loop/.test(e.message) || t.wrong.push(e.message)); // that one is no error: WebKit says it when another session opens
     try {
       await p.route('**/*', r => /\/files\/|\/screen$/.test(new URL(r.request().url()).pathname) ? picture(r, t) : new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', '<html data-page="old" ')}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, {talk: said, row, size}); await p.goto('http://workmate.example/#s/s1', {waitUntil: 'domcontentloaded'});

@@ -2871,10 +2871,11 @@ function leaves(x) {
 // moves notes when these buttons went to another place. Right after that a press does nothing:
 // it was meant for what stood there. The conversation and the tray each have a moment of their own:
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
-// covers or uncovers what stands there, so that it opens or folds counts for both.
+// covers or uncovers what stands there, so that it opens or folds counts for both. A question of the coordinator
+// itself stands between those cards, and takes the moment of the strip.
 const movedAt = {log: -1000, tray: -1000, under: -1000, strip: -1000};
-const placesBelow = () => ['#log :is(.askq, .told, .cq, .wfy) button', '#tray .b', '#under .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
-function moves(f) { const was = placesBelow(); try { return f() } finally { const now = performance.now(); placesBelow().forEach((x, i) => { if (x !== was[i]) movedAt[['log', 'tray', 'under'][i]] = now }) } }
+const placesBelow = () => ['#log :is(.askq, .told, .cq, .wfy) button', '#tray .b', '#under .b', ...coordinating() ? ['#log .ask button'] : []].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
+function moves(f) { const was = placesBelow(); try { return f() } finally { const now = performance.now(); placesBelow().forEach((x, i) => { if (x !== was[i]) movedAt[['log', 'tray', 'under', 'strip'][i]] = now }) } }
 // pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
 async function pressBelow(x, ok, send, where) {
   if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
@@ -3312,7 +3313,7 @@ function openReply(row) {
   const mine = ses, log = roundReply(row), id = row.of; if (!rowOf(id)) return;
   if (bags.get(id)?.length) return go('s/' + id);
   const top = row.getBoundingClientRect().top, was = mine.reply, x = mine.boxes.get(id) || replyBox(mine, id); mine.boxes.set(id, x);
-  moves(() => { was?.d.remove(); mine.reply = x; x.open(row); x.shown = true; drawRows(); log.scrollTop += row.getBoundingClientRect().top - top });
+  moves(() => { frees(row.closest('#log > *')); was?.d.remove(); mine.reply = x; x.open(row); x.shown = true; drawRows(); log.scrollTop += row.getBoundingClientRect().top - top });
   mine.hint(); x.input.focus({preventScroll: true}); x.input.setSelectionRange(x.input.value.length, x.input.value.length);
   seeReply(); mine.reads();
 }
@@ -3655,10 +3656,11 @@ function moreOf(d) {
     moves(() => { tidy('press'); if (less) d.scrollIntoView({block: 'nearest'}) });
   }});
 }
-// passes folds what stood whole and is out of sight now, once nobody scrolls any more.
+// passes folds what stood whole and is out of sight now, once nobody scrolls any more. At the end it also gives the
+// boxes that kept their height their own one again.
 function passes() {
   const mine = ses, log = $('log'), left = () => [...mine.stays, ...mine.kept, ...mine.fixed].some(d => !inUse(d, log)); if (!mine?.stays.size && !mine?.kept.size && !mine?.fixed.size) return;
-  clearTimeout(mine.passing); mine.passing = setTimeout(() => { if (ses === mine && left()) moves(() => tidy('stay')) }, 150);
+  clearTimeout(mine.passing); mine.passing = setTimeout(() => { if (ses !== mine) return; if (mine.along && mine.fixed.size) keeps(() => {}); if (left()) moves(() => tidy('stay')) }, 150);
 }
 // showNow says what the session does at this moment, and who has to act.
 function showNow() {
@@ -3788,9 +3790,12 @@ function readsOn(log) {
   const {e, at, from} = ses.read || {}; if (!e?.isConnected || !e.checkVisibility()) return;
   const r = e.getBoundingClientRect(), b = log.getBoundingClientRect(); roomFor(log, 0); log.scrollTop += r.top + at * r.height - b.top - from * b.height; ses.put = log.scrollTop;
 }
+// With a coordinator all of that also goes through moves, so when a button ends up in another place, however that
+// came, a press right after it does nothing.
 // What only a coordinator has can change its height between two texts: a card of a session, a question, the
 // list, a choice and a reply. For who reads back, such a box keeps the height that it had until it is out of
-// sight, or until they go along with the end again. The lowest one in sight has nothing under it to move.
+// sight, until they are at the end again, or until they press a button in it. The lowest one in sight has nothing
+// under it to move. Its buttons can move when it is freed, so that only happens inside moves.
 const BOXES = '.by:has(>.th), .askq, .told, .wfy, .cq';
 const readsNow = () => new Set(ses.keeping && !ses.goes ? ses.sight : []);
 function frees(d) { if (ses.fixed.delete(d)) { d.classList.remove('fixed'); d.style.height = d.style.marginBottom = '' } }
@@ -3804,13 +3809,14 @@ function holdsBoxes(sizes) {
 // what is in sight stays where it is. how is 'stay' to stay in any case, or 'end'. While it goes on
 // ses.aim can become 'stay', 'hold' (stay, and go along later) or something to go to. The task of a
 // subagent stays above all of it, so older steps come in under it and it is no place to hold on to.
-function keeps(f, how) {
-  const log = $('log'), mine = ses; if (!log || !mine || mine.keeping) return f();
+function keeps(f, how) { return !$('log') || !ses || ses.keeping ? f() : coordinating() ? moves(() => keepsIt(f, how)) : keepsIt(f, how) }
+function keepsIt(f, how) {
+  const log = $('log'), mine = ses;
   if (goes(log) && mine.pressed) how ||= 'stay';
   const along = goes(log), was = sightOf(log, along && how !== 'stay').filter(([e]) => how !== 'end' || e !== mine.task), wide = log.clientWidth, far = log.scrollHeight - log.scrollTop, owed = Math.min(0, pastEnd(log));
   mine.keeping = true; mine.goes = along && how !== 'stay'; mine.aim = how === 'stay' ? how : null; mine.became = null; mine.unfolds = false; let out;
   const sizes = mine.goes ? [] : mine.sight.slice(1).filter(d => d.matches(BOXES) && !mine.fixed.has(d)).map(d => [d, d.getBoundingClientRect().height, getComputedStyle(d).marginBottom]);
-  for (const d of mine.fixed) if (mine.goes || !inUse(d, log)) frees(d);
+  for (const d of mine.fixed) if (mine.goes || mine.presses === d || !inUse(d, log)) frees(d);
   try { out = f(); if (ses === mine && !mine.unfolds) holdsBoxes(sizes) } finally { mine.keeping = false }
   if (ses !== mine || !log.isConnected) return out;
   const {aim} = mine, top = e => e.getBoundingClientRect().top, now = ([e]) => e === mine.partial && mine.became || e, one = was.find(x => now(x).isConnected && now(x).checkVisibility()), by = one ? top(now(one)) - one[1] : 0;
@@ -3931,17 +3937,18 @@ function openLog(id, of = '') {
     const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (ses?.under.all.size) movedAt.under = performance.now();
     if (!ses || !log.clientHeight || document.body.matches('.desk')) return;
     const was = ses.put, same = ses.wideAt === log.clientWidth, more = Math.max(0, log.clientHeight - ses.high), along = looked(log); ses.wideAt = log.clientWidth; ses.high = log.clientHeight;
-    if (!same) ses.fixed.forEach(frees);
+    if (!same && ses.fixed.size) moves(() => ses.fixed.forEach(frees));
     if (coordinating() && ses.wide !== log.clientWidth) tidy();
     if (typing) { ses.reply.grow(); seeReply() } else if (along) toEnd(log, same ? was - more : 0); else if (!same) readsOn(log);
   }).observe(log, {box: 'border-box'});
   // What a press unfolds takes who was at the end away from it, so they do not go along until they are there again.
-  log.addEventListener('click', e => { const mine = ses; if (!mine) return; const b = e.target.closest('button, summary, a'); mine.pressed = b?.matches('.more') ? b.previousElementSibling : b; const box = e.target.closest('#log > .fixed'); if (box) keeps(() => frees(box)); setTimeout(() => { mine.pressed = null }) }, true);
+  log.addEventListener('click', e => { const mine = ses; if (!mine) return; const b = e.target.closest('button, summary, a'); mine.pressed = b?.matches('.more') ? b.previousElementSibling : b; const box = b?.closest('#log > .fixed');
+    setTimeout(() => { if (box && ses === mine) { mine.pressed = b; mine.presses = box; keeps(() => {}); mine.presses = null } mine.pressed = null }) }, true); // after the press did what it does, and never before it
   const opens = () => { if (ses) ses.pressed = null; if (ses && ses.along && pastEnd(log) < -4) ses.along = false }; log.addEventListener('click', opens); log.addEventListener('toggle', opens, true);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   // The strip comes and goes right under it. A press just after that was meant for what stood there.
   log.addEventListener('click', e => { if (e.detail && e.target.closest('.ask') && performance.now() - movedAt.strip < 500) { e.stopPropagation(); e.preventDefault() } }, true);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, fixed: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, heads: new Map, olds: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, along: true, put: 0, room: 0, wideAt: 0, high: 0, pressed: null, sight: [], kept: new Set, reads() { ses.put = log.scrollTop; ses.along = pastEnd(log) >= -4 }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, fixed: new Set, presses: null, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, own: new Map, heads: new Map, olds: new Map, places: new Map, fresh: new Map, wm: {rows: new Map, pressed: new Map, texts: new Map}, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], lists: [], below: {known: false, replies: false, held: null, shown: null, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, along: true, put: 0, room: 0, wideAt: 0, high: 0, pressed: null, sight: [], kept: new Set, reads() { ses.put = log.scrollTop; ses.along = pastEnd(log) >= -4 }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
