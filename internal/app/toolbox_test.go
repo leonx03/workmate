@@ -492,6 +492,31 @@ func TestARestingSessionGetsATool(t *testing.T) {
 	}
 }
 
+// The server goes by who began the turn, so it first has to know which turn this is.
+func TestACallComesAfterTheSteps(t *testing.T) {
+	x := newTooled(t)
+	x.adds("Notes")
+	x.starts("c", "think")
+	got := x.uses(seeks, `{}`)
+	x.says(x.asked(1), true)
+	x.hears(got)
+	x.calls(1)
+	held := atomic.Bool{}
+	held.Store(true)
+	x.loses.Store(func(path string) bool { return held.Load() && path == "/api/app/events" })
+	if err := x.app.record(x.id, wire.Event{Kind: wire.Text, Text: "I look."}); err != nil {
+		t.Fatal(err)
+	}
+	got = x.uses(seeks, `{"words":"one"}`)
+	time.Sleep(300 * time.Millisecond)
+	x.calls(1)
+	held.Store(false)
+	if r := x.hears(got); !r.OK {
+		t.Errorf("%+v", r)
+	}
+	x.calls(2)
+}
+
 func TestToolWithoutAServer(t *testing.T) {
 	x := newTooled(t)
 	x.adds("Notes")

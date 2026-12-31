@@ -86,6 +86,9 @@ func (a *App) toolsOffered(ctx context.Context, session string, w work, room int
 	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
+	if a.LinkState() == Linked {
+		a.outbox.drained(ctx) // else the turn before this one can still go on there
+	}
 	resp, code, err := a.fetch(ctx, http.MethodGet, "/api/app/tools?session="+url.QueryEscape(session), nil)
 	had, _ := a.toolLists.get(session)
 	if err != nil && (code == 0 || code >= 500) {
@@ -266,6 +269,7 @@ func (a *App) sendTool(name string, q wire.ToolCall) (res toolbox.Result, code i
 	}
 	var got atomic.Bool // a connection: without one the server surely has nothing of it
 	ctx, cancel := context.WithTimeout(httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { got.Store(true) }}), silence)
+	a.outbox.drained(ctx) // the server goes by who began the turn, so it has to know that this one began
 	resp, code, err := a.fetch(ctx, http.MethodPost, "/api/app/tools/calls", bytes.NewReader(b))
 	if err == nil {
 		resp.Body.Close()
