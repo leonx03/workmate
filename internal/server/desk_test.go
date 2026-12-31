@@ -331,6 +331,61 @@ func TestInUseUntilTheAppSaysSo(t *testing.T) {
 	n.until("the app stays away", free)
 }
 
+// What a session may use of a computer that stays away can still be taken back, also once
+// its desktop does not count as used any more. The app hears it when it is there again.
+func TestTakeBackAfterALongTime(t *testing.T) {
+	was := deskLeft
+	defer func() { deskLeft = was }()
+	deskLeft = time.Millisecond
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Presses, hello.Wide, hello.Live = true, true, []string{}
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop", Account: "a"}, "hi", "me")
+	cmds, cut := n.connect("pc", "key", hello)
+	for i, x := range []struct {
+		name, path string
+		body       any
+	}{
+		{"Take back", "/desk", map[string]string{"do": wire.DeskStop}},
+		{"putting it away", "/archive", map[string]bool{"ok": true}},
+	} {
+		run := int64(5 + i)
+		n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskLive, Run: run, Wide: true})
+		if i == 0 {
+			told := []wire.Posted{}
+			for _, ev := range n.srv.store.Pending(id) {
+				told = append(told, wire.Posted{Session: id, Event: wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true, Src: "r", N: int64(len(told) + 1)}})
+			}
+			n.do("pc", "key", "POST", "/api/app/events", append(told, wire.Posted{Session: id, Event: wire.Event{Kind: wire.Done, Src: "r", N: int64(len(told) + 1)}}))
+		}
+		cut()
+		n.until("the desktop does not count as used any more", func() bool { return n.srv.linkOf(pc) == nil && !n.srv.desks.usedOn(pc) })
+		if d := n.srv.desks.list()[id]; d.State != wire.DeskRest || !d.Wide {
+			t.Errorf("%s: the page has %+v", x.name, d)
+		}
+		if got := n.do("phone", "", "POST", "/api/sessions/"+id+x.path, x.body); got != 204 {
+			t.Errorf("%s: %d", x.name, got)
+		}
+		n.srv.desks.mu.Lock()
+		kept := n.srv.desks.pressed[id]
+		n.srv.desks.mu.Unlock()
+		if kept.Text != wire.DeskStop || kept.About != run {
+			t.Fatalf("%s: no Stop waits for the computer: %+v", x.name, kept)
+		}
+		cmds, cut = n.connect("pc", "key", hello)
+		c := command(t, cmds)
+		for ; c.Type != wire.UseDesk; c = command(t, cmds) {
+		}
+		if c.Text != wire.DeskStop || c.About != run {
+			t.Errorf("%s: the app hears %+v", x.name, c)
+		}
+		n.srv.pressIs(id, c.ID, false) // the app has it
+	}
+}
+
 // An address that a computer gets later counts at once, and one that it had until its next hello.
 func TestAddressesThatChange(t *testing.T) {
 	n := newNet(t)

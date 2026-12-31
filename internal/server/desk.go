@@ -353,14 +353,17 @@ func (d *desktops) uses(computer string, sessions []string) {
 // without the server begins no step, and the longest one takes a minute.
 var deskLeft = 2 * time.Minute
 
-// deskLet lets the desktop of a computer go that stays away.
+// deskLet lets the desktop of a computer go that stays away. What a session may use there stays
+// known, because only the app can end that; see deskDrop.
 func (s *Server) deskLet(computer string) {
 	s.later(deskLeft, func() {
 		s.mu.Lock()
 		away := s.computers[computer] == nil && time.Since(s.left[computer]) >= deskLeft
 		s.mu.Unlock()
 		if away {
-			s.desks.uses(computer, nil)
+			s.desks.mu.Lock()
+			delete(s.desks.held, computer)
+			s.desks.mu.Unlock()
 		}
 	})
 }

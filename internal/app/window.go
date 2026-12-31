@@ -150,8 +150,9 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			r.Body = io.NopCloser(bytes.NewReader(b))
 		}
-		// With the desktop in use a Stop goes on here, and a yes does not. A yes for a session
-		// of this computer goes straight to it: the server takes none from a computer.
+		// With the desktop in use a Stop goes on here, and a yes does not. Both go straight to a
+		// session of this computer: the server takes no yes from a computer, and a Stop also
+		// counts while there is no server. That hears it from the app.
 		if m := wordPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
 			var q struct{ Do string }
@@ -163,7 +164,11 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
 				return
 			}
-			if q.Do == wire.DeskAll && a.works.get(m[1]).Account != "" {
+			if here := a.works.get(m[1]).Account != ""; here && q.Do == wire.DeskStop {
+				a.deskWord(m[1], q.Do, 0)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			} else if here && q.Do == wire.DeskAll {
 				if err := a.letAll(m[1]); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return

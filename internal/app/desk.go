@@ -200,6 +200,15 @@ func (d *desks) gives(session string, g grant) {
 	d.yes[session] = append(slices.DeleteFunc(slices.Clone(d.yes[session]), func(x grant) bool { return g.all || x.program.Same(g.program) }), g)
 }
 
+// begins makes that what a person approved so far for later runs counts from this use at the
+// latest. They can have done that after the use got its number and before it began. A Stop for
+// the use takes that too then. It is for who holds the lock.
+func (d *desks) begins(session string, run int64) {
+	for i := range d.yes[session] {
+		d.yes[session][i].run = min(d.yes[session][i].run, run)
+	}
+}
+
 // ownExe is the program of Workmate itself.
 var ownExe = sync.OnceValue(func() string {
 	own, _ := os.Executable()
@@ -779,7 +788,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		if all, ok := d.widely(session); ok && !let { // the page gave it while the question was open
 			g, rest = all, false
 		}
-		if g.run != run {
+		if g.run < run {
 			t.yes = g.run
 		}
 		t.wide.Store(g.all)
@@ -799,6 +808,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 			continue
 		}
 		d.task = t
+		d.begins(session, run)
 		t.timer = time.AfterFunc(long, func() {
 			if !t.wide.Load() {
 				a.endTask(t, wire.DeskOver, timeUp)
@@ -891,6 +901,7 @@ func (a *App) waitDesk(session string, run int64, p desk.Program, goal string) e
 		return nil
 	}
 	d.waits[session] = mine
+	d.begins(session, run)
 	d.mu.Unlock()
 	began := time.Now()
 	defer func() { a.halts.waited(haltTaken, began, false) }()
@@ -1390,10 +1401,12 @@ func (a *App) letAll(session string) error {
 	if t != nil && t.session != session {
 		t = nil
 	}
-	if x := d.waits[session]; t != nil {
+	if x, last := d.waits[session], d.shuts[session]; t != nil {
 		run = t.run
 	} else if x != nil {
 		run = x.run
+	} else if last != nil { // the page still shows that one
+		run = last.run
 	}
 	d.gives(session, grant{all: true, run: run, account: w.Account})
 	if t == nil {

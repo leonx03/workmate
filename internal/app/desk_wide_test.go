@@ -234,6 +234,131 @@ func TestWideEnds(t *testing.T) {
 	eventually(t, "deleting takes it away", func() bool { return !c.a.desks.hasAll(c.id) })
 }
 
+// TestWideEndsWithTheUse: a Stop for a use, or for the wait before it, takes the yes too,
+// whichever of the two was there first, and also if it comes once that use is over.
+func TestWideEndsWithTheUse(t *testing.T) {
+	r := newWide(t)
+	c := r.deskCase
+	other := c.session(c.phone, c.a, c.dir, "c")
+	during := func(meanwhile func()) { // a question for one program is open then
+		r.asked++
+		out := r.start("notes")
+		q := c.ask(c.phone, c.id, r.asked)
+		c.press(c.id, wire.DeskAll)
+		r.may("during the question", true)
+		meanwhile()
+		c.answer(c.phone, c.id, q.ID, true)
+		if c.state(other).State != wire.DeskLive {
+			get(t, out)
+		}
+	}
+	for _, x := range []struct {
+		name string
+		at   string // what the page shows then
+		use  func()
+	}{
+		{"the yes comes before the use", wire.DeskLive, func() { // as while a model is tried out first
+			c.m.mu.Lock()
+			number := func() int64 { c.a.desks.mu.Lock(); defer c.a.desks.mu.Unlock(); return c.a.desks.wait }
+			was := number()
+			out := r.start("notes")
+			for end := time.Now().Add(inTime); number() == was && time.Now().Before(end); {
+				time.Sleep(time.Millisecond)
+			}
+			err := c.a.letAll(c.id)
+			c.m.mu.Unlock()
+			if got := get(t, out); err != nil || !got.ok {
+				t.Fatalf("%v, %+v", err, got)
+			}
+		}},
+		{"the yes comes during the question", wire.DeskLive, func() { during(func() {}) }},
+		{"the yes comes during the use", wire.DeskLive, func() {
+			r.asks("for one program", "notes", answerRun())
+			c.press(c.id, wire.DeskAll)
+		}},
+		{"the yes comes before the wait", wire.DeskTaken, func() {
+			during(func() {
+				out := c.use(other, map[string]any{"do": "start", "program": "mail", "task": "x"})
+				c.answer(c.phone, other, c.ask(c.phone, other, 1).ID, true)
+				if got := get(t, out); !got.ok {
+					t.Fatalf("%+v", got)
+				}
+			})
+		}},
+	} {
+		for _, late := range []bool{false, true} {
+			if late && x.at != wire.DeskLive {
+				continue
+			}
+			x.use()
+			eventually(t, x.name+": the page has it", func() bool { d := c.state(c.id); return d.Wide && d.State == x.at })
+			run := c.state(c.id).Run
+			if late {
+				r.ends()
+				c.a.deskWord(c.id, wire.DeskStop, run)
+			} else {
+				c.press(c.id, wire.DeskStop)
+				if x.at == wire.DeskLive {
+					r.over()
+				}
+			}
+			eventually(t, x.name+": a Stop takes it", func() bool { return !c.a.desks.hasAll(c.id) })
+			r.may(x.name, false)
+			eventually(t, x.name+": it is over", func() bool { return c.state(c.id).State != x.at })
+
+			// The same Stop once more does nothing to a yes that a person gives after it.
+			c.press(c.id, wire.DeskAll)
+			r.may("given again", true)
+			c.a.deskWord(c.id, wire.DeskStop, run)
+			r.may("after a Stop from before it", true)
+			c.a.forgetYes(c.id)
+			c.a.endDesk(other, "", closedNow)
+			r.over()
+		}
+	}
+
+	r.asks("for one program", "notes", answerRun())
+	eventually(t, "the page has the use", func() bool { return c.state(c.id).State == wire.DeskLive })
+	run := c.state(c.id).Run
+	c.m.mu.Lock() // so that its driver does not close yet
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	eventually(t, "it counts no more", func() bool { return c.a.desks.of(c.id) == nil })
+	err := c.a.letAll(c.id)
+	c.a.deskWord(c.id, wire.DeskStop, run)
+	c.m.mu.Unlock()
+	if err != nil || c.a.desks.hasAll(c.id) {
+		t.Errorf("a yes while the use closes, and a Stop for that: %v", err)
+	}
+	r.over()
+}
+
+// TestWideEndsWithoutTheServer: the window tells the app itself, and the server hears it
+// once it is there again.
+func TestWideEndsWithoutTheServer(t *testing.T) {
+	r := newWide(t)
+	r.press(r.id, wire.DeskAll)
+	r.may("at first", true)
+	r.loses.Store(func(string) bool { return true })
+	r.hs.CloseClientConnections()
+	eventually(t, "the line is gone", func() bool { return r.a.LinkState() != Linked })
+	if code := r.window("/desk", map[string]any{"do": wire.DeskStop}); code != 204 {
+		t.Errorf("Take back in the window: %d", code)
+	}
+	if r.a.desks.hasAll(r.id) {
+		t.Error("it still may")
+	}
+	if d := r.state(r.id); !d.Wide {
+		t.Errorf("the server knows it already: %+v", d)
+	}
+	if code := atHandler(r.win, "POST", "/api/sessions/elsewhere/desk", map[string]any{"do": wire.DeskStop}); code != 502 {
+		t.Errorf("a session that is not here: %d", code)
+	}
+	r.loses.Store(func(string) bool { return false })
+	eventually(t, "it is linked again", func() bool { return r.a.LinkState() == Linked })
+	r.may("once the server is back", false)
+	r.asks("after that", "notes", answerRefuse())
+}
+
 // TestWideEndsWithTheAccount: the yes is about who does the work.
 func TestWideEndsWithTheAccount(t *testing.T) {
 	r := newWide(t)
