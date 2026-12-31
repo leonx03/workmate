@@ -283,8 +283,10 @@ func TestWhatCouldNotBeKeptComesAgain(t *testing.T) {
 	if now := *x.app.Config().Cut; now != was {
 		t.Errorf("it says that it knows %d, and it had %d", now, was)
 	}
-	ok(t, os.Remove(history))
-	ok(t, os.Rename(had, history))
+	x.app.setup.Lock() // it tries again all the time, and would make a file of its own in between
+	err := errors.Join(os.Remove(history), os.Rename(had, history))
+	x.app.setup.Unlock()
+	ok(t, err)
 	eventually(t, "both count", func() bool {
 		r := rights.Find(x.app.Config().Folders, x.from).Who["c"]
 		return r.Net == wire.No && r.Push == wire.No
