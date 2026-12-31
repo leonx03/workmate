@@ -220,7 +220,7 @@ func TestHands(t *testing.T) {
 			"Enter":                           {Step{Do: Key, Keys: []string{"enter"}}, [][]input{{key(enterKey, false), key(enterKey, true)}}},
 			"a double click":                  {click, [][]input{{to(150, 150)}, {to(150, 150), left(false), left(true), left(false), left(true)}}},
 			"a move":                          {Step{Do: Move, X: 1, Y: 2}, [][]input{{to(1, 2)}}},
-			"a scroll":                        {Step{Do: Scroll, X: 1, Y: 2, Delta: -2}, [][]input{{to(1, 2)}, {{kind: wheels, turns: -1}, {kind: wheels, turns: -1}}}},
+			"a scroll":                        {Step{Do: Scroll, X: 1, Y: 2, Delta: -2}, [][]input{{to(1, 2)}, {{kind: wheels, turns: -2}}}},
 		} {
 			m, h := madeUpHands(t, nil)
 			if err := h.Do(t.Context(), x.step); err != nil || !slices.EqualFunc(m.sent, x.want, slices.Equal[[]input]) {

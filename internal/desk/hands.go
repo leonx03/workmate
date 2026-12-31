@@ -325,14 +325,8 @@ func (h *Hands) Do(ctx context.Context, s Step) (err error) {
 			break
 		}
 		h.rests(ctx, settle)
-		list, one := []input{}, 1
-		if s.Delta < 0 {
-			one = -1
-		}
-		for range max(s.Delta, -s.Delta) {
-			list = append(list, input{kind: wheels, turns: one})
-		}
-		err = send(at(s.X, s.Y), list...)
+		// All notches in one input: of more in a row Windows sometimes loses one.
+		err = send(at(s.X, s.Y), input{kind: wheels, turns: s.Delta})
 	case Drag:
 		err = h.drags(ctx, s, send, at)
 	case Key:

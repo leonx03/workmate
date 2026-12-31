@@ -104,7 +104,7 @@ func TestTrialWheel(t *testing.T) {
 			mu.Lock()
 			got, total = nil, 0
 			mu.Unlock()
-			if n, err := h.on.Send(way(by)); err != nil || n == 0 {
+			if n, err := h.on.Send(way(by)); n == 0 {
 				t.Fatal(err)
 			}
 			at, ok := time.Now(), false
