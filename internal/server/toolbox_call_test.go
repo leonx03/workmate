@@ -167,6 +167,159 @@ func TestToolCallThatMayNot(t *testing.T) {
 	}
 }
 
+// A turn that another session began has no tools for its whole length, in whatever way it goes on, and
+// also not in what the agent does by itself after it. What a person begins afterwards has them.
+func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
+	n := newToolNet(t)
+	n.tool("Notes")
+	below := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	offer := n.offers(below).Offers[0]
+	st := func() *store.Store { return n.srv.store }
+	must := func(evs []wire.Event, err error) {
+		t.Helper()
+		if err != nil || len(evs) == 0 {
+			t.Fatal(evs, err)
+		}
+	}
+	add := func(id string, evs ...wire.Event) { t.Helper(); must(st().Append(id, evs...)) }
+	got := func(id string) { // the computer takes what waits, and its turn begins
+		t.Helper()
+		for _, p := range st().Pending(id) {
+			add(id, wire.Event{Kind: wire.Got, ID: store.CommandID(p), OK: true})
+		}
+	}
+	said, done := wire.Event{Kind: wire.Text, Text: "I look."}, wire.Event{Kind: wire.Done}
+	open := wire.Event{Kind: wire.Tool, ID: "t", Tool: "Edit"}
+	update := wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate}
+	by := func(from string) func(string) {
+		return func(id string) {
+			t.Helper()
+			ev := wire.Event{Kind: wire.User, ID: store.NewID(), Text: "look it up", By: "phone", From: from, Account: "a", Model: "big"}
+			if from != "" {
+				ev.By = wire.Self
+			}
+			add(id, ev)
+		}
+	}
+	waits, person := by(below), by("") // a report, and a message, that no agent has yet
+	report := func(id string) { waits(id); got(id); add(id, said) }
+	asks := func(id string) { person(id); got(id); add(id, said) }
+	cut := func(id string) { t.Helper(); must(st().CutOff(id, "restarted")) }
+	limit := func(id string) {
+		t.Helper()
+		add(id, wire.Event{Kind: wire.Done, Text: "You reached your limit"}, wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "a", Name: "five hours", At: time.Now().UnixMilli()}})
+	}
+	after := func(id string) { // the limit
+		t.Helper()
+		x, err := st().Session(id)
+		if err != nil || x.Limit == nil {
+			t.Fatalf("%+v %v", x, err)
+		}
+		must(st().GoOnLimited(id, x.Limit.Seq, "phone", "a", false))
+		got(id)
+	}
+	parked := func(id string) { t.Helper(); add(id, update); must(st().GoOnParked(id)); got(id) }
+	read := func(id string) {
+		t.Helper()
+		for _, p := range st().Pending(id) {
+			add(id, wire.Event{Kind: wire.Given, ID: store.CommandID(p), OK: true}, wire.Event{Kind: wire.Read, ID: store.CommandID(p)})
+		}
+	}
+	type steps = []func(string)
+	is := func(evs ...wire.Event) func(string) { return func(id string) { t.Helper(); add(id, evs...) } }
+	ids, may := map[string]string{}, map[string]bool{}
+	for tools, list := range map[bool]map[string]steps{
+		false: {
+			"a report":                                    {report},
+			"a report that no agent has yet":              {waits},
+			"cut off":                                     {report, cut, got},
+			"cut off, and not gone on yet":                {report, cut},
+			"cut off, and a person lets it go on":         {report, is(open), cut, func(id string) { must(st().GoOn(id, "phone")) }, got},
+			"by itself":                                   {report, is(done, said)},
+			"by itself, more than once":                   {report, is(done, said, done, said)},
+			"an update":                                   {report, parked},
+			"an update of what it does by itself":         {report, is(done, said), parked},
+			"what ended for an update":                    {report, is(done), func(id string) { must(st().AfterUpdate(id, "This was ended: serve")) }, got},
+			"a limit":                                     {report, limit, after},
+			"a limit of what it does by itself":           {report, is(done, said), limit, after},
+			"a limit, before it goes on":                  {report, func(id string) { must(st().CutOff(id, "restarted", wire.AtLimit{Account: "a", At: 1})) }, after},
+			"a limit, and a crash after it":               {report, limit, after, is(said), cut, got},
+			"a person writes, and it waits":               {report, person},
+			"a person joins it":                           {report, person, read},
+			"a person joins, and it is cut off":           {report, person, read, is(said), cut, got},
+			"a person joins what it does by itself":       {report, is(done, said), person, read},
+			"a person joins it after an update":           {report, is(update), person, read, func(id string) { must(st().GoOnParked(id)) }, got},
+			"a report joins what a person began":          {asks, waits, read},
+			"a person waited behind a limit, and a crash": {report, person, limit, got, is(said), cut, got},
+			"it ends, and then what the limit cut":        {report, person, limit, got, is(said, done), after},
+			"by itself, with a person in between":         {report, is(done), asks, is(done, said)},
+			"by itself, after a message for nobody": {report, is(done), person, func(id string) {
+				add(id, wire.Event{Kind: wire.Got, ID: store.CommandID(st().Pending(id)[0])}, done, said)
+			}},
+			"a step before it that cannot be read": {asks, is(done, wire.Event{Kind: wire.Lost}, said)},
+			"going on with what nobody knows":      {is(wire.Event{Kind: wire.Lost}, wire.Event{Kind: wire.User, ID: "x", Text: "Go on.", By: wire.Self, Cut: wire.CutOff, Account: "a", Model: "big"}), got},
+		},
+		true: {
+			"a person":                                 {asks},
+			"a person, not begun yet":                  {report, is(done), person},
+			"a person after a report":                  {report, is(done), asks},
+			"a person after a cut turn":                {report, is(open), cut, asks},
+			"a person after what it did by itself":     {report, is(done, said, done), asks},
+			"a person behind a limit":                  {report, person, limit, got, is(said)},
+			"a person after a limit":                   {report, limit, asks},
+			"a person after a limit, cut off":          {report, limit, asks, cut, got},
+			"of a person, cut off":                     {asks, cut, got},
+			"of a person, by itself":                   {asks, is(done, said)},
+			"of a person, an update":                   {asks, parked},
+			"of a person, a limit":                     {asks, limit, after},
+			"of a person, and one joins":               {asks, person, read},
+			"of a person, by itself, with a new agent": {report, is(done, wire.Event{Kind: wire.Stopped, Text: "ended"}), asks, is(done, said)},
+		},
+	} {
+		for name, steps := range list {
+			id, _, err := st().Create(wire.Session{Title: "t", Computer: n.pc, Folder: "/home/me/Shop", Account: "a", Model: "big", Place: wire.Sandbox, Role: wire.Coordinator}, "hi", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got(id)
+			add(id, said, done)
+			for _, do := range steps {
+				do(id)
+			}
+			ids[name], may[name] = id, tools
+		}
+	}
+	look := func(when string) {
+		for name, id := range ids {
+			before := len(n.made.Calls())
+			if l := n.offers(id).Offers; len(l) > 0 != may[name] {
+				t.Errorf("%s, %s: %d actions", name, when, len(l))
+			}
+			q := n.call(id, offer)
+			switch code, text := n.sends(q); {
+			case may[name] && code == 200:
+				n.ends(q.ID)
+				n.says("pc", "key", "DELETE", "/api/app/tools/calls/"+q.ID, nil, nil) // the app has it
+			case may[name] || code != 403 || text != toolOff:
+				t.Errorf("%s, %s: %d %s", name, when, code, text)
+			}
+			if is := len(n.made.Calls()) > before; is != may[name] {
+				t.Errorf("%s, %s: at the service: %v", name, when, is)
+			}
+		}
+	}
+	look("at once")
+	// All of it follows from the steps, so a server that starts knows it too, also of older sessions.
+	n.srv.Close()
+	n.net = newNetIn(t, n.dir)
+	h := toolHello()
+	for _, id := range ids {
+		h.Live = append(h.Live, id)
+	}
+	n.connect("pc", "key", h)
+	look("after a start")
+}
+
 // holds makes the service wait in the middle of a call.
 func (n *toolNet) holds() (in chan struct{}, free func()) {
 	in, out := make(chan struct{}, 9), make(chan struct{})

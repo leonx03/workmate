@@ -182,7 +182,7 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 		return toolbox.Session{}, err
 	}
 	turn := s.store.Begun(id)
-	x := toolbox.Session{ID: id, Computer: c.id, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != "" || turn.From != ""}
+	x := toolbox.Session{ID: id, Computer: c.id, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != "" || !s.store.OfPerson(id)}
 	account, model := sum.Account, sum.Model
 	if turn.Account != "" {
 		account, model = turn.Account, cmp.Or(turn.Model, sum.Model)
