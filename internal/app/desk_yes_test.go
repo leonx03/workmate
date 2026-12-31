@@ -18,6 +18,7 @@ import (
 // carded is a desktop on which each step waits for a click on a card. As the
 // real one, it gives a picture only after the step.
 type carded struct {
+	marked bool // a mark comes on each new line at once
 	Desk
 	app   *App
 	mu    sync.Mutex
@@ -330,7 +331,12 @@ func (c *carded) now() wire.Desktop {
 	return d.views["s"].now
 }
 
-func (c *carded) links(to string) { c.app.setLink(cmp.Or(to, Connecting)) }
+func (c *carded) links(to string) {
+	c.app.setLink(cmp.Or(to, Connecting))
+	if t := c.app.desks.of("s"); t != nil && c.marked && to == Linked {
+		t.mute.Store(false)
+	}
+}
 
 func modelHears(t *testing.T, out chan agent.Reply) string {
 	t.Helper()

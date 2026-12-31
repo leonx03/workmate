@@ -316,6 +316,7 @@ type task struct {
 	marks  []time.Time  // when the app asked for those that did not come on the line yet
 	marked bool         // the server knows of marks
 	gap    time.Time    // since when the connection can be broken that hold did not look at yet; zero if it was there
+	breaks int          // goes up with each break, and as long as one lasts
 
 	// Of a call of the agent, so call guards these.
 	raise  bool        // the agent asked for this program, so it has to come to the front
@@ -1070,16 +1071,32 @@ func (a *App) dropTask(t *task) {
 }
 
 // stoppedThere reports whether a person stopped a driver at the computer, just before it
-// closes. Where the app does not notice a person itself, it only matters for a yes for the
-// session, and a driver that gives no answer counts as stopped, so that the session asks again.
+// closes. That only matters for a yes that is still there, or for a task that would go on. A
+// person who already stopped it does not wait for this: until it closes, a driver can type on.
+// Where the app does not notice a person itself, a driver that gives no answer counts as
+// stopped, so that the session asks again.
 func (a *App) stoppedThere(t *task, x DeskDriver) bool {
-	a.desks.mu.Lock()
-	_, let := a.desks.yes[t.session]
-	a.desks.mu.Unlock()
-	if !let && t.person == nil {
+	d := &a.desks
+	stopped := func() bool { d.mu.Lock(); defer d.mu.Unlock(); return t.why == stoppedBy }
+	d.mu.Lock()
+	_, let := d.yes[t.session]
+	goesOn := d.task == t && t.person != nil
+	d.mu.Unlock()
+	if stopped() || !let && !goesOn {
 		return false
 	}
-	state := stateOf(x, deskPace)
+	ctx, cancel := context.WithTimeout(context.Background(), deskPace)
+	defer cancel()
+	go func() {
+		select {
+		case <-t.done:
+			if stopped() {
+				cancel()
+			}
+		case <-ctx.Done():
+		}
+	}()
+	state := stateIn(ctx, x)
 	return state == desk.Stopped || state == "" && t.person == nil
 }
 
@@ -1087,6 +1104,10 @@ func (a *App) stoppedThere(t *task, x DeskDriver) bool {
 func stateOf(x DeskDriver, most time.Duration) string {
 	ctx, cancel := context.WithTimeout(context.Background(), most)
 	defer cancel()
+	return stateIn(ctx, x)
+}
+
+func stateIn(ctx context.Context, x DeskDriver) string {
 	got := make(chan string, 1)
 	go func() {
 		state, err := x.State(ctx)
@@ -1180,6 +1201,17 @@ func (a *App) unwatched() error {
 // is so until a mark comes on the new line: what a person pressed meanwhile is before it.
 func (a *App) alone(t *task) bool { return t.mute.Load() || a.LinkState() != Linked }
 
+// stopLate reports whether a Stop from during a break can come after the connection is back,
+// because no mark tells that all of it came: with an older server, or see patience.
+func (a *App) stopLate(t *task) bool {
+	if a.Config().Home == HomeHere {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.marked || a.patience.limit() == 0
+}
+
 // broken reports the same, also if the connection is back since then.
 func (a *App) broken(t *task) bool { return a.alone(t) || !t.broke().IsZero() }
 
@@ -1205,7 +1237,7 @@ func (a *App) lose(t *task) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.gap.IsZero() {
+	if t.breaks++; t.gap.IsZero() {
 		t.gap = t.sure
 	}
 }
@@ -1995,17 +2027,33 @@ func goesOnAt(wide bool, why string, began, last time.Time) time.Time {
 	return last.Add(deskQuiet)
 }
 
-// itself looks at a wait that ends by itself. It gives how the page shows that, and whether it
-// is over now. Nobody can stop a task that nobody can reach, so then the time begins anew once
-// that is over. After a break a Stop can still be on its way where marks do not count. So there
-// a task always gives it that while.
-func (a *App) itself(t *task, why string, began *time.Time, show wire.Desktop) (wire.Desktop, bool) {
+// rest is a wait that ends by itself.
+type rest struct {
+	why    string    // see halts
+	began  time.Time // anew after each break
+	broke  bool      // the connection was gone just before it, or during it
+	breaks int       // see task, at the last look
+}
+
+func newRest(t *task, why string) rest {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return rest{why, time.Now(), why == haltServer || !t.gap.IsZero(), t.breaks}
+}
+
+// itself looks at such a wait. It gives how the page shows that, and whether it is over now.
+// Nobody can stop a task that nobody can reach, so then the time begins anew once that is over,
+// also if it was too short to see here. After a break a Stop can still be on its way where marks
+// do not count. So there a task always gives it that while.
+func (a *App) itself(t *task, w *rest, show wire.Desktop) (wire.Desktop, bool) {
 	now, last, alone := time.Now(), t.person.Last(), a.alone(t)
-	if alone {
-		*began = now
+	t.mu.Lock()
+	breaks := t.breaks
+	t.mu.Unlock()
+	if alone || breaks != w.breaks {
+		w.began, w.broke, w.breaks = now, true, breaks
 	}
-	wide := t.wide.Load() && !(why == haltServer && a.patience.limit() == 0)
-	at := goesOnAt(wide, why, *began, last)
+	at := goesOnAt(t.wide.Load() && !(w.broke && a.stopLate(t)), w.why, w.began, last)
 	show.State, show.Itself, show.Asks = wire.DeskPaused, true, false
 	if !alone && now.Sub(last) >= deskBusy {
 		show.Back = max(at.UnixMilli(), now.UnixMilli())
@@ -2119,9 +2167,9 @@ func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 	defer a.counts(t, "")
 	t.wait = a.desks.waitsAnew()
 	if t.person != nil {
-		began, last, told := time.Now(), wire.Desktop{}, time.Time{}
+		w, last, told := newRest(t, reason), wire.Desktop{}, time.Time{}
 		for {
-			show, over := a.itself(t, reason, &began, wire.Desktop{Now: why})
+			show, over := a.itself(t, &w, wire.Desktop{Now: why})
 			if show != last || time.Since(told) >= deskPace {
 				a.showWait(t, show)
 			}
@@ -2645,7 +2693,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		return text
 	}
 	clicked := false // a person did, so the step does not wait any more
-	began := time.Now()
+	w := newRest(t, "")
 	for shown := ""; ; {
 		show := haltShown(h.State)
 		if h.State == desk.Stopped {
@@ -2656,7 +2704,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		own := t.person != nil && h.State != desk.Reviewing // it ends by itself
 		if shown != h.State {
-			shown, began = h.State, time.Now()
+			shown, w.why, w.began = h.State, haltOf[h.State], time.Now()
 			if own && h.State == desk.Stuck {
 				t.same = t.whole
 				if t.stucks++; t.stucks >= mostInRow {
@@ -2677,7 +2725,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			if h.State == desk.Stuck {
 				show.Now = stuckNow
 			}
-			show, due = a.itself(t, haltOf[h.State], &began, show)
+			show, due = a.itself(t, &w, show)
 		}
 		a.showNow(t, show, nil)
 		note := "The user was at the computer in between, so look well at what is there now."

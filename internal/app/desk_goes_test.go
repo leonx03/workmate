@@ -48,7 +48,7 @@ func newGoing(t *testing.T, wide bool, home string) *going {
 	quietFor(t, 400*time.Millisecond)
 	b := newBreaks(t)
 	a := b.app
-	b.set(func() { b.who, b.raises, b.over = newSomebody(), true, make(chan bool, 1) })
+	b.set(func() { b.who, b.raises, b.marked, b.over = newSomebody(), true, true, make(chan bool, 1) })
 	a.mu.Lock()
 	a.cfg.Home = home
 	if wide {
@@ -60,6 +60,7 @@ func newGoing(t *testing.T, wide bool, home string) *going {
 	d.mu.Lock()
 	b.task.person = b.who
 	b.task.wide.Store(wide)
+	b.task.marked = home == "" // as a server of now does it
 	d.gives("s", grant{all: wide, account: "c", program: notesOpen.Program})
 	d.mu.Unlock()
 	if err := a.stillMay(b.task); err != nil {
@@ -94,6 +95,12 @@ func (g *going) counts() wire.Desktop {
 	g.t.Helper()
 	soon(g.t, "a countdown", func() bool { return g.now().Back > 0 })
 	return g.now()
+}
+
+func (g *going) marks(has bool) {
+	g.task.mu.Lock()
+	defer g.task.mu.Unlock()
+	g.task.marked = has
 }
 
 func (g *going) steps() (n int) { g.set(func() { n = len(g.did) }); return n }
@@ -349,6 +356,72 @@ func TestASilentDriverIsNoStop(t *testing.T) {
 	})
 }
 
+// TestAStopDoesNotWaitForAnAnswer: DeskDive can give none until a text is typed, so a Stop closes it
+// without asking. That also holds when the end of a pause had just asked.
+func TestAStopDoesNotWaitForAnAnswer(t *testing.T) {
+	eachYes(t, true, func(t *testing.T, begins func(t *testing.T) *going) {
+		for _, x := range []struct {
+			name  string
+			step  deskStep
+			state string
+			asked bool // DeskDive was asked before the Stop
+		}{
+			{"during a text", aText, "running", false},
+			{"a pause that ends has just asked", aKey, desk.Stuck, true},
+		} {
+			for name, stop := range map[string]func(g *going){
+				"Stop":         func(g *going) { g.app.deskWord("s", wire.DeskStop, g.task.run) },
+				"Escape twice": func(g *going) { g.who.escapes() },
+				"a message":    func(g *going) { g.app.deskTurn("s", true) },
+			} {
+				t.Run(x.name+", "+name, func(t *testing.T) {
+					g := begins(t)
+					deskPace = time.Second // looksFast puts it back
+					does, asks, free := make(chan bool, 1), make(chan bool, 9), make(chan bool)
+					defer close(free)
+					g.set(func() {
+						g.state = x.state
+						g.at = func(do string) {
+							switch do {
+							case x.step.Do:
+								does <- true
+							case "state":
+								g.task.mu.Lock()
+								closes := g.task.driver == nil
+								g.task.mu.Unlock()
+								if closes {
+									asks <- true
+									<-free
+								}
+							}
+						}
+					})
+					out := g.act(x.step)
+					if <-does; x.asked {
+						<-asks
+					}
+					at := time.Now()
+					stop(g)
+					select {
+					case <-g.drive.gone:
+					case <-time.After(inTime):
+						t.Fatal("DeskDive is still there")
+					}
+					if took := time.Since(at); took > deskPace/2 {
+						t.Errorf("it typed on for %v", took)
+					}
+					if r := g.hears(out); r.OK {
+						t.Errorf("%+v", r)
+					}
+					if _, still := g.app.desks.let("s", "c", notesOpen.Program, time.Now()); still {
+						t.Error("the yes is still there")
+					}
+				})
+			}
+		}
+	})
+}
+
 // TestGoesOnAfterABreak: no person has to come for it, whatever DeskDive was at. It goes on only
 // once somebody can reach it again, and a Stop from meanwhile comes first.
 func TestGoesOnAfterABreak(t *testing.T) {
@@ -422,16 +495,56 @@ func TestGoesOnAfterABreak(t *testing.T) {
 				t.Errorf("it went on after %v, so nobody could stop it", time.Since(at))
 			}
 		})
-		t.Run("where a Stop can come late", func(t *testing.T) { // see patience
-			g := begins(t)
-			g.app.patience.silent()
-			g.app.patience.silent()
-			g.breaksAt(desk.Key, true)
-			at := time.Now()
-			if g.goneOn(g.act(aKey), 1); time.Since(at) < deskQuiet {
-				t.Errorf("it went on after %v", time.Since(at))
+		late := map[string]func(g *going){ // a Stop can come after the connection is back
+			"marks do not count": func(g *going) { g.app.patience.silent(); g.app.patience.silent() }, // see patience
+			"an older server":    func(g *going) { g.marks(false) },
+		}
+		for name, has := range late {
+			t.Run(name, func(t *testing.T) {
+				g := begins(t)
+				has(g)
+				g.breaksAt(desk.Key, true)
+				at := time.Now()
+				if g.goneOn(g.act(aKey), 1); time.Since(at) < deskQuiet {
+					t.Errorf("it went on after %v", time.Since(at))
+				}
+			})
+			for how, breaks := range map[string]func(g *going){
+				"for a while": func(g *going) { g.links(""); time.Sleep(2 * deskPace); g.links(Linked) },
+				"at once":     func(g *going) { g.links(""); g.links(Linked) },
+			} {
+				for why, stop := range map[string]bool{otherFront + ", no Stop": false, otherFront + ", a Stop": true, stuckNow + ", no Stop": false, stuckNow + ", a Stop": true} {
+					t.Run(name+", "+why+", a break "+how, func(t *testing.T) {
+						why, _, _ := strings.Cut(why, ",")
+						g := begins(t)
+						has(g)
+						g.who.touches() // so there is a pause in which the connection can break
+						step := aText
+						if why == stuckNow { // DeskDive is there in this one
+							step = aKey
+							g.set(func() { g.state = desk.Stuck })
+						} else {
+							g.set(func() { g.at = func(string) { g.set(func() { g.front = mailOpen }) } })
+						}
+						out := g.act(step)
+						g.paused(out, why)
+						time.Sleep(deskQuiet / 2) // else the rest of the countdown would do
+						breaks(g)
+						at := time.Now()
+						if g.counts(); stop { // it was pressed during the break, and comes now
+							g.app.deskWord("s", wire.DeskStop, g.task.run)
+							if r := g.hears(out); r.OK || g.runs != 0 {
+								t.Errorf("after a Stop it goes on, with %d DeskDives more: %+v", g.runs, r)
+							}
+							return
+						}
+						if g.goneOn(out, 1); time.Since(at)+deskPace < deskQuiet {
+							t.Errorf("it went on after %v, so a Stop would come too late", time.Since(at))
+						}
+					})
+				}
 			}
-		})
+		}
 	})
 }
 
