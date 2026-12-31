@@ -4,6 +4,7 @@ package app
 
 import (
 	"cmp"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -132,7 +133,7 @@ func TestWideBeforeAQuestion(t *testing.T) {
 	r.may("from the window", true)
 }
 
-// TestWideEnds: each way in which it ends. After that the session asks again.
+// TestWideEnds: what else ends it than a person who stops it. After that the session asks again.
 func TestWideEnds(t *testing.T) {
 	r := newWide(t)
 	c := r.deskCase
@@ -151,16 +152,8 @@ func TestWideEnds(t *testing.T) {
 		rest bool // nothing happens on the desktop at that moment
 		do   func()
 	}{
-		{"Take back", true, func() { c.press(c.id, wire.DeskStop) }},
-		{"Take back in the window", true, func() { r.window("/desk", map[string]any{"do": wire.DeskStop}) }},
-		{"Stop on the picture", false, func() { c.press(c.id, wire.DeskStop) }},
-		{"Stop of the turn", false, func() { c.a.deskTurn(c.id, true) }},
 		{"Stop of a turn at rest", true, func() { c.a.interruptIf(c.id, false, "nothing") }},
 		{"a late Stop while it is at work", false, func() { c.a.interruptIf(c.id, false, "nothing") }},
-		{"Escape twice", false, func() {
-			c.m.set(func() { c.m.state = desk.Stopped })
-			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
-		}},
 		{"the switch", true, func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
 		{"the switch while it is at work", false, func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
 		{"never", true, func() { c.right("c", wire.No); c.right("c", wire.Asks) }},
@@ -332,31 +325,101 @@ func TestWideEndsWithTheUse(t *testing.T) {
 	r.over()
 }
 
-// TestWideEndsWithoutTheServer: the window tells the app itself, and the server hears it
-// once it is there again.
-func TestWideEndsWithoutTheServer(t *testing.T) {
+// TestWideEndsHoweverItIsStopped: each way to stop it, for each thing that the session can be at,
+// with and without the server, from the window of the computer and from a phone. The page does
+// not know which of these it is, and what it shows can be old.
+func TestWideEndsHoweverItIsStopped(t *testing.T) {
 	r := newWide(t)
-	r.press(r.id, wire.DeskAll)
-	r.may("at first", true)
-	r.loses.Store(func(string) bool { return true })
-	r.hs.CloseClientConnections()
-	eventually(t, "the line is gone", func() bool { return r.a.LinkState() != Linked })
-	if code := r.window("/desk", map[string]any{"do": wire.DeskStop}); code != 204 {
-		t.Errorf("Take back in the window: %d", code)
+	c := r.deskCase
+	const picture, turn, escape = "Stop or Take back", "Stop of the turn", "Escape twice"
+	const work, closing, rest, behind = "at work", "while the use closes", "at rest", "with an end that the page did not hear"
+	const window, phone, keys = "the window", "a phone", "the keyboard"
+	try := func(way, from, at string, linked bool) {
+		name := fmt.Sprintf("%s, %s, from %s, with a server %v", way, at, from, linked)
+		r.id = c.session(c.phone, c.a, c.dir, "c")
+		defer c.a.opt.Agent.Stop(r.id)
+		c.press(r.id, wire.DeskAll)
+		r.may(name, true)
+		if at != rest {
+			if got := get(t, r.start("notes")); !got.ok {
+				t.Fatalf("%s: %+v", name, got)
+			}
+			eventually(t, name+": the page has it", func() bool { return c.state(r.id).State == wire.DeskLive })
+		}
+		if at == behind {
+			c.loses.Store(func(path string) bool { return path == "/api/app/sessions/"+r.id+"/desk" })
+			r.ends()
+			if d := c.state(r.id); d.State != wire.DeskLive {
+				t.Fatalf("%s: the page knows it: %+v", name, d)
+			}
+		}
+		if !linked { // a phone still reaches the server
+			c.loses.Store(func(path string) bool { return from != phone || strings.HasPrefix(path, "/api/app/") })
+			c.hs.CloseClientConnections()
+			eventually(t, name+": the line is gone", func() bool { return c.a.LinkState() != Linked && c.state(r.id).State == wire.DeskRest })
+		}
+		free := func() {}
+		if at == closing {
+			c.m.mu.Lock() // so that its driver does not close yet
+			free = c.m.mu.Unlock
+			c.a.notice(r.id, wire.Event{Kind: wire.Done})
+			eventually(t, name+": it counts no more", func() bool { return c.a.desks.of(r.id) == nil })
+		}
+		path, body := "/desk", map[string]any{"do": wire.DeskStop}
+		if way == turn {
+			path, body = "/stop", nil
+		}
+		code := 204
+		switch {
+		case way == escape && at == closing:
+			c.m.state = desk.Stopped
+		case way == escape:
+			c.m.set(func() { c.m.state = desk.Stopped })
+		case from == window:
+			code = r.window(path, body)
+			if c.a.desks.hasAll(r.id) {
+				t.Errorf("%s: it still may once the window has its answer", name)
+			}
+		default:
+			code, _ = c.do(c.phone, "POST", "/api/sessions/"+r.id+path, body, nil)
+		}
+		if good := linked || way != turn; good != (code == 204) { // without the server the turn itself goes on, and who pressed hears it
+			t.Errorf("%s: %d", name, code)
+		}
+		if from == phone && linked {
+			for end := time.Now().Add(inTime); c.a.desks.hasAll(r.id) && time.Now().Before(end); {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		free()
+		if from == keys {
+			eventually(t, name+": it ends", func() bool { return !c.a.desks.hasAll(r.id) })
+		}
+		c.loses.Store(func(string) bool { return false })
+		eventually(t, name+": it is linked again", func() bool { return c.a.LinkState() == Linked })
+		for end := time.Now().Add(inTime); c.a.desks.hasAll(r.id) && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		if c.a.desks.hasAll(r.id) || r.let(r.id, "c", c.m.window(0).Program) {
+			t.Errorf("%s: it still may", name)
+			c.a.forgetYes(r.id)
+			c.a.endDesk(r.id, "", closedNow)
+		}
+		r.over()
+		r.may(name, false)
 	}
-	if r.a.desks.hasAll(r.id) {
-		t.Error("it still may")
+	for _, linked := range []bool{true, false} {
+		for _, at := range []string{work, closing, rest, behind} {
+			for _, from := range []string{window, phone} {
+				try(picture, from, at, linked)
+				try(turn, from, at, linked)
+			}
+		}
+		try(escape, keys, work, linked)
+		try(escape, keys, closing, linked)
 	}
-	if d := r.state(r.id); !d.Wide {
-		t.Errorf("the server knows it already: %+v", d)
-	}
-	if code := atHandler(r.win, "POST", "/api/sessions/elsewhere/desk", map[string]any{"do": wire.DeskStop}); code != 502 {
-		t.Errorf("a session that is not here: %d", code)
-	}
-	r.loses.Store(func(string) bool { return false })
-	eventually(t, "it is linked again", func() bool { return r.a.LinkState() == Linked })
-	r.may("once the server is back", false)
-	r.asks("after that", "notes", answerRefuse())
+	r.id, r.asked = c.session(c.phone, c.a, c.dir, "c"), 0
+	r.asks("after all of that", "notes", answerRefuse())
 }
 
 // TestWideEndsWithTheAccount: the yes is about who does the work.

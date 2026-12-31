@@ -6050,6 +6050,9 @@ const states = {
   'desk-wide-live': {at: 's/s3', data: wide(using('live', {wide: true, until: 0})), talk: wideDone.slice(0, 5), act: async p => {
     await says(p, '.uses', '▣ Works in Text Editor on desktop', 'Stop', 'May use desktop', 'Take back'); if (/left|time is over/.test(await p.locator('.uses').textContent())) throw new Error('it has a time');
     await p.waitForTimeout(1200); await says(p, '.uses', 'Text Editor on desktop'); // the clock of the page went on
+    for (const name of ['Stop using the desktop', 'Take back']) { // the use can be over by now, so it names the session, also in the window there
+      const sent = await wideSends(p, p.getByRole('button', {name, exact: true})); if (!/^\/api\/sessions\/s3\/desk .*"do":"stop"/.test(sent)) throw new Error('sent: ' + sent);
+    }
   }},
   'desk-wide-full': {at: 's/s3', on: 'phone', data: wide(using('live', {wide: true, until: 0})), talk: wideDone.slice(0, 5), act: async p => { await inFull(p); await onlyScreen(p); if (await p.getByRole('button', {name: 'Take back'}).count()) throw new Error('two that stop it') }},
   'desk-wide-taken': {at: 's/s3', data: wide(using('taken', {wide: true, by: 's1', shot: 0, until: 0})), talk: deskTalk.slice(0, 2), act: async p => { await says(p, '.desk', 'This one waits until it is free, and then goes on.'); await says(p, '.now', 'Waits for the desktop'); await says(p, '.uses', 'May use desktop') }},

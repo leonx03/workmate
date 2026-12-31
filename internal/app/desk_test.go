@@ -496,7 +496,7 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 		t.Errorf("the yes outlives the turn: %+v", got)
 	}
 	c.begin(3, 10)
-	if code := at("POST", "/app/desk/stop", nil); code != 204 {
+	if code := at("POST", "/api/sessions/"+c.id+"/desk", map[string]string{"do": wire.DeskStop}); code != 204 {
 		t.Errorf("stop in the window: %d", code)
 	}
 	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "start") {

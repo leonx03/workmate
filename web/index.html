@@ -2484,7 +2484,7 @@ const deskOf = id => (state.desktops || {})[id], rowOf = id => state.sessions.fi
 // deskHeld reports whether a session uses the mouse of the computer of this window.
 const deskHeld = () => Object.entries(state.desktops || {}).some(([id, d]) => DESK.includes(d.state) && rowOf(id)?.computer === me.id);
 const minutesLeft = d => { const m = Math.ceil((d.until - Date.now()) / MIN); return m > 0 ? many(m, 'minute') + ' left' : 'the time is over' }, MIN = 6e4;
-const tellDesk = (id, what) => e => attempt(() => call('POST', APP && what === 'stop' && rowOf(id)?.computer === me.id && DESK.includes(deskOf(id)?.state) ? '/app/desk/stop' : `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
+const tellDesk = (id, what) => e => attempt(() => call('POST', `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
 // deskAsks says that its desktop waits for a person. That is as good as a question.
 const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
 const deskFull = () => document.body.classList.contains('desk');

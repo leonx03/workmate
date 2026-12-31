@@ -1322,6 +1322,7 @@ func (s *Server) halt(l *link, id, by string) error {
 // haltTurn is that for another session that leads this one. What a person wrote there stays.
 func (s *Server) haltTurn(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
+	s.deskDrop(id)
 	evs, err := s.store.HaltTurn(id, by)
 	return s.halted(l, was, evs, err)
 }
@@ -1367,6 +1368,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
 	l := s.linkOf(sum.Computer)
 	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 {
 		off(w)
