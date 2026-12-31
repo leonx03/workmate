@@ -428,6 +428,30 @@ const runs = (state, problem, changed) => d => {
 const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
 // A lead with its tasks, and what a session it started told it.
 const aLead = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
+// What a lead keeps outside its conversation: s1 is that lead, at work, with its row and what the server gives of it.
+const ASKS = ['Customers want to order an old order again, in the same sizes. Do not pay at once: it goes to the cart first.', 'Put the button in the list of orders after all, not on the page of one order.'];
+const keptLine = (n, part, minutes, text, why, more) => ({id: 'k' + n, part, text, ...(why && {why}), at: NOW - minutes * MIN, ...more}), askedAt = (seq, minutes, text, more) => ({id: 'm' + seq, seq, at: NOW - minutes * MIN, text, ...more});
+const keptLines = () => [keptLine(5, 'after', 30, 'Ask for a review in a new session'), keptLine(4, 'decided', 30, 'If a size is sold out, the rest goes into the cart all the same, with a note.', 'Else nobody can order anything because of one thing.'), keptLine(3, 'avoid', 60, 'Copy the old order as a new one.', 'Then it is paid at once, and that is not what was asked.'), keptLine(1, 'decided', 70, 'The price is the one of now, not the one of then.', 'The old price is often wrong.')];
+const keptState = more => ({n: 30, asked: [askedAt(1, 178, ASKS[0]), askedAt(3, 105, ASKS[1])], lines: keptLines(), ...more});
+const keptSteps = () => [{text: 'Find out what is in an old order', state: 'done'}, {text: 'Fill the cart with the same sizes', state: 'done'}, {text: 'The button in the list, on a phone and in the window', state: 'busy', since: NOW - 12 * MIN}, {text: 'Say it if something is not sold any more', state: 'todo'}, {text: 'Open a pull request', state: 'todo'}];
+const keptTalk = [['user', {id: 'u1', text: ASKS[0], by: 'phone'}], ['text', {text: 'I begin with what is in an old order. After that I divide the work.'}], ['user', {id: 'u2', text: ASKS[1], by: 'phone'}], ['text', {text: 'Good, the button goes into the list.'}], ...[...Array(6)].flatMap((_, i) => tool('l' + i, 'Read', `orders-${i}.js`, true)), ['text', {text: 'The cart works, with the same sizes. Now the button in the list.'}]];
+// keptLead is such a lead. row changes its row, keeps what that says of its state, and got what the server gives; act begins with the state open, unless shut.
+const keptLead = ({row, keeps, got, talk = keptTalk, shut, act, ...more} = {}) => ({at: 's/s1', both: true, talk, ...more, data: d => {
+  Object.assign(d.state.sessions[0], {title: 'Order again', state: 'running', role: 'manager', prs: [], tasks: keptSteps(), list: {id: 9}, now: doing(12, 'Edit', 'orders.js', 9), keeps: {n: 30, at: NOW - 30 * MIN, since: NOW - 30 * MIN, decided: 2, avoid: 1, after: 1, ...keeps}, ...row}); d.lead = typeof got === 'string' ? got : keptState(got);
+}, act: async (p, on) => { await p.locator('.sl').waitFor(); await calm(p); if (!shut) await opensState(p); await act?.(p, on); await stateFits(p, on) }});
+const opensState = async p => { await p.locator('.sl').click(); await p.locator('#leadin').getByText('Loading…').waitFor({state: 'detached'}); await p.locator('#leadin > *').first().waitFor(); await calm(p) };
+// stateFits measures that the state is at most half of the screen, and one line while it is closed; that something of the conversation stays, and that no step of the list stands on the page twice.
+const stateFits = async (p, on) => {
+  const [high, line, open, log, all] = await p.evaluate(() => { const h = q => document.querySelector(q)?.getBoundingClientRect().height || 0; return [h('#leadstate'), h('.sl'), document.querySelector('.sl').getAttribute('aria-expanded') === 'true', h('#log'), innerHeight] });
+  if (line > 45 || (open ? high > all / 2 : high > 46)) throw new Error(`the state is ${high} high, with a line of ${line}, on a screen of ${all}`); if (log < 90) throw new Error(`of the conversation ${log} is left`);
+  const twice = await p.evaluate(() => (rowOf(ses.id).tasks || []).map(t => t.text).filter(t => [...$('main').querySelectorAll('.s > .t')].filter(e => e.checkVisibility() && e.textContent === t).length > 1)); if (twice.length) throw new Error('on the page twice: ' + twice);
+};
+const lineIs = async (p, want) => { const is = await p.locator('.sl').evaluate(e => [...e.children].map(c => c.textContent).filter(Boolean).join(' | ')); if (is !== want) throw new Error(`the line says “${is}”, not “${want}”`) };
+const keptItem = (p, text) => p.locator('#leadin .kept', {hasText: text}), stateKey = (p, name) => p.locator('#leadin').getByRole('button', {name, exact: true});
+// newState is a change of the state, as the server tells it: steps, the row, and what it gives when it is asked.
+const newState = (p, got, keeps, row, ...steps) => p.evaluate(([got, keeps, row, steps, at]) => {
+  const s = rowOf('s1'); if (got) window.leadNow = {...window.leadNow, ...got}; if (steps.length) on.steps({session: 's1', events: steps.map(([kind, more], i) => ({seq: ses.last + 1 + i, at, kind, ...more}))}); on.session({...s, ...row, keeps: {...s.keeps, ...keeps}});
+}, [got, keeps, row, steps, NOW]);
 const leadTalk = [['user', {text: 'Make the order button work on small screens'}], ['text', {text: 'I start with the cause.'}], ['done', {ms: 9000}],
   ['user', {from: 's2', by: 'Workmate', text: 'This comes from Workmate, not from the user. A session that you gave work has ended its turn:\ns2 "Write a file hello.txt"\n\nThe button has a fixed width in cart.css.'}], ['text', {text: 'That is the cause.'}], ['user', {from: 'gone', by: 'Workmate', text: 'It is done.'}]];
 // A coordinator of the folder of all clients, with threads in the folders in it.
@@ -3622,6 +3646,100 @@ const states = {
   }},
   // No card for a session that a lead started, also if the page hears only later what kind it is. A coordinator keeps them.
   'under-no-cards': {...team(), talk: crewTalk, act: async p => { if (await p.locator('#log .th').count()) throw new Error('a lead shows a card'); await p.evaluate(() => { const s = rowOf('m0'); on.session({...s, role: ''}) }); await calm(p); if (await p.locator('.block .team').count()) throw new Error('an ordinary session has the line'); await p.evaluate(() => { const s = rowOf('m0'); on.session({...s, role: 'manager'}) }); if (await p.locator('#log .th').count()) throw new Error('a lead shows a card'); await p.evaluate(() => setFocus(false)); await calm(p) }},
+  // ---- The state of a lead ----
+  'lead-state-closed': keptLead({shut: true, act: async p => { await lineIs(p, 'State | 2 decided · 1 dead end | 11:30'); if (await p.evaluate(() => window.leadReads)) throw new Error('it reads what nobody opened') }}),
+  'lead-state-closed-none': keptLead({shut: true, keeps: {n: 0, at: 0, decided: 0, avoid: 0, after: 0}, act: p => lineIs(p, 'State | nothing decided yet')}),
+  // An older server, or a session that is no lead, has none.
+  'lead-state-not': {at: 's/s1', data: aLead(), act: async p => { await calm(p); if (await p.locator('#leadstate').isVisible()) throw new Error('there is a state') }},
+  'lead-state-open': keptLead({act: async p => {
+    await says(p, '#leadin', 'Asked your words', ASKS[0], '09:02', '10:15 · the newest counts', 'Steps 2 of 5 done. See them under the conversation', 'Decided by the lead', 'Why: Else nobody can order anything because of one thing. · 11:30', 'Do not do again', 'After that');
+    const heads = await p.locator('#leadin h3').allTextContents(); if (heads.join() !== 'Asked,Steps,Decided,Do not do again,After that') throw new Error('the parts are ' + heads);
+    if (await p.locator('#leadin .new').count()) throw new Error('something is new the first time'); await p.keyboard.press('Escape'); await lineIs(p, 'State | 2 decided · 1 dead end | 11:30'); if (!await p.evaluate(() => document.activeElement.matches('.sl[aria-expanded=false]'))) throw new Error('Escape does not close it, or the focus is gone'); await opensState(p);
+  }}),
+  'lead-state-keys': keptLead({shut: true, on: 'window', act: async p => { // all of it with the keys
+    await p.locator('.sl').focus(); await p.keyboard.press('Enter'); await keptItem(p, 'The price is').waitFor(); for (let i = 0; i < 9 && !(await p.evaluate(() => document.activeElement.textContent)).startsWith('The price is'); i++) await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter'); await p.keyboard.press('Tab'); if (await p.evaluate(() => document.activeElement.textContent) !== 'Not right') throw new Error('the keys do not reach the button'); await p.keyboard.press('Enter'); await stateKey(p, 'Counts after all').waitFor(); await says(p, '#leadin', 'Struck out by desktop.'); if (await p.evaluate(() => document.activeElement.textContent) !== 'Counts after all') throw new Error('the focus is gone');
+  }}),
+  'lead-state-empty': keptLead({keeps: {n: 1, at: 0, decided: 0, avoid: 0, after: 0}, row: {tasks: undefined, list: undefined}, got: {n: 1, asked: [askedAt(1, 5, ASKS[0])], lines: []}, talk: keptTalk.slice(0, 2), act: async p => { await says(p, '#leadin', ASKS[0], 'Decisions, and what did not work, come here once the lead writes them down.'); if (/counts|Steps|Decided/.test(await p.locator('#leadin').innerText())) throw new Error('it says more than there is') }}),
+  // All parts full: a long message, a word without a space, and more lines than show at first.
+  'lead-state-long': keptLead({row: {title: long, tasks: fourteen()}, keeps: {decided: 1000, avoid: 1000, held: 0}, got: {asked: [askedAt(1, 4000, `${long}, and ${long}. `.repeat(6), {cut: true, files: ['a-sketch.png', oneWord]}), ...[...Array(5)].map((_, i) => askedAt(20 + i, 90 - i, i === 4 ? '' : `Message ${i}. ${oneWord}`, {led: i === 3, files: i === 4 ? ['only-a-file.pdf'] : undefined}))],
+    lines: [...Array(9)].flatMap((_, i) => [keptLine(40 - i * 2, 'decided', 40 + i, i ? `Decision ${i}. ${long}` : `The address is https://shop.example/orders/again/${oneWord.repeat(3)}`, long), keptLine(39 - i * 2, 'avoid', 40 + i, `Dead end ${i}. ${oneWord}`, i ? 'It took eleven seconds.' : 'x\u202ey')])}, act: async p => {
+    await says(p, '#leadin', 'Show 3 more messages', 'only-a-file.pdf', 'from the session that leads it', 'Show 6 older', 'x U+202E y', 'there is more in the message'); if (/Message [012]|your words/.test(await p.locator('#leadin').innerText())) throw new Error('it shows too much');
+    await stateKey(p, 'Show 3 more messages').click(); await says(p, '#leadin', 'Message 0.', 'Message 2.'); if (!(await p.evaluate(() => document.activeElement.textContent)).startsWith('Message 0.')) throw new Error('the focus does not go on'); await stateKey(p, 'Show 6 older').first().click(); await says(p, '#leadin', 'Decision 8.'); if (/Dead end 5/.test(await p.locator('#leadin').innerText())) throw new Error('it opens both');
+    const [name, wide] = await p.locator('.sl').evaluate(e => [e.textContent, e.scrollWidth - e.clientWidth]); if (wide > 1) throw new Error('the line does not fit: ' + name); await p.locator('#leadin').evaluate(e => { e.scrollTop = e.querySelector('.older').offsetTop - e.offsetTop - 200 });
+  }}),
+  // It changed since it was open here: the line says so, and in it stands which lines are new.
+  'lead-state-changed': keptLead({act: async p => {
+    await p.locator('.sl').click(); await newState(p, {n: 44, lines: [keptLine(6, 'decided', 0, 'The button is also there for an order that was sent back.', 'Just then somebody wants it again, in another size.'), ...keptLines()]}, {n: 44, at: NOW, decided: 3}); await lineIs(p, 'State | 3 decided · 1 dead end | new | 12:00');
+    await opensState(p); await p.locator('#leadin .new').first().waitFor(); const now = await p.locator('#leadin .new').allTextContents(); if (now.length !== 1 || !now[0].startsWith('The button is also')) throw new Error('new are: ' + now); await lineIs(p, 'State | 3 decided · 1 dead end | 12:00');
+    // One that comes in while it is open shows at once, and what is read stays in its place.
+    const spot = () => keptItem(p, 'Copy the old order').evaluate(e => e.getBoundingClientRect().top); await p.locator('#leadin').evaluate(e => { e.scrollTop = e.scrollHeight }); const was = await spot(); await newState(p, {n: 45, asked: [...keptState().asked, askedAt(60, 0, 'And also for a gift.')]}, {n: 45}); await p.locator('#leadin', {hasText: 'And also for a gift.'}).waitFor(); if (Math.abs(await spot() - was) > 1) throw new Error('what is read in it moves'); await p.locator('#leadin').evaluate(e => { e.scrollTop = 0 });
+  }}),
+  'lead-state-line-open': keptLead({act: async p => { await keptItem(p, 'The price is').click(); await stateKey(p, 'Not right').waitFor(); if (await stateKey(p, 'Go to the message').count()) throw new Error('a line of the lead has no message'); if (await p.evaluate(() => { const r = document.querySelector('.sa').getBoundingClientRect(), l = $('leadin').getBoundingClientRect(); return r.bottom > l.bottom + 1 })) throw new Error('its buttons are out of sight') }}),
+  'lead-state-asked-open': keptLead({act: async p => { await keptItem(p, ASKS[0]).click(); await stateKey(p, 'Go to the message').waitFor(); await stateKey(p, 'Does not count any more').waitFor() }}),
+  // To the words in the conversation: also far back, in more than one read, and on a phone the state gives way.
+  'lead-state-go-to': keptLead({page: 60, got: {asked: [askedAt(1, 178, ASKS[0])]}, talk: [...keptTalk, ['done', {ms: 9000}], ...much], act: async (p, on) => {
+    if (await p.evaluate(() => ses.first) < 2) throw new Error('all of it is there already'); await keptItem(p, ASKS[0]).click(); await stateKey(p, 'Go to the message').click(); await p.locator('#log .u.hit').waitFor(); await atTop(p, ASKS[0]);
+    if (!await p.evaluate(() => document.activeElement.matches('#log > .u'))) throw new Error('the message has no focus'); if (await p.locator('.sl').getAttribute('aria-expanded') !== String(on === 'window')) throw new Error('on a phone it closes, and in a window it stays');
+  }}),
+  'lead-state-struck': keptLead({act: async (p, on) => {
+    await keptItem(p, 'The price is').click(); await stateKey(p, 'Not right').click(); const by = on === 'phone' ? 'phone' : 'desktop'; await stateKey(p, 'Counts after all').waitFor(); await says(p, '#leadin', `Struck out by ${by}. It does not get this back.`); if (await p.evaluate(() => window.leadPosts.join()) !== 'strike {"id":"k1","off":true}') throw new Error('sent: ' + await p.evaluate(() => window.leadPosts));
+    if (!/line-through/.test(await keptItem(p, 'The price is').locator('.said').evaluate(e => getComputedStyle(e).textDecorationLine))) throw new Error('it is not struck through');
+    await newState(p, {n: 50, lines: keptLines().map(x => x.id === 'k1' ? {...x, off: by} : x)}, {n: 50, decided: 1}, {}, ['struck', {id: 'k1', ok: true, by, text: 'The price is the one of now, not the one of then.'}], ['user', {id: 'z1', pressed: 'struck', by, text: 'SECRET words for the lead'}]);
+    await says(p, '#log', 'You struck out: The price is the one of now'); if (/SECRET/.test(await p.locator('main').innerText())) throw new Error('the message to the lead shows'); await stateKey(p, 'Counts after all').waitFor(); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'strike/k1') throw new Error('the focus is gone'); await toEndOf(p);
+  }}),
+  'lead-state-struck-asked': keptLead({got: {asked: [askedAt(1, 178, ASKS[0]), askedAt(3, 105, ASKS[1], {off: 'laptop'})]}, act: async p => { await says(p, '#leadin', 'Struck out by laptop. It does not get this back.'); if (/counts/.test(await p.locator('#leadin').innerText())) throw new Error('one message alone needs no mark') }}),
+  'lead-state-taken-back': keptLead({got: {lines: keptLines().map(x => x.id === 'k3' ? {...x, off: 'laptop'} : x)}, act: async p => {
+    await keptItem(p, 'Copy the old').click(); await stateKey(p, 'Counts after all').click(); await stateKey(p, 'Not right').waitFor(); if (await p.evaluate(() => window.leadPosts.join()) !== 'strike {"id":"k3","off":false}') throw new Error('sent: ' + await p.evaluate(() => window.leadPosts));
+    await newState(p, {n: 51, lines: keptLines()}, {n: 51}, {}, ['struck', {id: 'k3', by: 'laptop', text: 'Copy the old order as a new one.'}]); await says(p, '#log', 'Counts again: Copy the old order as a new one. · laptop'); await p.locator('#leadin .off').waitFor({state: 'detached'}); if (await p.locator('#leadin .off').count()) throw new Error('it is still struck out'); await toEndOf(p);
+  }}),
+  // Another line took its place, so there is nothing to press.
+  'lead-state-over': keptLead({got: {lines: [...keptLines(), keptLine(0, 'decided', 90, 'The price is the one of then.', 'So it was agreed.', {off: 'phone', over: true})]}, act: async p => { await says(p, '#leadin', 'Struck out by phone. Another line took its place.'); await p.locator('#leadin .off').click(); if (await p.locator('.sa').count() || await p.locator('#leadin button.off').count()) throw new Error('it can be pressed'); await p.locator('#leadin .off').scrollIntoViewIfNeeded() }}),
+  'lead-state-strike-fails': keptLead({act: async p => { await p.evaluate(() => { window.leadNo = [409, 'another line took its place'] }); await keptItem(p, 'The price is').click(); await stateKey(p, 'Not right').click(); await p.locator('#leadin [role=alert]', {hasText: 'Another line took its place.'}).waitFor(); if (await p.locator('#leadin .off').count()) throw new Error('it is struck out all the same'); await stateKey(p, 'Not right').click({trial: true}) }}),
+  // It comes by itself, with the clock of the page, and goes when the lead wrote something down.
+  'lead-state-late': keptLead({keeps: {since: NOW - 44.5 * MIN}, act: async p => {
+    await lineIs(p, 'State | 2 decided · 1 dead end | 11:30'); await p.clock.setFixedTime(NOW + 3 * MIN); await p.locator('.sl .bad', {hasText: 'out of date'}).waitFor(); await says(p, '#leadin', 'The state is out of date', 'The lead worked on for 47m without writing anything down.'); await stateKey(p, 'Ask it to bring this up to date').waitFor();
+  }}),
+  'lead-state-late-closed': keptLead({shut: true, keeps: {since: NOW - 100 * MIN}, act: async p => { await lineIs(p, 'State | out of date | 11:30'); for (const row of [{state: 'idle'}, {state: 'running', parked: true}]) { await newState(p, null, {}, row); await lineIs(p, 'State | 2 decided · 1 dead end | 11:30') } await newState(p, null, {}, {parked: undefined}); await lineIs(p, 'State | out of date | 11:30') }}),
+  'lead-state-late-asked': keptLead({keeps: {since: NOW - 47 * MIN}, act: async (p, on) => {
+    await stateKey(p, 'Ask it to bring this up to date').click(); const b = stateKey(p, 'Asked, for after its step of now'); await b.waitFor(); if (await b.isEnabled() || await p.evaluate(() => window.leadPosts.join()) !== 'keep {}') throw new Error('it can be asked twice, or it is not asked: ' + await p.evaluate(() => window.leadPosts));
+    await newState(p, null, {}, {unread: [{id: 'z2', seq: 90, at: NOW}]}, ['user', {id: 'z2', seq: 90, pressed: 'keep', by: on === 'phone' ? 'phone' : 'desktop', text: 'SECRET words for the lead'}]); await says(p, '#log', 'You asked it to bring its state up to date'); if (/SECRET|not sent yet/i.test(await p.locator('main').innerText()) || await p.locator('.wm').isVisible()) throw new Error('it shows as a message'); await toEndOf(p);
+  }}),
+  // The page was opened after that: the conversation knows that it was asked, and by whom.
+  'lead-state-late-asked-before': keptLead({keeps: {since: NOW - 47 * MIN}, talk: [...keptTalk, ['user', {id: 'z2', pressed: 'keep', by: 'laptop', text: 'SECRET'}]], act: async p => { await stateKey(p, 'Asked, for after its step of now').waitFor(); await says(p, '#log', 'You asked it to bring its state up to date · laptop') }}),
+  'lead-state-late-rests': keptLead({keeps: {since: NOW - 47 * MIN}, act: async p => { await p.evaluate(() => { window.leadNo = [409, 'it is not at work now, so it does not hear this'] }); await stateKey(p, 'Ask it to bring this up to date').click(); await p.locator('#leadin [role=alert]', {hasText: 'It is not at work now, so it does not hear this.'}).waitFor(); await stateKey(p, 'Ask it to bring this up to date').click({trial: true}) }}),
+  // Not saved goes before out of date.
+  'lead-state-held': keptLead({keeps: {since: NOW - 47 * MIN, held: 2}, got: {held: [{part: 'decided', text: 'The button is also there for an order that was sent back.', why: 'x'}, {part: 'avoid', text: 'Load the list twice.'}], list: true}, act: async p => {
+    await lineIs(p, 'State | ✕ not saved | 11:30'); await says(p, '#leadin', 'The last changes are not saved', 'only the server holds them: if it stops before that, they are gone', 'Decided: The button is also there', 'Do not do again: Load the list twice.', 'The list of steps'); if (/out of date/.test(await p.locator('#leadstate').innerText())) throw new Error('it says both');
+  }}),
+  'lead-state-held-saved': keptLead({keeps: {held: 1}, got: {held: [{part: 'avoid', text: 'Load the list twice.'}]}, act: async p => {
+    await p.evaluate(() => { window.leadNo = 'wait' }); await stateKey(p, 'Try again now').click(); const b = stateKey(p, 'Trying…'); await b.waitFor(); if (await b.isEnabled()) throw new Error('it can go twice'); await p.evaluate(() => { window.leadNo = null; window.leadGo() });
+    await newState(p, {n: 52, held: [], lines: [keptLine(7, 'avoid', 0, 'Load the list twice.'), ...keptLines()]}, {n: 52, held: 0, avoid: 2, at: NOW}); await p.locator('#leadin .sbox').waitFor({state: 'detached'}); await lineIs(p, 'State | 2 decided · 2 dead ends | 12:00'); await keptItem(p, 'Load the list twice.').waitFor(); if (await p.evaluate(() => document.activeElement === document.body)) throw new Error('the focus is gone');
+  }}),
+  'lead-state-save-fails': keptLead({keeps: {held: 1}, got: {held: [{part: 'avoid', text: 'Load the list twice.'}]}, act: async p => { await p.evaluate(() => { window.leadNo = [507, 'the disk with the data of Workmate is full'] }); await stateKey(p, 'Try again now').click(); await p.locator('#leadin .sbox [role=alert]', {hasText: 'The disk with the data of Workmate is full.'}).waitFor(); await stateKey(p, 'Try again now').click({trial: true}) }}),
+  // The steps stand in one place: in the block, or here if there is none, also when that comes and goes.
+  'lead-state-steps': keptLead({row: {list: {id: 9, shut: true}}, act: async p => {
+    const here = async want => { await calm(p); const n = await p.locator('#leadin .s').count(); if (n !== want) throw new Error(`${n} steps stand in the state, not ${want}`); await stateFits(p) }; await here(5); await says(p, '#leadin', 'Steps 2 of 5 done', 'busy The button in the list');
+    await newState(p, null, {}, {list: {id: 9}}); await p.locator('#log > .block').waitFor(); await here(0); await stateKey(p, '2 of 5 done. See them under the conversation ↓').click(); if (!await p.evaluate(() => document.activeElement.matches('.block'))) throw new Error('it does not go to the block');
+    await newState(p, null, {}, {tasks: keptSteps().slice(0, 1)}); if (await p.locator('.sl').getAttribute('aria-expanded') === 'false') await opensState(p); await here(1); await newState(p, null, {}, {tasks: keptSteps(), list: {id: 9, shut: true}}); await here(5); await p.locator('#leadin [data-k="h/Steps"]').evaluate(e => { $('leadin').scrollTop = e.offsetTop - $('leadin').offsetTop });
+  }}),
+  // One line stays of a list above the message that came after it. Once somebody opens that, the state points there.
+  'lead-state-steps-old': keptLead({row: {list: {id: 9, shut: true}}, talk: [...keptTalk, ['done', {ms: 9000}], ['user', {id: 'u3', text: 'And now for gifts.', by: 'phone', closes: {id: 9, tasks: keptSteps()}}], ['text', {text: 'I look at that.'}]], act: async p => {
+    if (await p.locator('#leadin .s').count() !== 5) throw new Error('the steps are not in the state'); await p.locator('#log .old').click(); await calm(p); if (await p.locator('#leadin .s').count()) throw new Error('they stand there twice'); await stateFits(p); await stateKey(p, '2 of 5 done. See them in the conversation ↓').click(); if (!await p.evaluate(() => document.activeElement.matches('.old'))) throw new Error('it does not go there'); await p.locator('#log .old').click(); await calm(p);
+  }}),
+  'lead-state-fails': keptLead({got: 'the conversation could not be read now', shut: true, act: async p => {
+    await p.locator('.sl').click(); await stateKey(p, 'Try again').waitFor(); await says(p, '#leadin', 'The state cannot be read now', 'The conversation could not be read now.'); if (await p.evaluate(() => window.leadReads) !== 1) throw new Error('it goes on asking'); await p.evaluate(x => { window.leadNow = x }, keptState()); await stateKey(p, 'Try again').click(); await keptItem(p, ASKS[0]).waitFor();
+    await p.evaluate(() => { window.leadBad = true }); await newState(p, null, {n: 60}); await stateKey(p, 'Try again').waitFor(); await says(p, '#leadin', 'This can be older', ASKS[0]);
+  }}),
+  // An answer for a session that is not open any more does nothing, and what is typed on a phone gets the room.
+  'lead-state-leaves': keptLead({shut: true, act: async (p, on) => {
+    await p.evaluate(() => { window.leadWaits = true }); await p.locator('.sl').click(); await p.locator('#leadin').getByText('Loading…').waitFor(); await p.evaluate(() => go('s/s2')); await p.locator('main h2', {hasText: 'Write a file'}).waitFor(); await p.evaluate(() => window.leadGo()); await calm(p); if (await p.locator('#leadstate').isVisible() || await p.locator('#leadin').count()) throw new Error('it is drawn in another session');
+    await p.evaluate(() => { window.leadWaits = false; go('s/s1') }); await p.locator('.sl').waitFor(); await opensState(p); await p.getByLabel('Message', {exact: true}).focus(); await calm(p); if (await p.locator('.sl').getAttribute('aria-expanded') !== String(on === 'window')) throw new Error('on a phone it gives way to who types, and in a window it stays');
+  }}),
+  'lead-state-talk': keptLead({shut: true, talk: [...keptTalk, ['struck', {id: 'm1', ok: true, by: 'laptop', text: long + ' ' + oneWord}], ['user', {id: 'z1', pressed: 'struck', by: 'laptop', text: 'SECRET'}], ...tool('y1', 'Read', 'cart.js', true), ['struck', {id: 'm1', by: 'phone', text: '<b>Put</b> the button in the list'}], ['user', {id: 'z2', pressed: 'keep', by: 'phone', text: 'SECRET'}], ['text', {text: 'I wrote it down.'}]], act: async (p, on) => {
+    const is = await p.locator('#log > .struck').allTextContents(), away = on === 'phone' ? '' : ' · phone', want = [`You struck out: ${long} ${oneWord} · laptop`, 'Counts again: <b>Put</b> the button in the list' + away, 'You asked it to bring its state up to date' + away]; if (is.join('\n') !== want.join('\n')) throw new Error('the lines are ' + is.join(' | ')); if (/SECRET/.test(await p.locator('main').innerText())) throw new Error('what the lead gets shows');
+  }}),
+  'lead-state-given-back': keptLead({shut: true, talk: [...keptTalk, ['compacted', {ok: true, auto: true, before: 367000, after: 31000}], ['gaveback', {ok: true, more: 1, text: 'This comes from Workmate.\n\nYour state, last brought up to date at 11:30 UTC:\nSteps: 2 of 5 done'}], ['gaveback', {ok: true, text: askedShort}], ['text', {text: 'I go on with the button.'}]], act: async p => { await says(p, '#log', 'The state was given back · with 1 later message', 'Your question was given back') }}),
   // After the next message one line stays of it, right above that message.
   'steps-old': {...stepped([], {list: {id: 4, shut: true}, now: doing(1, 'Read', 'cart.js', 9)}, ...oldEnd, ['user', {id: 'm2', text: 'Do the same for the cart.', closes: shutFive}], ['text', {text: 'I measure first.'}]), act: async p => {
     await oldsAre(p, 'Steps: 5 of 5 done > Do the same for the cart.'); if (await p.locator('.block').count()) throw new Error('the block is there too');
@@ -7298,7 +7416,7 @@ function rules([touch, old]) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .kept, .cap, .spine, summary, .m, .i, .ln > button, .pr, .tls button';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .kept, .sl, .cap, .spine, summary, .m, .i, .ln > button, .pr, .tls button';
   if (touch) for (const e of all) if (box(e.matches('input[type=checkbox]') && e.closest('label') || e).height < 43.5) // a tap on its label ticks it too
     bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
@@ -7326,7 +7444,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools}) {
+function stand({lead, waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -7459,6 +7577,15 @@ function stand({waits, held = [], choices, replies = true, starts, update, here,
       return what === 'stop' && q.below && !old ? answer({left}) : new Response(null, {status: 204});
     }
     if (/\/here$/.test(at)) { (window.heres ||= []).push(at.split('/')[3]); return new Response(null, {status: 204}) }
+    // The state of a lead. leadNow is what the server has, leadPosts what was pressed, and leadNo what goes wrong with that.
+    if (/\/state$/.test(at)) {
+      window.leadReads = (window.leadReads || 0) + 1; const now = window.leadNow ??= lead; if (window.leadWaits) await new Promise(r => { window.leadGo = r });
+      return typeof now === 'string' || window.leadBad ? new Response(window.leadBad ? 'not now' : now, {status: 500}) : answer(now || {asked: [], lines: []});
+    }
+    if (/\/state\/(strike|keep|save)$/.test(at)) {
+      (window.leadPosts ||= []).push(at.split('/')[5] + ' ' + (opts.body || '')); if (window.leadNo === 'wait') await new Promise(r => { window.leadGo = r }); const no = window.leadNo;
+      return no ? new Response(no[1], {status: no[0]}) : new Response(null, {status: 204});
+    }
     if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
     // A start that waits for its folder. What a page sends stands in sent, and the words of the window in yeses.
     window.arrivalNow = (more, w) => { ways ||= {}; if (more) ways.g1 = {...ways.g1, ...w, problem: w.problem, ...more}; else delete ways.g1 };

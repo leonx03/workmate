@@ -57,6 +57,16 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .block.hot{border-color:var(--hott)}.team p{margin:0;padding:4px 0;font-size:13px;overflow-wrap:anywhere}.team .s>button.t{min-height:0;padding-top:6px}.team .s:has(>button.t)>.ring{align-self:start;margin-top:7px}.team+.team,.block>:not(.team)+.team{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}
 .block .unfold{display:flex;gap:10px;width:100%;min-height:32px;align-items:center;font-size:13px;color:var(--dim)}.block .unfold::before{content:"▸";width:18px;text-align:center;flex:none}.block .unfold[aria-expanded=true]::before{content:"▾"}.block .unfold:hover{color:var(--ink)}.block .unfold.hot{color:var(--hott);font-weight:650}.block .unfold>span{min-width:0;overflow-wrap:anywhere}
 .s>button.t{text-align:start;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;min-height:28px}.s.done>button.t{text-decoration:line-through underline}.s>button.t:hover{text-decoration-color:currentcolor}.s:has(>button.t){align-items:center}.block li:has(>.unfold)+.s:has(>button.t){margin-top:4px}.s:has(>button.t)>.ring{align-self:center;margin:0}
+/* The state of a lead, above its conversation: one quiet line, and open at most half of the screen. */
+#leadstate{flex:0 1 auto;display:flex;flex-direction:column;min-height:44px;max-height:min(40vh,560px);border-bottom:1px solid var(--line)}#leadstate.open{min-height:min(164px,30vh)}#leadstate.open~#log{min-height:120px}
+.sl{flex:none;display:flex;align-items:center;gap:1ch;width:100%;min-height:44px;padding:4px var(--edge);white-space:nowrap}.sl:hover{background:var(--side)}.sl:focus-visible{outline-offset:-2px}.sl::before{content:"▸";width:1ch;flex:none}.sl[aria-expanded=true]::before{content:"▾"}
+.sl b{flex:none;font-weight:650}.sl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dim)}.sl .bad{color:var(--hott);font-weight:650}.sl i{flex:none;font-style:normal;background:var(--z);color:var(--on);padding:0 8px;font-size:13px;font-weight:650}.sl time{flex:none;font-size:13px;color:var(--dim)}
+#leadin{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;padding:0 var(--edge) 14px;font-size:14px;outline-offset:-2px;background:linear-gradient(#0000,var(--bg) 60%) 0 100%/100% 44px no-repeat local,linear-gradient(#0000,var(--line)) 0 100%/100% 22px no-repeat}#leadin>*{max-width:var(--w)}
+.sh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:16px 0 4px}.sh:first-child{padding-top:4px}.sh h3{font-size:14px;font-weight:650;margin:0}.sh span{text-align:right}
+#leadin .kept small{margin-top:2px;overflow-wrap:anywhere}#leadin button.kept:focus-visible{outline-offset:-2px}#leadin button.kept:hover .said{text-decoration:underline;text-underline-offset:3px}.kept .own{font-weight:650}#leadin .kept.off .said{text-decoration:line-through;color:var(--dim)}.kept.new{box-shadow:inset 3px 0 var(--z);padding-left:12px}.four{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.kept.older{font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.kept.older:hover{color:var(--ink)}.sa{padding:0 0 12px}.sa .ops{margin-top:4px}.sa .bad{margin-top:8px;overflow-wrap:anywhere}#leadin ul{margin:0;padding:0;list-style:none}
+.sbox{padding:10px 14px;border-left:3px solid var(--hott);background:var(--side);margin:4px 0 8px;overflow-wrap:anywhere}.sbox p{margin-top:4px}#leadin .sbox ul{margin-top:6px;padding-left:20px;list-style:disc}
+#log>.hit{outline:2px solid var(--ink);outline-offset:-2px}.struck{font-size:13px;color:var(--dim)}
 /* What stays of it above the message that came after it: one line. */
 .old{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.old::before{content:"▸"}.old[aria-expanded=true]::before{content:"▾"}.old::after{content:"";flex:1;border-top:1px solid var(--line)}.old:hover{color:var(--ink)}
 @media(pointer:coarse),(max-width:700px){.block .unfold,.s>button.t,.old{min-height:44px}.team .s>button.t{padding-top:25px}.team .s:has(>button.t)>.ring{margin-top:26px}.team p+ul>.s:first-child>button.t{min-height:44px}}
@@ -330,6 +340,7 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
    conversation; the sizes go by the height that is left, so also with the keyboard up. */
 @media(max-width:700px){main{container:page/size;overflow-y:auto}
 #head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
+#leadstate{max-height:46cqh}#leadstate.open{flex-shrink:100000;min-height:min(164px,30cqh)}#leadstate.open~#log{flex-basis:16cqh;min-height:0}
 body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
 main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.turnon){min-height:44px;overflow-y:auto}main:has(>div>.turnon) #log{flex-shrink:50}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>:is(#fill,.turnon){max-height:none}
 #head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
@@ -1573,7 +1584,7 @@ function drawOlds(s) {
   }
 }
 function oldList(id) {
-  const b = el('button', {class: 'old', onclick: () => { const now = ses.olds.get(id); now.open = !now.open; keeps(d.fill) }}), d = el('div', {}, b);
+  const b = el('button', {class: 'old', onclick: () => { const now = ses.olds.get(id); now.open = !now.open; keeps(() => { d.fill(); drawState() }) }}), d = el('div', {}, b);
   d.fill = () => {
     const x = ses.olds.get(id); if (!x) return; b.setAttribute('aria-expanded', String(!!x.open)); const says = `Steps: ${x.tasks.filter(t => t.state === 'done').length} of ${x.tasks.length} done`; if (b.textContent !== says) b.textContent = says;
     b.nextSibling?.remove(); if (x.open) d.append(el('div', {class: 'block'}, el('ul', {'aria-label': 'Steps'}, ...x.tasks.map((t, i) => stepRow({...t, key: i, still: true, since: 0, note: t.state === 'busy' ? '' : t.note})))));
@@ -1590,6 +1601,107 @@ function toSteps() {
   const box = ses?.block, s = ses && rowOf(ses.id); if (!s || !box?.isConnected || !hasSteps(s)) return false;
   openIn(s).wide = true; keeps(() => drawSteps(s)); toEnd($('log')); box.scrollIntoView({block: 'nearest'}); box.focus({preventScroll: true}); return true;
 }
+// ---- The state of a lead ----
+// What a lead keeps outside its conversation stands above that: what was asked, its steps, and the lines
+// that it wrote down. The row says how it is (Session.keeps), and the words are only read while it is open.
+const PARTS_KEPT = [['decided', 'Decided'], ['avoid', 'Do not do again'], ['after', 'After that']], SILENT = 45 * 6e4;
+// stateIs says what is wrong with it: not stored, or nothing was written down for too long while the lead worked.
+const stateIs = s => s?.keeps?.held ? 'held' : s?.state === 'running' && !s.parked && atWork(s) && s.keeps?.since && Date.now() - s.keeps.since > SILENT ? 'late' : '';
+const redoState = () => moves(() => keeps(() => drawState()));
+function openState(on) { const st = ses.st; st.open = on; st.acted = st.wrong = null; st.mark = load('states', {})[ses.id]?.[1]; redoState() }
+function shutState() { const st = ses?.st; if (!st?.open) return false; const inside = st.box.contains(document.activeElement); openState(false); if (inside) st.box.firstChild.focus({preventScroll: true}); return true }
+// stepsAt gives the way to the steps, if they stand in the conversation: in the block, or in the line of
+// an older list that somebody opened. Without one the state draws them itself, so they never stand there twice.
+function stepsAt(s) {
+  const old = s.list && ses.olds.get(s.list.id); if (listNowOf(s)[0].length && ses.block?.isConnected) return toSteps;
+  return old?.open && old.d?.isConnected ? () => { keeps(() => { ses.aim = old.d }); old.d.firstChild.focus({preventScroll: true}) } : null;
+}
+function drawState(s = ses && rowOf(ses.id)) {
+  const st = ses?.st, k = s?.role === LEAD && s.keeps; if (!st) return;
+  st.box.hidden = !k; if (!k) return;
+  const is = st.is = stateIs(s), seen = load('states', {})[s.id], fresh = !st.open && !!seen && (k.n || 0) > seen[0], got = st.got;
+  const sum = [k.decided && k.decided + ' decided', k.avoid && many(k.avoid, 'dead end')].filter(Boolean).join(' · ') || 'nothing decided yet';
+  st.box.classList.toggle('open', st.open);
+  mend(st.box, [el('button', {class: 'sl', 'data-k': 'line', 'aria-expanded': String(st.open), 'aria-controls': 'leadin', onclick: () => openState(!ses.st.open)}, el('b', {}, 'State'), is ? el('span', {class: 'bad'}, is === 'held' ? '✕ not saved' : 'out of date') : el('span', {}, sum),
+    fresh ? el('i', {}, 'new') : '', k.at ? el('time', {}, dayTime(k.at)) : ''), st.open && st.inn]);
+  if (!st.open) return;
+  const last = Math.max(0, ...(got?.lines || []).map(numberOf)); if (got) { st.mark ??= last; const now = [got.n || 0, last]; if (now.join() !== seen?.join()) keep('states', {...load('states', {}), [s.id]: now}) }
+  // What somebody reads in it stays in its place too, when something above that comes or goes.
+  const inn = st.inn, y = e => e.getBoundingClientRect().top - inn.getBoundingClientRect().top, on = inn.scrollTop > 0 && [...inn.children].find(e => y(e) + e.offsetHeight > 0), was = on && y(on), held = inn.contains(document.activeElement);
+  mend(inn, [stateNote(s, is), st.fail ? el('div', {class: 'sbox', role: 'alert', 'data-k': 'fail'}, el('b', {}, got ? 'This can be older' : 'The state cannot be read now'), el('p', {}, sentence(st.fail)), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'again', onclick: () => { st.key = st.fail = ''; redoState() }}, 'Try again')))
+    : got ? '' : el('p', {class: 'dim', 'data-k': 'wait', role: 'status'}, 'Loading…'), got ? stateParts(s, got) : '']);
+  if (on?.isConnected) inn.scrollTop += y(on) - was;
+  if (held) inState();
+  const key = [k.n, k.held, st.news].join(); if (!st.reading && st.key !== key) readState(key);
+}
+const numberOf = x => +x.id.slice(1) || 0;
+// readState asks for all of it. What changes meanwhile has another key, so that is asked for after it.
+async function readState(key) {
+  const mine = ses, st = mine.st; st.reading = true; st.key = key;
+  try { const r = await call('GET', `/api/sessions/${mine.id}/state`); st.got = {...r, asked: r.asked || [], lines: r.lines || [], held: r.held || []}; st.fail = '' }
+  catch (e) { st.fail = e.status ? e.message : 'the server gave no answer' }
+  st.reading = false; if (ses === mine) redoState();
+}
+// What was pressed can be gone, or was off for a moment. inState gives the focus to it, or else to what it stood in.
+const inState = k => { const b = document.activeElement, {open, inn} = ses?.st || {}; if (open && (b === document.body || k && b === inn)) (k && inn.querySelector(`[data-k="${k}"]:not(:disabled)`) || inn).focus({preventScroll: true}) };
+// stateDoes sends one press at a time. What goes wrong stands beside the button.
+async function stateDoes(k, path, body, then) {
+  const mine = ses, st = mine.st; if (st.busy) return;
+  const had = st.inn.contains(document.activeElement) && document.activeElement.dataset.k;
+  st.busy = k; st.wrong = null; redoState();
+  try { await call('POST', `/api/sessions/${mine.id}/state/${path}`, body); then?.() }
+  catch (e) { st.wrong = {k, text: isLost(e) ? 'The server gave no answer, so it is not known whether this arrived.' : sentence(e.message)}; if (isLost(e)) st.news++ }
+  st.busy = ''; if (ses === mine) { redoState(); if (had) inState(had) }
+}
+const wrongOf = k => ses.st.wrong?.k === k ? el('p', {class: 'bad', role: 'alert'}, ses.st.wrong.text) : '';
+// stateNote says that it is not stored, or out of date, and what can be done about that.
+function stateNote(s, is) {
+  const st = ses.st, k = s.keeps, held = st.got?.held || [], names = Object.fromEntries(PARTS_KEPT), key = (k, name, off) => el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': k, disabled: !!off, onclick: () => stateDoes(k, k, {}, k === 'keep' ? () => { st.asked = Date.now() } : () => { st.news++ })}, name));
+  if (is === 'held') return el('div', {class: 'sbox', role: 'alert', 'data-k': 'note'}, el('b', {}, 'The last changes are not saved'), el('p', {}, 'The work goes on, and Workmate tries again by itself. Until then only the server holds them: if it stops before that, they are gone.'),
+    held.length || st.got?.list ? el('ul', {}, ...held.map(x => el('li', {}, (names[x.part] || 'Line') + ': ', ...honest(x.text))), st.got.list ? el('li', {}, 'The list of steps') : '') : '', wrongOf('save'), key('save', st.busy === 'save' ? 'Trying…' : 'Try again now', st.busy));
+  const asked = st.asked >= k.since;
+  return is && el('div', {class: 'sbox', role: 'status', 'data-k': 'note'}, el('b', {}, 'The state is out of date'), el('p', {}, 'The lead worked on for ', clock(k.since), ' without writing anything down. Your words are right. The steps can be behind, and decisions can be missing.'),
+    wrongOf('keep'), key('keep', asked ? 'Asked, for after its step of now' : 'Ask it to bring this up to date', asked || st.busy));
+}
+const stateHead = (name, by) => el('div', {class: 'sh', 'data-k': 'h/' + name}, el('h3', {}, name), el('span', {class: 'dim sm'}, by));
+function stateParts(s, got) {
+  const st = ses.st, {asked, lines} = got, counts = asked.filter(x => !x.off), led = asked.some(x => x.led), list = s.role === LEAD && s.tasks || [], at = stepsAt(s);
+  const ask = x => stateItem(x, true, [dayTime(x.at), x.led && 'from the session that leads it', x.files?.length && x.text && 'with ' + x.files.join(', '), x.cut && 'there is more in the message', counts.length > 1 && x === counts.at(-1) && 'the newest counts'].filter(Boolean).join(' · '));
+  const all = asked.length < 5 || st.shown.has('asked') ? asked.map(ask) : [ask(asked[0]), olderKey('asked', `Show ${many(asked.length - 3, 'more message')}`, asked[1]), ...asked.slice(-2).map(ask)];
+  const done = `${list.filter(t => t.state === 'done').length} of ${list.length} done`, cut = wasCut(s), turns = !cut && inTurn(s);
+  const steps = !list.length ? '' : at ? [stateHead('Steps', ''), el('button', {class: 'kept', 'data-k': 'steps', onclick: () => { if (PHONE.matches) openState(false); stepsAt(rowOf(ses.id))?.() }}, el('span', {class: 'said'}, `${done}. See them ${at === toSteps ? 'under' : 'in'} the conversation ↓`))]
+    : [stateHead('Steps', done), el('ul', {'data-k': 'list', 'aria-label': 'Steps'}, ...list.map((t, i) => stepRow({...t, key: i, state: t.state === 'busy' && cut ? 'stop' : t.state, note: t.state === 'busy' ? '' : t.note, still: !turns, since: turns && t.state === 'busy' && t.since})))];
+  return [asked.length ? [stateHead('Asked', led ? '' : 'your words'), all] : '', steps,
+    ...PARTS_KEPT.map(([part, name]) => { const of = lines.filter(x => x.part === part), few = of.length > 3 && !st.shown.has(part);
+      return of.length ? [stateHead(name, 'by the lead'), (few ? of.slice(0, 3) : of).map(x => stateItem(x, false, (x.why ? `Why: ${x.why} · ` : '') + dayTime(x.at))), few ? olderKey(part, `Show ${of.length - 3} older`, of[3]) : ''] : '' }),
+    lines.some(x => x.part !== 'after') ? '' : el('p', {class: 'dim sh', 'data-k': 'none'}, 'Decisions, and what did not work, come here once the lead writes them down.')];
+}
+// Of a long list the newest stand there, and the rest is one press away. The focus goes on to the first of those.
+const olderKey = (part, text, first) => el('button', {class: 'kept older', 'data-k': 'older/' + part, onclick: () => { ses.st.shown.add(part); redoState(); ses.st.inn.querySelector(`button[data-k="i/${first.id}"]`)?.focus({preventScroll: true}) }}, text);
+// stateItem is one message or line. A press opens what can be done with it. Who can open the conversation can
+// also write to it, so nobody who sees this lacks those buttons.
+function stateItem(x, own, says) {
+  const st = ses.st, on = st.acted === x.id, text = x.text + (x.cut ? ' …' : '') || (x.files || []).join(', '), long = text.length > 260 || text.split('\n').length > 4;
+  const kids = [el('span', {class: 'said' + (own ? ' own' : '') + (long && !on ? ' four' : '')}, ...honest(text)), el('small', {}, ...honest(x.off ? `Struck out by ${x.off}. ${x.over ? 'Another line took its place.' : 'It does not get this back.'}` : says))];
+  const how = {class: 'kept' + (x.off ? ' off' : '') + (!own && numberOf(x) > st.mark ? ' new' : ''), 'data-k': 'i/' + x.id};
+  if (x.over) return el('div', how, ...kids);
+  const strike = () => stateDoes(x.id, 'strike', {id: x.id, off: !x.off}, () => { // the row and a step say it too, a moment later
+    const now = [...st.got.asked, ...st.got.lines].find(y => y.id === x.id); if (now) now.off = x.off ? '' : me.name || 'you'; $('told').textContent = x.off ? 'It counts again' : 'Struck out' });
+  return [el('button', {...how, 'aria-expanded': String(on), onclick: () => { st.acted = st.acted === x.id ? null : x.id; st.wrong = null; redoState(); const e = st.inn.querySelector('.sa'), low = e && e.getBoundingClientRect().bottom - st.inn.getBoundingClientRect().bottom; if (low > 0) st.inn.scrollTop += low }}, ...kids),
+    on ? el('div', {class: 'sa', 'data-k': 'a/' + x.id}, el('div', {class: 'ops'}, own ? el('button', {class: 'b', 'data-k': 'to/' + x.id, onclick: () => toSaid(x.seq)}, 'Go to the message') : '',
+      el('button', {class: 'b', 'data-k': 'strike/' + x.id, onclick: strike}, x.off ? 'Counts after all' : own ? 'Does not count any more' : 'Not right')), wrongOf(x.id)) : ''];
+}
+// toSaid goes to a message, and reads back to it if it is further up than what is loaded.
+async function toSaid(seq) {
+  const mine = ses, log = $('log'); if (PHONE.matches) openState(false);
+  while (ses === mine && mine.first > seq) if (!await older()) break;
+  const d = ses === mine && ([...mine.own.values()].find(d => d.sent === seq) || [...log.children].find(e => e.at === seq)); if (!d) return;
+  if (!d.checkVisibility()) return note('The agent did not read this yet. It stands above the message box.');
+  keeps(() => { mine.aim = d }); d.tabIndex = -1; d.focus({preventScroll: true}); d.classList.add('hit'); setTimeout(() => d.classList.remove('hit'), 1800);
+}
+// struckLine is what somebody did in the state, in the conversation: struck something out, took that back, or asked for more.
+const struckLine = (e, says) => el('div', {class: 'struck'}, ...honest(says + (e.by && e.by !== me.name ? ' · ' + e.by : '')));
+const ofState = e => e?.kind === 'user' && /^(struck|keep)$/.test(e.pressed);
 function drawThreads(supervisor) {
   const box = $('threads'), spine = $('spinec'); box.hidden = !supervisor;
   if (!supervisor) { box.dataset.of = ''; return box.classList.remove('thin') }
@@ -2077,7 +2189,10 @@ function step(e) {
   case 'told': ses.cut = after; return toldMark(e);
   case 'showed': ses.cut = after; return showedMark(e);
   case 'choice': ses.cut = after; return choiceMark(e);
+  case 'struck': ses.cut = after; return struckLine(e, `${e.ok ? 'You struck out' : 'Counts again'}: ${e.text || ''}`);
   case 'user': {
+    // What was pressed in the state of a lead is no message of a person, and begins nothing. What was struck out has its own line.
+    if (ofState(e)) { ses.cut = after; ses.said.set(e.id, e); if (e.pressed === 'struck') return null; if (ses.st) ses.st.asked = Math.max(ses.st.asked, e.at); return struckLine(e, 'You asked it to bring its state up to date') }
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.next.push(e); ses.flow.push({seq: e.seq, user: e});
     ses.said.set(e.id, e); ses.arrived();
@@ -2361,7 +2476,7 @@ function drawWaits(s = ses && rowOf(ses.id)) {
   learnsJoins(s); w.wrote = !!ses.text;
   for (const [id, x] of ses.fresh) if (x !== s) ses.fresh.delete(id);
   for (const [id, p] of w.pressed) if (p.done && (p.row !== s || Date.now() > p.done + 1e4)) w.pressed.delete(id);
-  const all = (s.unread || []).filter(x => !ses.places.has(x.id)), here = outOf(ses.id), seen = new Set(all.map(x => x.id));
+  const all = (s.unread || []).filter(x => !ses.places.has(x.id) && !ofState(ses.said.get(x.id) || w.texts.get(x.id))), here = outOf(ses.id), seen = new Set(all.map(x => x.id));
   for (const x of [...here]) if (ses.said.has(x.id) || seen.has(x.id)) dropOut(ses.id, x);
   const hide = new Set([...seen, ...ses.fresh.keys()].filter(id => ses.own.has(id) && !ses.places.has(id))); let moved = false;
   for (const id of w.hid) if (!hide.has(id)) { moved = true; ses.own.get(id)?.classList.remove('raw') }
@@ -2529,7 +2644,7 @@ function sweepOut(known) {
 function drawUndone() {
   const s = ses && !ses.of && rowOf(ses.id), log = $('log'); if (!s || !log) return;
   drawWaits(s);
-  const list = s.undone || [], ends = new Set, under = new Map; // under has the last card of each place
+  const list = (s.undone || []).filter(u => !ofState(saidAs(ses, u))), ends = new Set, under = new Map; // under has the last card of each place
   for (const [seq, d] of ses.undone) if (!list.some(u => u.seq === seq && u.end === d.of.end)) { d.remove(); ses.undone.delete(seq) }
   for (const u of list) {
     const at = u.sent ? u.end : u.seq, own = !u.sent && [...ses.own.values()].find(d => d.sent === u.seq && d.parentNode === log), last = own || [...log.children].filter(d => d.at && d.at <= at).at(-1);
@@ -3472,7 +3587,7 @@ function foldSteps(log, past) {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given, .gave')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .told, .cq, .wfy, .file, .given, .gave, .struck')) said = false;
     else if (e.matches('.a')) { if (said && e.small && !ses.kept.has(e)) folds.add(e); said = true }
   }
   const [last, now] = lately(all); for (const e of ses.kept) if (isStep(e)) last.add(e);
@@ -3735,7 +3850,7 @@ function showHeld(s) {
 // A time without a date is of today, so all is drawn again when the day changes.
 let day = new Date().toDateString();
 function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
-setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { if (deskOf(ses.id)?.itself) ses.desk?.fill(); showNow(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
+setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { if (deskOf(ses.id)?.itself) ses.desk?.fill(); showNow(); if (ses.st && !ses.st.box.hidden && ses.st.is !== stateIs(rowOf(ses.id))) redoState(); stay(); document.querySelector('.uses span')?.tick?.() } }, 1000);
 function setFocus(on) {
   keep('focus', on); ses.left.clear();
   tidy('all');
@@ -3846,7 +3961,7 @@ function keepsIt(f, how) {
   else if (along && !aim) toEnd(log, one && how !== 'end' && wide === log.clientWidth ? log.scrollTop + by : 0);
   else {
     const to = one ? log.scrollTop + by : how === 'end' ? log.scrollHeight - far : log.scrollTop;
-    roomFor(log, 0); roomFor(log, to + log.clientHeight - log.scrollHeight); log.scrollTop = to; mine.put = log.scrollTop;
+    roomFor(log, 0); roomFor(log, to + log.clientHeight - log.scrollHeight); log.scrollTop = to; if (to - log.scrollTop > .5) log.scrollTop = Math.ceil(to); mine.put = log.scrollTop; // WebKit cuts to a whole px, and that adds up
     if (aim === 'stay') mine.along &&= pastEnd(log) >= owed - 4; // the box of the message can have grown right before this
     if (row && awaits()) { const r = row.getBoundingClientRect(), b = log.getBoundingClientRect(), by = Math.min(r.bottom + 6 - b.bottom, r.top - b.top); if (by > 0) { log.scrollTop += by; mine.put = log.scrollTop } }
   }
@@ -3880,6 +3995,7 @@ function addNow(events) {
       if (d && e.told?.how && live && ses.below.heard) ses.below.heard.textContent = (rowOf(e.told.session) ? calledHere(rowOf(e.told.session)) : 'A thread') + ' answered';
       continue }
     if (e.seq <= ses.last) continue;
+    if (/^(user|got|read|back|struck)$/.test(e.kind) && ses.st) ses.st.news++; // what was asked can be something else now
     ses.last = e.seq; marks ||= !!e.choice || e.kind === 'showed';
     const wrote = !ses.partial.hidden; if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
@@ -3889,7 +4005,7 @@ function addNow(events) {
   }
   if (marks && !ses.of) { ses.adds = true; try { moves(drawBelow) } finally { ses.adds = false } lookBelow() }
   const s = rowOf(ses.id); if (shut && live && s) ses.workers?.(s); else drawOlds(s);
-  drawUndone(); tidy();
+  drawState(s); drawUndone(); tidy();
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
@@ -4007,6 +4123,7 @@ async function givesTo(id, who, text, how) {
 }
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
+  mine.st = {open: false, got: null, key: '', news: 0, asked: 0, shown: new Set, inn: el('div', {id: 'leadin', tabindex: '-1', 'data-k': 'in'}), box: el('section', {id: 'leadstate', hidden: true, 'aria-label': 'State of this lead'})};
   if (back) [mine.whole, mine.shown, mine.named] = (leftAt.get(id)?.open || [[], [], []]).map(l => new Set(l));
   if (back) mine.quietToo = !!leftAt.get(id)?.open?.[3]?.length;
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
@@ -4099,7 +4216,7 @@ async function openSession(id, back, from) {
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, mine.under.box, heard, tray, bar, ...stripOf(log), ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), mine.st.box, log, ses.held, mine.under.box, heard, tray, bar, ...stripOf(log), ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
   grow(); mine.drawAbout(); mine.hint(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -4196,7 +4313,7 @@ function headNow(s, h) {
   drawRows();
   drawUndone();
   showHeld(s);
-  ses.workers(s);
+  ses.workers(s); drawState(s);
   // Which steps stay in sight follows from how the session is.
   const at = [s.state, atWork(s), s.queued, s.parked, begins(s), s.now?.tool && s.now.from].join(); if (ses.at !== at) { ses.at = at; tidy() }
   const c = computer(s.computer);
@@ -4407,7 +4524,7 @@ function cutLine(e) {
 function gaveLine(e) {
   const id = ses.id, what = el('span'), rest = e.ok ? ' was given back' + (e.more ? ` · with ${many(e.more, 'later message')}` : '') : ' was not given back yet' + (e.why ? ': ' + e.why : '');
   const [b, box] = folded('', '', '', ...honest(e.text || '')); b.children[2].remove(); b.children[1].append(what, rest); box.tabIndex = 0;
-  return named(el('div', {class: 'ln went by gave'}, ...(e.ok ? [b, box] : [el('div', {class: 'sm dim'}, what, rest)])), () => { what.textContent = rowOf(id)?.role === 'coordinator' ? 'What it keeps' : e.from ? 'The task' : 'Your question' });
+  return named(el('div', {class: 'ln went by gave'}, ...(e.ok ? [b, box] : [el('div', {class: 'sm dim'}, what, rest)])), () => { what.textContent = rowOf(id)?.role === 'coordinator' ? 'What it keeps' : rowOf(id)?.role === LEAD && /^Your state, /m.test(e.text || '') ? 'The state' : e.from ? 'The task' : 'Your question' });
 }
 function gauge(id) {
   let s = {}, open = false, said = '', count = ''; // what was typed stays while this conversation is open
@@ -7435,7 +7552,7 @@ function drawPage(at) {
 addEventListener('keydown', e => { if (e.key === 'Escape' && deskFull()) { e.preventDefault(); fullDesk(false) } });
 addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.querySelector('dialog[open]')) { e.preventDefault(); leavePage() } });
 // Escape goes back to who started this session, if nothing else is open to leave.
-addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || shutTray() || goUp())) e.preventDefault() });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || shutState() || shutTray() || goUp())) e.preventDefault() });
 // A page can say this too without a key. All it does is close that page.
 addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
 document.addEventListener('fullscreenchange', () => {
@@ -8437,7 +8554,7 @@ const on = {
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); localStorage.removeItem('about/' + id); bags.delete(id) }
-    forgets(); sweepOut(known);
+    forgets(); sweepOut(known); const states = load('states', {}); if (Object.keys(states).some(id => !known(id))) keep('states', Object.fromEntries(Object.entries(states).filter(([id]) => known(id))));
     keep('kept', ids.filter(known)); sweepWays();
     const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
@@ -8520,7 +8637,7 @@ async function connect() {
     if (APP) await askApp();
   }
 }
-function setOnline(v) { if (online !== v) { online = v; if (v) { whoami().then(showLink); for (const id of outbox.keys()) sendOut(id) } drawWaits(); showLink() } }
+function setOnline(v) { if (online !== v) { online = v; if (v) { whoami().then(showLink); for (const id of outbox.keys()) sendOut(id); if (ses?.st?.fail) { ses.st.key = ses.st.fail = ''; redoState() } } drawWaits(); showLink() } }
 // A phone that slept keeps a dead connection: look again on waking up.
 // One that is hidden does it too while its sound is on.
 const looks = () => !document.hidden || sound().on;
@@ -8562,8 +8679,8 @@ function showLink() {
   note('', true);
 }
 
-// On a phone what is unfolded of an update gives way to somebody who types.
-$('main').addEventListener('focusin', e => { if (PHONE.matches && e.target.matches('.cmp textarea') && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() } });
+// On a phone what is unfolded of an update, or of the state of a lead, gives way to somebody who types.
+$('main').addEventListener('focusin', e => { if (!PHONE.matches || !e.target.matches('.cmp textarea')) return; if (!$('updin').hidden) { $('updin').hidden = true; drawUpdate() } if (ses?.st?.open) openState(false) });
 
 // ---- A newer page ----
 // After an update the server or the app has another page than the one that is

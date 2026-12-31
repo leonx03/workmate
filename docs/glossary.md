@@ -27,3 +27,4 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Wide yes** | A yes of a person with which one session uses the desktop of its computer in every program that Workmate allows, until it is taken back or the session ends. It is only in memory. The page does not use this word; it says that the session may use the computer. |
 | **Direct** | A session that works on the computer itself, without a wall. Workmate asks or refuses, but a command that runs can reach what you can. |
 | **Given back** | What was asked of a session, and the state of a lead, that Workmate gives to the agent again after its conversation was shortened or began anew. The conversation shows it as one line. |
+| **State** | What a lead or a coordinator keeps outside its conversation. Of a lead: what was asked, its steps, decisions, what not to do again, and what comes after. It shows above the conversation. |
