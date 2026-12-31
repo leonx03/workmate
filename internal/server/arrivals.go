@@ -496,7 +496,9 @@ func (s *Server) arrivalWord(w http.ResponseWriter, r *http.Request, c caller) {
 	s.arrivals.turn.Lock() // not before: the app can take a while, and tells of arrivals meanwhile
 	defer s.arrivals.turn.Unlock()
 	x, ok := s.arrivals.get(id)
-	if !ok {
+	// If the session is there and only its arrival could not be cleared, no word is about that any
+	// more: to throw it away would take the files of the session.
+	if _, err := s.store.Session(id); !ok || err == nil {
 		if err := mayArrive(c, c.id); err != nil {
 			refuse(w, err)
 		} else if !s.arrivedBefore(w, id) {
