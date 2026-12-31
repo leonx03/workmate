@@ -412,6 +412,7 @@ const whileItWorks = async (page, must, shot) => {
   await page.locator('.ask').getByText('May I use Bash?').waitFor(); await page.getByRole('button', {name: 'Approve', exact: true}).click();
   await page.waitForFunction(() => /^Bash: /.test(document.querySelector('.now.busy')?.children[1]?.textContent));
   await sends(page, reads); await strip.getByText('Not sent yet').waitFor(); await sends(page, gone); await strip.getByText('2 not sent yet').waitFor(); await strip.getByText('The agent reads them when this step is done.').waitFor();
+  await strip.getByRole('button', {name: 'Send now'}).waitFor(); // it comes once the computer said that its agent can do that
   must(!await shown(reads) && !await shown(gone) && await strip.getByRole('button', {name: 'Send now'}).isVisible(), 'what a person sends while the agent works waits in the strip, with Send now'); await shot(page, 'waits');
   await page.waitForTimeout(600); // a press right after something moved does nothing
   await strip.getByRole('button', {name: 'Remove: ' + gone}).click(); await strip.getByText('Not sent yet').waitFor();
@@ -1013,6 +1014,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Off', exact: true}).click();
   await w.getByRole('button', {name: 'On', exact: true}).waitFor();
   await shot(w, 'window-far');
+  await p.waitForFunction(() => state.computers.some(c => c.online && c.far)); // the app links anew to tell it, and until then the phone shares nothing with it
   await p.locator('input[type=file]').setInputFiles({name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.from('from the phone')});
   await p.locator('.it', {hasText: 'list.txt'}).getByRole('link', {name: 'Save'}).waitFor();
   const [saved] = await Promise.all([p.waitForEvent('download'), p.locator('.it', {hasText: 'list.txt'}).getByRole('link', {name: 'Save'}).click()]);

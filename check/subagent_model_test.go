@@ -4,9 +4,16 @@ package check
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -97,21 +104,79 @@ func TestSubagentModel(t *testing.T) {
 	}
 }
 
+// asksDomains is where Claude Code asks whether it may read a page of a domain, also when its model
+// has another address. Without an answer it does not read the page, so here that comes from the test.
+const asksDomains = "api.anthropic.com"
+
+// servesPage serves a page on this computer, and says yes to that question.
+func servesPage(t *testing.T, page http.Handler) *httptest.Server {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{asksDomains}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	root, err := x509.CreateCertificate(rand.Reader, form, form, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != asksDomains {
+			page.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path != "/api/web/domain_info" {
+			t.Errorf("Claude Code asks %s for %s", r.Host, r.URL.Path)
+		}
+		answer(w, 200, map[string]any{"domain": r.URL.Query().Get("domain"), "can_fetch": true})
+	}))
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{root}, PrivateKey: key}}}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s
+}
+
+// domainsHere is a proxy that brings that question to the page, and nothing to the internet.
+func domainsHere(t *testing.T, page *httptest.Server) string {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != asksDomains+":443" {
+			t.Logf("not let through: %s %s", r.Method, r.Host)
+			http.Error(w, "not here", http.StatusForbidden)
+			return
+		}
+		to, err := net.Dial("tcp", page.Listener.Addr().String())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		from, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			to.Close()
+			return
+		}
+		go func() { io.Copy(to, from); to.Close() }()
+		io.Copy(from, to)
+		from.Close()
+	}))
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
 // TestSubagentModelOfAKeptFolder does that for a folder that is kept for some models.
 // There also the helper that explores and the reading of a web page keep to the one model
 // of the session. Without that they took others, which it shows first.
 func TestSubagentModelOfAKeptFolder(t *testing.T) {
 	folder := t.TempDir()
 	model, _ := url.Parse(fakeModel(t, folder))
-	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	page := servesPage(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		io.WriteString(w, "<html><body><h1>About plums</h1><p>"+strings.Repeat("A plum is a fruit. ", 50)+"</p></body></html>")
 	}))
-	defer page.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: page.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	domains := domainsHere(t, page)
 	var mu sync.Mutex
 	used, beside := map[string]int{}, 0
 	to := httputil.NewSingleHostReverseProxy(model)
@@ -139,7 +204,7 @@ func TestSubagentModelOfAKeptFolder(t *testing.T) {
 			}
 			done, seen := make(chan wire.Event, 1000), []string{}
 			turn := &wire.Turn{}
-			h := &agent.Host{Env: []string{"ANTHROPIC_BASE_URL=" + between.URL, "ANTHROPIC_API_KEY=check", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "NODE_EXTRA_CA_CERTS=" + ca,
+			h := &agent.Host{Env: []string{"ANTHROPIC_BASE_URL=" + between.URL, "ANTHROPIC_API_KEY=check", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "NODE_EXTRA_CA_CERTS=" + ca, "HTTPS_PROXY=" + domains, "NO_PROXY=127.0.0.1",
 				"ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5"}, // as it is for an account; behind another address Claude Code takes that of the session
 				Decide: func(string, agent.Action) string { return wire.Yes },
 				Emit: func(_ string, ev wire.Event) {
