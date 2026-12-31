@@ -284,6 +284,7 @@ type computer struct {
 	person                                 syscall.Token // with which all is started
 	to                                     io.Writer     // of the reader
 	from                                   *bufio.Scanner
+	wrong                                  string // what the reader last could not do
 }
 
 // reader reads the window of a program and presses its buttons, as a program for people who
@@ -294,6 +295,15 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $el = [Windows.Automation.AutomationElement]
+# A button that opens something, or that stays down, is pressed in another way than a plain one.
+function Push-Button($e) {
+  $how = $null
+  if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$how)) { $how.Invoke() }
+  elseif ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$how)) { $how.Toggle() }
+  elseif ($e.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$how)) { $how.Expand() }
+  else { throw "no way to press " + $e.Current.Name }
+}
+$buttons = 'Button', 'SplitButton', 'MenuItem', 'ComboBox' | ForEach-Object { [Windows.Automation.ControlType]::$_ }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $q = $line | ConvertFrom-Json; $names = @(); $pressed = $false; $wrong = ''
   try {
@@ -306,8 +316,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           if ($name) { $names += $name }
           if ($pressed -or -not $e.Current.IsEnabled) { continue }
           $type = $e.Current.ControlType
-          if ($type -eq [Windows.Automation.ControlType]::Button -and (($q.press -and $name -ceq $q.press) -or ($q.begins -and $name -clike ($q.begins + '*')))) {
-            $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $pressed = $true
+          if ($buttons -contains $type -and (($q.press -and $name -ceq $q.press) -or ($q.begins -and $name -clike ($q.begins + '*')))) {
+            Push-Button $e; $pressed = $true
           } elseif ($type -eq [Windows.Automation.ControlType]::Edit -and $q.into -and $name -ceq $q.into) {
             $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($q.text); $pressed = $true
           }
@@ -349,6 +359,7 @@ func (c *computer) asks(q map[string]any, more ...uint32) []string {
 		says.Names = append(says.Names, pressed)
 	}
 	if says.Wrong != "" {
+		c.wrong = says.Wrong
 		says.Names = append(says.Names, "wrong: "+says.Wrong)
 	}
 	return says.Names
@@ -532,7 +543,7 @@ func (c *computer) until(t *testing.T, what string, f func() bool) {
 	t.Helper()
 	for end := time.Now().Add(3 * time.Minute); !f(); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatalf("not in time: %s. The window has: %q. There run: %v", what, c.reads(""), c.running())
+			t.Fatalf("not in time: %s. The window has: %q. There run: %v. The reader said last: %q", what, c.reads(""), c.running(), c.wrong)
 		}
 	}
 }
