@@ -345,6 +345,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
 	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.supervise))
 	s.mux.HandleFunc("POST /api/app/landing", s.computer(s.mayLand))
+	s.mux.HandleFunc("POST /api/app/asked", s.computer(s.askedAgain))
 	s.mux.HandleFunc("POST /api/landings/stop", s.viewer(s.stopLanding))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
@@ -1323,6 +1324,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.passAnswer(id, far, evs)
+	s.personAnswered(sum)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1694,6 +1696,10 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					}
 					if len(sum.Landings) > 0 && c.History != "" {
 						c.History += "\n\n" + landText(sum.Landings, math.MaxInt)
+					}
+				} else if l.hello.Again && ev.Kind == wire.User && s.store.Shortened(id) {
+					if c.Again, err = s.forAgain(l, sum, ev); err != nil { // the one after it brings it then
+						log.Printf("what was asked could not be read: %v", err)
 					}
 				}
 			}
@@ -2194,6 +2200,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
 			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody })) // what was asked in vain
 			s.answeredParked(id)
+			s.personAnswered(sum)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

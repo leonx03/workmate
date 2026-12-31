@@ -56,6 +56,48 @@ func TestDiagnosis(t *testing.T) {
 	}
 }
 
+// How often a conversation was shortened, and whether what was asked went back.
+func TestDiagnosisOfSummaries(t *testing.T) {
+	msg := func(id string) []wire.Event {
+		return []wire.Event{{Kind: wire.User, ID: id, Text: "secret", Account: "a", Model: "m"}, {Kind: wire.Got, ID: "user:" + id, OK: true}}
+	}
+	sum, gave, not, done := wire.Event{Kind: wire.Compacted, OK: true, Text: "secret"}, wire.Event{Kind: wire.GaveBack, OK: true, Text: "secré"}, wire.Event{Kind: wire.GaveBack, Why: "secret"}, wire.Event{Kind: wire.Done}
+	talk := func(name string) wire.Event { return wire.Event{Kind: wire.Agent, ID: name, Account: "a"} }
+	for what, x := range map[string]struct {
+		evs  []wire.Event
+		want wire.Shortened
+	}{
+		"none":                      {[]wire.Event{done}, wire.Shortened{}},
+		"at once":                   {[]wire.Event{sum, gave, done}, wire.Shortened{Times: 1, AtOnce: 1, Chars: 5}},
+		"at once, after the turn":   {[]wire.Event{sum, done, gave}, wire.Shortened{Times: 1, AtOnce: 1, Chars: 5}},
+		"twice in a turn":           {[]wire.Event{sum, gave, sum, gave, done}, wire.Shortened{Times: 2, AtOnce: 2, Chars: 10}},
+		"later in the turn":         {[]wire.Event{sum, not, gave, done}, wire.Shortened{Times: 1, Late: 1, Chars: 5}},
+		"with the next message":     {append([]wire.Event{sum, done}, append(msg("2"), gave, done)...), wire.Shortened{Times: 1, Late: 1, Chars: 5}},
+		"never":                     {[]wire.Event{sum, not, done}, wire.Shortened{Times: 1, Not: 1}},
+		"not before the next one":   {[]wire.Event{sum, not, sum, gave, done}, wire.Shortened{Times: 2, AtOnce: 1, Not: 1, Chars: 5}},
+		"a summary that failed":     {[]wire.Event{{Kind: wire.Compacted, Text: "secret"}, done}, wire.Shortened{}},
+		"the row of a new one":      {[]wire.Event{{Kind: wire.Compacted, OK: true, By: "Workmate"}, done}, wire.Shortened{}},
+		"another account":           {append([]wire.Event{talk("t"), done}, append(msg("2"), talk("u"), gave, done)...), wire.Shortened{}},
+		"another account after one": {append([]wire.Event{talk("t"), sum, done}, append(msg("2"), talk("u"), gave, done)...), wire.Shortened{Times: 1, Not: 1}},
+	} {
+		var got wire.Shortened
+		d := newDiagnosis(func(*wire.Diagnosis) {})
+		d.short = func(at *wire.Diagnosis, x wire.Shortened) {
+			if at.Account != "a" || at.Model != "m" {
+				t.Errorf("%s: of %+v", what, at)
+			}
+			shortens(&got, x)
+		}
+		for _, ev := range append(msg("1"), x.evs...) {
+			d.add(ev)
+		}
+		d.finish()
+		if got != x.want {
+			t.Errorf("%s: %+v, not %+v", what, got, x.want)
+		}
+	}
+}
+
 // Messages that joined a turn are a part of that, and what comes after it has its own.
 func TestDiagnosisOfWhatJoined(t *testing.T) {
 	user := func(id string) wire.Event { return wire.Event{Kind: wire.User, ID: id, Account: "a", Model: "m"} }
@@ -114,8 +156,13 @@ func TestDiagnosticsOverTheNetwork(t *testing.T) {
 	}
 	post := []wire.Posted{
 		{Session: id, Event: wire.Event{Src: "x", N: 1, Kind: wire.Turned, Turn: &wire.Turn{Model: 40, In: 9, First: 7}}},
-		{Session: id, Event: wire.Event{Src: "x", N: 2, Kind: wire.Done, MS: 40}},
+		{Session: id, Event: wire.Event{Src: "x", N: 2, Kind: wire.Compacted, OK: true, Text: "secret"}},
+		{Session: id, Event: wire.Event{Src: "x", N: 3, Kind: wire.GaveBack, Why: "secret"}},
+		{Session: id, Event: wire.Event{Src: "x", N: 4, Kind: wire.GaveBack, OK: true, Text: "secret", From: "secret"}},
+		{Session: id, Event: wire.Event{Src: "x", N: 5, Kind: wire.Compacted, OK: true, Text: "secret"}},
+		{Session: id, Event: wire.Event{Src: "x", N: 6, Kind: wire.Done, MS: 40}},
 	}
+	short := wire.Shortened{Times: 2, Late: 1, Not: 1, Chars: 6}
 	if code := n.do("pc", "key", "POST", "/api/app/events", post); code != 204 {
 		t.Fatal(code)
 	}
@@ -130,12 +177,12 @@ func TestDiagnosticsOverTheNetwork(t *testing.T) {
 	}
 	var r wire.Report
 	get("/api/sessions/"+id+"/diagnostics", &r)
-	if r.Count != 1 || r.Bad != 0 || r.Total.In != 9 || r.Turns[0].Turn.Model != 40 {
+	if r.Count != 1 || r.Bad != 0 || r.Total.In != 9 || r.Turns[0].Turn.Model != 40 || r.Shortened != short {
 		t.Errorf("%+v", r)
 	}
 	var f []wire.Fleet
 	get("/api/diagnostics", &f)
-	if len(f) != 1 || f[0].Turns != 1 || f[0].Median != 40 || f[0].First != 7 || f[0].Model != "m" {
+	if len(f) != 1 || f[0].Turns != 1 || f[0].Median != 40 || f[0].First != 7 || f[0].Model != "m" || f[0].Shortened != short {
 		t.Errorf("%+v", f)
 	}
 }

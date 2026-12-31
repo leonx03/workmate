@@ -34,7 +34,8 @@ type outbox struct {
 	src   string // this run of the app
 	n     int64
 	queue []wire.Posted
-	left  int // finished steps that the server does not have
+	left  int   // finished steps that the server does not have
+	has   int64 // the last step of this run of the app that it does have
 	wake  chan struct{}
 	empty *sync.Cond
 }
@@ -173,8 +174,27 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 			wait(ctx)
 			continue
 		}
+		o.mu.Lock()
+		for _, p := range batch {
+			if p.Event.Src == o.src {
+				o.has = max(o.has, p.Event.N)
+			}
+		}
+		o.empty.Broadcast()
+		o.mu.Unlock()
 		o.sent()
 	}
+}
+
+// reaches waits until the server has all finished steps up to now, whatever comes after them.
+func (o *outbox) reaches(ctx context.Context) error {
+	defer context.AfterFunc(ctx, func() { o.mu.Lock(); o.empty.Broadcast(); o.mu.Unlock() })()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for n := o.n; o.left > 0 && o.has < n && ctx.Err() == nil; {
+		o.empty.Wait()
+	}
+	return ctx.Err()
 }
 
 // sent empties the file, once the server has all that is in it.

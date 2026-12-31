@@ -343,3 +343,167 @@ func TestAskedMayComeFromTheApp(t *testing.T) {
 		t.Errorf("%+v", list)
 	}
 }
+
+// asks is the app of a computer that asks what was asked of a session, for this account.
+func (p *past) asks(computer, id, account string) (code int, x wire.Again) {
+	p.t.Helper()
+	b, _ := json.Marshal(wire.AskAgain{Session: id, Account: account, Model: "big"})
+	w := httptest.NewRecorder()
+	p.srv.askedAgain(w, httptest.NewRequest("POST", "/api/app/asked", strings.NewReader(string(b))), caller{id: computer, isComputer: true})
+	if w.Code == 200 {
+		if err := json.Unmarshal(w.Body.Bytes(), &x); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	return w.Code, x
+}
+
+func TestAskedAgainIsOnlyForItsComputer(t *testing.T) {
+	p := newWorker(t, wire.Session{}, "THE GOAL")
+	p.srv.computers["other"] = &link{id: "other", out: make(chan wire.Command, 8), stop: make(chan struct{})}
+	for _, x := range []struct {
+		computer, id string
+		want         int
+	}{{"pc", p.id, 200}, {"other", p.id, 403}, {"pc", "nothing", 403}, {"", p.id, 403}} {
+		if code, got := p.asks(x.computer, x.id, "c"); code != x.want || strings.Contains(got.Text, "THE GOAL") != (x.want == 200) {
+			t.Errorf("%+v: %d %q", x, code, got.Text)
+		}
+	}
+	delete(p.srv.computers, "pc")
+	if code, _ := p.asks("pc", p.id, "c"); code != 503 {
+		t.Errorf("without a link: %d", code)
+	}
+}
+
+// In the middle of a turn the text has the message of that turn too, and says how far each one came.
+func TestAskedAgainInATurn(t *testing.T) {
+	p := newWorker(t, wire.Session{}, "THE GOAL")
+	p.add(user("Empty the table"))
+	p.got()
+	p.add(said("I begin."), wire.Event{Kind: wire.Halt, By: "phone"}, wire.Event{Kind: wire.Done})
+	p.add(wire.Event{Kind: wire.User, Text: "Paint it red", By: "phone", Files: []wire.File{{ID: "f", Name: "a.png"}}})
+	p.got()
+	p.add(said("Busy."), summary("short"), wire.Event{Kind: wire.User, Text: "waits in line", By: "phone"})
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "it", x.Text, askedHead, "the user; its turn ended]\nTHE GOAL", "(the user stopped your turn on this); its turn ended]\nEmpty the table", "the user; you were at work on it]\nPaint it red\n[added file: a.png]")
+	lacks(t, "it", x.Text, "waits in line", "Busy.", askedEnd)
+	if x.More != 2 || x.From != "" || !x.Files {
+		t.Errorf("%+v", x)
+	}
+}
+
+// An agent that did not get it gets it with the next message, once.
+func TestAskedGoesWithTheNextMessage(t *testing.T) {
+	p := newWorker(t, wire.Session{}, "THE GOAL")
+	p.srv.linkOf("pc").hello.Again = true
+	next := func(what string, want bool, evs ...wire.Event) {
+		t.Helper()
+		c := p.send(at("c", "big", "go on"))
+		if c.History != "" || (c.Again != nil) != want || want && (!strings.Contains(c.Again.Text, "THE GOAL") || strings.Contains(c.Again.Text, "go on\n") && c.Again.More == 0) {
+			t.Errorf("%s: %q %+v", what, c.History, c.Again)
+		}
+		p.app(append([]wire.Event{{Kind: wire.Got, ID: c.Type + ":" + c.ID, OK: true}, {Kind: wire.Agent, ID: "t0", Account: "c"}}, append(evs, wire.Event{Kind: wire.Done})...)...)
+	}
+	gave := wire.Event{Kind: wire.GaveBack, OK: true, Text: "x"}
+	next("no summary", false)
+	p.app(summary("short"), wire.Event{Kind: wire.GaveBack, Why: "the server was away"})
+	next("not given", true)
+	next("the app did not say that it had it", true, gave)
+	next("it has it", false)
+	p.app(summary("short"), gave)
+	next("given at once", false)
+	p.app(wire.Event{Kind: wire.Compacted, Text: "too long"})
+	next("a summary that failed", false)
+	p.app(summary("short"))
+	p.reopen()
+	p.srv.linkOf("pc").hello.Again = true
+	next("after a restart of the server", true, gave)
+	p.app(summary("short"))
+	p.srv.linkOf("pc").hello.Again = false
+	next("an older app", false)
+	p.srv.linkOf("pc").hello.Again = true
+	c := p.send(at("d", "big", "elsewhere"))
+	if c.Again != nil || !strings.Contains(c.History, "THE GOAL") {
+		t.Errorf("another account gets the conversation: %+v", c.Again)
+	}
+}
+
+func TestAskedAgainStaysWithinItsRoom(t *testing.T) {
+	for _, letter := range []string{"a", "é", "🙂", "\n"} {
+		p := newWorker(t, wire.Session{}, "BEGIN"+strings.Repeat(letter, 20_000)+"END")
+		for i := range 30 {
+			p.says(fmt.Sprintf("number %d %s", i, strings.Repeat(letter, 400)))
+		}
+		p.add(wire.Event{Kind: wire.User, Text: "LAST" + strings.Repeat(letter, 20_000) + "STOP", By: "phone", Files: []wire.File{{ID: "f", Name: "a.png"}}})
+		p.got()
+		_, x := p.asks("pc", p.id, "c")
+		if n := utf8.RuneCountInString(x.Text); n > wire.MostAgain-forFiles || n < 5000 {
+			t.Errorf("%q: %d characters", letter, n)
+		}
+		with(t, letter, x.Text, "BEGIN", "END", "LAST", "STOP", "characters are left out here")
+	}
+}
+
+// A message that began with a skill stands there as it was typed.
+func TestAskedAgainNamesASkill(t *testing.T) {
+	p := newWorker(t, wire.Session{}, "/tidy the shop")
+	if err := p.srv.notes.add(wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "tidy", About: "how", Text: "ALL OF THE SKILL"}}); err != nil {
+		t.Fatal(err)
+	}
+	p.says("/nothing like that")
+	p.says("/tidy the attic")
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "it", x.Text, "]\n/tidy the shop", "What begins with /tidy is a skill.", "read_note")
+	lacks(t, "it", x.Text, "ALL OF THE SKILL", "or /nothing")
+}
+
+// What was said at home goes outside as the conversation does, and stays whole for a local model.
+func TestAskedAgainKeepsWhatIsPrivate(t *testing.T) {
+	p := newWorker(t, wire.Session{Own: true}, "x")
+	ev := wire.Event{Kind: wire.User, Text: "SECRET of home", Own: true, By: "phone", Account: "o", Model: "big"}
+	p.add(ev)
+	p.got()
+	p.add(wire.Event{Kind: wire.Done})
+	want := func(own bool) string {
+		me, _ := p.srv.store.Session(p.id)
+		list, err := p.srv.questions(me, wire.Event{Seq: me.Last + 1, Own: own})
+		if err != nil {
+			t.Fatal(err)
+		}
+		choose(list, maxAsked)
+		text, _ := askedText(list, nil)
+		return text
+	}
+	for account, own := range map[string]bool{"o": true, "c": false, "unknown": false} {
+		if _, x := p.asks("pc", p.id, account); x.Text != want(own) {
+			t.Errorf("%s: %q", account, x.Text)
+		}
+	}
+}
+
+// A coordinator gets what it keeps, and not the words of its many messages.
+func TestAskedAgainOfACoordinator(t *testing.T) {
+	p := newMover(t)
+	p.srv.linkOf("pc").hello.Again = true
+	if _, x := p.asks("pc", p.id, "c"); x.Text != "" {
+		t.Errorf("it keeps nothing: %q", x.Text)
+	}
+	p.turn(p.send(at("c", "big", "Do NOT merge it.")), "t0")
+	p.decide("the merge", "merge it")
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "At work: the shop"})
+	p.app(summary("short"), wire.Event{Kind: wire.Done})
+	_, x := p.asks("pc", p.id, "c")
+	with(t, "it", x.Text, keptHead, "about the merge:\nDo NOT merge it.", "At work: the shop", "look_back")
+	if c := p.send(at("c", "big", "go on")); c.Again == nil || c.Again.Text != x.Text {
+		t.Errorf("with a message: %+v", c.Again)
+	}
+	for i := range 40 {
+		p.add(user(fmt.Sprintf("Rule %d: %s", i, strings.Repeat("é", 390))))
+		p.got()
+		p.decide(fmt.Sprint("rule ", i), fmt.Sprintf("Rule %d:", i))
+	}
+	p.ask(wire.SupervisorAsk{Do: "state", Text: strings.Repeat("é", 3900)})
+	if _, x = p.asks("pc", p.id, "c"); utf8.RuneCountInString(x.Text) > maxAsked || len(x.Text) < 4000 {
+		t.Errorf("%d characters", utf8.RuneCountInString(x.Text))
+	}
+}

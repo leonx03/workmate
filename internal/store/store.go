@@ -85,6 +85,7 @@ type session struct {
 	checks map[pull]checks       // of its pull requests, as they were last
 	knows  map[wire.Checked]bool // of a lead: the ends of checks that it was told of
 	parts  parts                 // which steps are of a subagent
+	short  bool                  // see Shortened
 	kept   Kept
 	left   []LeftOut        // the steps that nobody answered in time
 	anew   int64            // place since which those count for vain
@@ -313,6 +314,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.seen[ev.Src] = ev.N
 	}
 	s.parted(ev)
+	s.shortens(ev)
 	s.goesOn(ev)
 	s.choose(ev)
 	s.stir(ev)
@@ -328,6 +330,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.keepsWhose(ev)
 		s.turnsTo(ev)
+		if ev.Cut == "" {
+			s.counts(ev.Seq, ev.From == "")
+		}
 		if ev.Cut == "" && !ev.ByWorkmate() {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
@@ -471,10 +476,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
 				s.deals(ask, ev)
+				s.counts(ev.Seq, true)
 			}
 		} else if ev.By == "cancelled" && ev.Src != "" {
 			s.withdrawn(ev.ID)
 		} else if ev.Src != "" { // it repeats what the agent heard
+			// Or a person was first in the window of the computer, and the refusal came too late there.
+			if !ev.Unanswered() && slices.ContainsFunc(s.left, func(x LeftOut) bool { return x.ID == ev.ID }) {
+				s.counts(ev.Seq, true)
+			}
 			if delete(s.heardYet, ev.ID); ev.OK {
 				s.ranAfterAll(ev)
 			}

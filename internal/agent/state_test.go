@@ -43,6 +43,7 @@ var places = map[reflect.Type]map[string]string{
 		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
+		"given":  again,  // what the agent did not get yet comes with the next message
 		"joined": stored, // what the agent has of it; the server sends the others again
 		"queue":  again,  // the server sends those messages again; only a summary that Workmate wants itself is stored
 		"host":   again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
@@ -57,6 +58,7 @@ var places = map[reflect.Type]map[string]string{
 		"shut":   empty, // while its end waits
 		"before": empty, // of no use any more, once the agent took all of the message
 		"job":    again, // with the message, if that comes again
+		"again":  again, // the server sees that it is missing, and sends it with the next one
 	},
 	reflect.TypeFor[waiting](): {"turn": stored, "name": stored, "has": stored, "now": stored, "stop": stored, "call": stored, "back": empty},
 	reflect.TypeFor[question](): {
@@ -102,7 +104,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "Bare": again, "holding": again,
+		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "GiveBack": again, "GiveTime": again, "GiveEvery": again, "trial": again, "Holder": again, "Private": again, "Bare": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},

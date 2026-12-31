@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
@@ -32,10 +33,14 @@ type diagnosis struct {
 	asks  map[string]bool
 	last  wire.Event // the last message
 	full  *wire.Context
+	talk  string // the conversation of the agent
+	short func(at *wire.Diagnosis, x wire.Shortened)
+	was   *wire.Diagnosis // the turn of the last summary, until it is known what went back
+	late  bool            // that did not go at once
 }
 
 func newDiagnosis(each func(*wire.Diagnosis)) *diagnosis {
-	return &diagnosis{each: each, took: map[string]bool{}, ids: map[*wire.Diagnosis]string{}, names: map[string]string{}, asks: map[string]bool{}}
+	return &diagnosis{each: each, short: func(*wire.Diagnosis, wire.Shortened) {}, took: map[string]bool{}, ids: map[*wire.Diagnosis]string{}, names: map[string]string{}, asks: map[string]bool{}}
 }
 
 func (d *diagnosis) add(ev wire.Event) {
@@ -53,6 +58,16 @@ func (d *diagnosis) add(ev wire.Event) {
 		d.open = append(d.open, x)
 	case wire.Got:
 		d.took[ev.ID] = true
+		d.late = true
+	case wire.Agent:
+		if ev.ID != d.talk { // a new conversation begins with it all
+			d.back(wire.Shortened{Not: 1})
+		}
+		d.talk = ev.ID
+	case wire.GaveBack:
+		if d.late = d.late || !ev.OK; ev.OK {
+			d.back(wire.Shortened{AtOnce: count(!d.late), Late: count(d.late), Chars: utf8.RuneCountInString(ev.Text)})
+		}
 	case wire.Read: // it joined the turn that goes on, and has no end of its own
 		if i := slices.IndexFunc(d.open, func(x *wire.Diagnosis) bool { return d.ids[x] == ev.ID }); i > 0 {
 			delete(d.ids, d.open[i])
@@ -81,7 +96,13 @@ func (d *diagnosis) add(ev wire.Event) {
 	case wire.Measured:
 		d.full = ev.Context
 	case wire.Compacted:
-		if ev.OK && now != nil && ev.By != "Workmate" { // else only the row of a conversation that began anew
+		if !ev.OK || ev.By == "Workmate" { // only the row of a conversation that began anew
+			return
+		}
+		d.back(wire.Shortened{Not: 1})
+		if d.was, d.late = now, false; now == nil {
+			d.was = &wire.Diagnosis{At: ev.At, Account: d.last.Account, Model: d.last.Model}
+		} else {
 			now.Compacted++
 		}
 	case wire.Turned:
@@ -129,8 +150,18 @@ func (d *diagnosis) close(x *wire.Diagnosis) {
 	d.each(x)
 }
 
+// back says what went back after the last summary, if that is not known yet.
+func (d *diagnosis) back(x wire.Shortened) {
+	if d.was != nil {
+		x.Times = 1
+		d.short(d.was, x)
+		d.was = nil
+	}
+}
+
 // finish hands over what has no end yet.
 func (d *diagnosis) finish() {
+	d.back(wire.Shortened{Not: 1})
 	for _, x := range d.open {
 		d.close(x)
 	}
@@ -203,6 +234,10 @@ func sum(all *wire.Turn, t *wire.Turn) {
 	}
 }
 
+func shortens(all *wire.Shortened, x wire.Shortened) {
+	all.Times, all.AtOnce, all.Late, all.Not, all.Chars = all.Times+x.Times, all.AtOnce+x.AtOnce, all.Late+x.Late, all.Not+x.Not, all.Chars+x.Chars
+}
+
 func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request, _ caller) {
 	out := wire.Report{Turns: []wire.Diagnosis{}, Tools: []wire.ToolUse{}}
 	d := newDiagnosis(func(x *wire.Diagnosis) {
@@ -218,6 +253,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request, _ caller) {
 			out.Turns = slices.Delete(out.Turns, 0, reportTurns)
 		}
 	})
+	d.short = func(_ *wire.Diagnosis, x wire.Shortened) { shortens(&out.Shortened, x) }
 	if err := s.store.Walk(r.PathValue("id"), d.add); err != nil {
 		fail(w, err)
 		return
@@ -276,8 +312,22 @@ func (s *Server) fleet(w http.ResponseWriter, r *http.Request, _ caller) {
 				}
 			}
 		})
+		lost := map[key]wire.Shortened{}
+		d.short = func(at *wire.Diagnosis, x wire.Shortened) {
+			if at.At >= since {
+				k := key{ses.Computer, at.Account, at.Model}
+				n := lost[k]
+				shortens(&n, x)
+				lost[k] = n
+			}
+		}
 		if s.store.Walk(ses.ID, d.add) == nil { // else it was deleted just now
 			d.finish()
+		}
+		for k, x := range lost {
+			if g := all[k]; g != nil { // no row for a model without a turn that ended
+				shortens(&g.Shortened, x)
+			}
 		}
 	}
 	out := []wire.Fleet{}

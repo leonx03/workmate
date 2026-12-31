@@ -1106,6 +1106,10 @@ func starts(tool string, input json.RawMessage) bool {
 // hook is asked before each tool. It keeps where a command will run, and lets the
 // tool go on to the question whether it may, unless there is an update.
 func (c *claude) hook(l line, emit func(wire.Event)) {
+	if l.Request.Hook == afterSummary {
+		c.shortened(l)
+		return
+	}
 	r, id := c.r, l.Request.ToolID
 	var in struct {
 		Dir   string          `json:"cwd"`

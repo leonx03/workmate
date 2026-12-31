@@ -73,6 +73,7 @@ func (r *run) compacted(ev wire.Event, emit func(wire.Event)) {
 	r.mu.Unlock()
 	ev.Kind = wire.Compacted
 	emit(ev)
+	r.packed(ev.OK)
 }
 
 // notCompacted tells why there is no summary, in words for a person.
@@ -410,6 +411,7 @@ func (c *codex) compaction(done bool, emit func(wire.Event)) {
 		c.summary = nil
 		ev.After = c.last.Used
 		c.r.compacted(*ev, emit)
+		c.shortened()
 		c.r.measured(c.last, emit)
 	}
 }
