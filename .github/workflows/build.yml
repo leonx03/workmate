@@ -411,9 +411,12 @@ jobs:
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.
         if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+        env: {WORKMATE_TEST_DESKTOP: 1}
         shell: bash
         run: |
-          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk 2>&1 | tee desktop.txt
+          # These use the real mouse, keyboard and screen, so elsewhere they skip. Here they may not.
+          for name in TestWindowsPerson TestWindowsSign; do grep -q -- "--- PASS: $name " desktop.txt; done
           go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
   windows-through:
     needs: green

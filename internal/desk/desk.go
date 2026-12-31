@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -87,6 +88,13 @@ type Step struct {
 	Delta    int // of a scroll: how many notches up; below zero is down
 	Text     string
 	Keys     []string // that go down together
+}
+
+// Same reports whether two steps do the same.
+func (s Step) Same(x Step) bool {
+	keys := slices.EqualFunc(s.Keys, x.Keys, strings.EqualFold)
+	s.Keys, x.Keys = nil, nil
+	return keys && reflect.DeepEqual(s, x)
 }
 
 // States in which DeskDive does nothing.
