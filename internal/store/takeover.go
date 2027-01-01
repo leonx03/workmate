@@ -220,6 +220,8 @@ func (s *Store) TakeOver(before string, row wire.Session, first wire.Event) (id 
 	s.creating.Lock()
 	defer s.creating.Unlock()
 	id = Named(row.ID)
+	first.Kind = wire.User
+	s.signs(id, &first)
 	for range 3 { // a step can come in between, and then it reads once more
 		was, err := s.Session(before)
 		if err != nil {
@@ -307,6 +309,7 @@ func (s *Store) takeOver(was wire.Session, id string, row wire.Session, first wi
 		t.Older = append([]string{old.took.From}, old.took.Older...)
 	}
 	old.wasTold(t)
+	t.Words = old.toldWords(0)
 	first.Kind, first.Account, first.Model, first.Effort, first.Auto, first.Own = wire.User, row.Account, row.Model, row.Effort, row.Auto, row.Own
 	if first.ID == "" {
 		first.ID = NewID()

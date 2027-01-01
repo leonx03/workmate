@@ -102,6 +102,9 @@ func TestWhatStoodBehindAMessageThatIsTakenBack(t *testing.T) {
 		if n := again().Heard(id, "kid"); n != 0 {
 			t.Errorf("%q: it heard of %d", role, n)
 		}
+		if l := again().Retell(id); len(l) != 1 || !slices.Equal(l[0].Words, []string{"kid", nobodyKnows}) {
+			t.Errorf("%q: it does not keep whose words that had: %+v", role, l)
+		}
 
 		again, id = halting(t, role)
 		add(t, again(), id, wrote("two"), report)

@@ -732,7 +732,7 @@ func visible(evs []wire.Event) []wire.Event {
 			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine = "", 0, "", nil, false
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Words = "", 0, "", nil, false, nil
 			out = append(out, ev)
 		}
 	}

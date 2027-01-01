@@ -205,6 +205,28 @@ func (b *Box) choose(id string, by By, s Session, on bool, over []Reason, phone 
 	return nil
 }
 
+// OffToo turns off in the next session what a person turned off in the one before it, here or only on its
+// computer. What they turned on there does not go along.
+func (b *Box) OffToo(before, next string, half Half) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.broken != nil { // what is off there is not known, and can count again later
+		return b.broken
+	}
+	off := map[string]*Switch{}
+	for _, t := range b.rules.Tools {
+		if x := b.rules.Sessions[before][t.ID]; x != nil && x.Off || half.Sessions[before][t.ID].Off {
+			off[t.ID] = &Switch{Off: true}
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	all, _ := b.switches(func(_, _ string, x *Switch) *Switch { return x })
+	all[next] = off
+	return b.keepAll(b.rules.Tools, all)
+}
+
 // Forget drops what was chosen for a session that is gone.
 func (b *Box) Forget(session string) error {
 	b.mu.Lock()

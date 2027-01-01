@@ -113,7 +113,7 @@ func (s *session) unhears(seq int64) {
 }
 
 // Retell gives the messages of Workmate that a Stop took back and that were not told again: notes, and
-// reports on the end of work. How things stand now says all the others.
+// reports on the end of work. How things stand now says all the others. Words says whose are in it.
 func (s *Store) Retell(id string) []wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
@@ -121,7 +121,11 @@ func (s *Store) Retell(id string) []wire.Event {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return slices.Clone(ses.retell)
+	out := slices.Clone(ses.retell)
+	for i := range out { // the one that tells it again adds to this how it is then
+		out[i].Words = wordsOf(out[i].From, out[i].Words)
+	}
+	return out
 }
 
 // lifted is who stopped a session, and the messages and answers that let it go on since then, by their

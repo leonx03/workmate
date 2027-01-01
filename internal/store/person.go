@@ -21,6 +21,12 @@ const mostFrom = 20
 type mixed struct {
 	mix     []string // the sessions whose words the agent still has. What it does by itself later can come from those
 	mixGone bool     // the agent that had them is gone, so the next turn of a person ends that
+
+	// Of agents that are gone: a report can still be about a turn of then, which is one before this step.
+	older   []string
+	olderTo int64
+
+	tookOver bool // an agent had what the lead before this one kept, and a turn ended since
 }
 
 // allFrom puts lists of such sessions together.
@@ -43,6 +49,7 @@ func (s *session) mixes(msg wire.Event, from []string, sure bool) {
 	case len(from) > 0:
 		s.mix, s.mixGone = allFrom(s.mix, from), false
 	case sure && s.mixGone:
+		s.older, s.olderTo = allFrom(s.older, s.mix), msg.Seq
 		s.mix, s.mixGone = nil, false
 	}
 }
@@ -56,18 +63,114 @@ func (s *session) itselfFrom() []string {
 	return allFrom(s.last.from, s.mix)
 }
 
-// writers gives whose words a message has, other than of a person. A new lead gets what the one before it
-// kept, also if a person let it take over.
-func (s *session) writers(msg wire.Event) []string {
-	switch {
-	case fromPerson(msg) && msg.Pressed != wire.PressedTake:
-		return nil
-	case msg.Pressed == wire.PressedTake && s.took != nil:
-		return []string{s.took.From}
-	case msg.Kind != wire.User || msg.From == s.sum.ID: // Workmate itself wrote it, about no other session
-		return []string{nobodyKnows}
+// writers gives whose words a message has, other than of a person: of the session that sent it, and of those
+// that wrote in the turn in which it did. In its first turn a new lead gets what the one before it kept,
+// whoever let it take over and whoever writes then.
+func (s *session) writers(msg wire.Event) (out []string) {
+	if s.took != nil && !s.tookOver {
+		out = wordsOf(s.took.From, s.took.Words)
 	}
-	return []string{msg.From} // also without a name
+	switch {
+	case msg.Pressed == wire.PressedTake && s.took != nil, fromPerson(msg) && msg.Pressed != wire.PressedTake:
+	case msg.Kind != wire.User || msg.From == s.sum.ID: // Workmate itself wrote it, about no other session
+		out = allFrom(out, []string{nobodyKnows}, msg.Words)
+	default:
+		out = allFrom(out, wordsOf(msg.From, msg.Words)) // also without a name
+	}
+	return slices.DeleteFunc(out, func(id string) bool { return id == s.sum.ID }) // what it said itself
+}
+
+// wordsOf reads what a step says of whose words came with it.
+func wordsOf(from string, words []string) []string {
+	if len(words) == 0 { // from before this was kept
+		return allFrom([]string{from, nobodyKnows})
+	}
+	return allFrom([]string{from}, words)
+}
+
+// agentWords gives whose words this session can pass on with what its agent sends now: of all that wrote in the
+// turn that goes on.
+func (s *session) agentWords() []string {
+	switch {
+	case s.now != nil:
+		return allFrom([]string{s.sum.ID}, s.now.from)
+	case s.alone != nil:
+		return allFrom([]string{s.sum.ID}, s.alone.from)
+	}
+	return allFrom([]string{s.sum.ID}, s.soFar(), s.waiting()) // an agent can have what waits already
+}
+
+// soFar gives who wrote in what the agent still has, and before its first turn who wrote what waits for it.
+func (s *session) soFar() []string {
+	if s.last == nil && len(s.pending) > 0 {
+		return allFrom(s.mix, s.waiting())
+	}
+	return s.itselfFrom()
+}
+
+func (s *session) waiting() (out []string) {
+	for _, p := range s.pending {
+		if ForAgent(p.Kind) {
+			out = allFrom(out, s.beganBy(p))
+		}
+	}
+	return out
+}
+
+// toldWords gives whose words can be in what Workmate tells of this session, from that step on: of all that
+// wrote in it while its agent was there.
+func (s *session) toldWords(since int64) []string {
+	out := allFrom([]string{s.sum.ID}, s.soFar())
+	for _, b := range []*begun{s.now, s.alone, s.cut} {
+		if b != nil {
+			out = allFrom(out, b.from)
+		}
+	}
+	if since < s.olderTo {
+		out = allFrom(out, s.older)
+	}
+	return out
+}
+
+// WordsOf gives whose words can be in what Workmate tells of a session, as Event.Words.
+func (s *Store) WordsOf(id string) []string {
+	ses, err := s.get(id)
+	if err != nil {
+		return []string{id, nobodyKnows}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.toldWords(0)
+}
+
+// signs writes in a message of a session whose words it has, as that is at this moment. It needs no lock of
+// a session.
+func (s *Store) signs(to string, ev *wire.Event) {
+	if ev.Kind != wire.User || ev.From == "" {
+		return
+	}
+	about := []string{ev.From}
+	if ev.By == wire.Self {
+		about = allFrom(about, ev.Threads)
+	}
+	for _, id := range about {
+		if id == to {
+			continue
+		}
+		words := []string{id, nobodyKnows}
+		if ses, err := s.get(id); err == nil {
+			ses.mu.Lock()
+			if ev.By != wire.Self {
+				words = ses.agentWords()
+			} else if id == ev.From {
+				words = ses.toldWords(ev.About)
+			} else {
+				words = ses.toldWords(0)
+			}
+			ses.mu.Unlock()
+		}
+		ev.Words = allFrom(ev.Words, words)
+	}
 }
 
 // beganBy gives the sessions whose words are in the turn that this message begins, or that it joins.

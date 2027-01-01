@@ -492,3 +492,176 @@ func TestToolsAfterATakeover(t *testing.T) {
 	n.begins(next)
 	n.has("no yes goes along", next, "nothing")
 }
+
+// tells lets one session send a message to another one, with the tool of its agent.
+func (n *givenNet) tells(from, to string) {
+	n.t.Helper()
+	got, why := n.ask(wire.SupervisorAsk{Session: from, Do: "send", To: to, Text: "look it up", OK: true})
+	if why != "" || !strings.HasPrefix(got.Text, "Sent.") {
+		n.t.Fatalf("%+v %s", got, why)
+	}
+	n.begins(to)
+}
+
+// Words of a session without the tool do not reach it through another one: not with a message, and not with a
+// report.
+func TestToolsWithAStepInBetween(t *testing.T) {
+	n := newGivenNet(t)
+	given, none := n.under(n.boss, n.gives(false)...), n.under(n.boss)
+	mine := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	n.begins(mine)
+	n.rest(mine, "done")
+	n.rest(given, "ready")
+	n.tells(n.boss, given)
+	n.has("a message of a turn of a person", given, "all")
+	n.rest(n.boss, "done")
+	n.rest(given, "done")
+	n.begins(n.boss)
+	n.has("a report of who has it", n.boss, "all")
+
+	n.rest(n.boss, "done")
+	n.rest(none, "look it up")
+	n.begins(n.boss)
+	n.has("a report of who has none", n.boss, "nothing")
+	n.tells(n.boss, given)
+	n.has("and then to one that was given it", given, "nothing")
+	n.tells(n.boss, mine)
+	n.has("and then to one of a person", mine, "nothing")
+	late, _ := n.starts(wire.SupervisorAsk{Session: n.boss, Give: n.gives(false)})
+	n.has("and then a new one", late, "nothing")
+	look := func(when string) {
+		t.Helper()
+		n.has(when+", the one that was given it", given, "nothing")
+		n.has(when+", the one of a person", mine, "nothing")
+	}
+	n.rest(n.boss, "done")
+	look("the sender is at rest")
+	n.srv.Close()
+	n.net = newNetIn(t, n.dir)
+	h := toolHello()
+	h.Live = []string{n.boss, given, none, mine, late}
+	n.connect("pc", "key", h)
+	look("after a start of the server")
+
+	n.writes(n.boss, "")
+	n.has("a person writes to the first again", n.boss, "all")
+	n.rest(given, "done")
+	n.rest(n.boss, "done")
+	n.writes(n.boss, "")
+	n.tells(n.boss, given)
+	n.has("and that one sends again", given, "all")
+	n.rest(n.boss, "done")
+	n.rest(given, "I looked")
+	n.begins(n.boss)
+	n.has("a report of an agent that still has those words", n.boss, "nothing")
+}
+
+// What a person turned off in a lead is off in the next one too, until they turn it on there.
+func TestWhatIsOffStaysOffAtATakeover(t *testing.T) {
+	person := func(n *givenNet, lead string) string {
+		n.t.Helper()
+		return n.mustNext(lead, wire.TakeOver{Account: "a", Model: "big"})
+	}
+	coordinator := func(n *givenNet, lead string) string {
+		n.t.Helper()
+		got, why := n.ask(wire.SupervisorAsk{Session: n.boss, Do: "takeover", To: lead, Text: "go on", OK: true})
+		if why != "" {
+			n.t.Fatal(why)
+		}
+		return strings.Trim(strings.Fields(got.Text)[2], ".")
+	}
+	here := func(n *givenNet, lead string) { // only its computer has it written down
+		h := toolbox.Half{Sessions: map[string]map[string]toolbox.Only{lead: {n.v.ID: {Off: true}}}}
+		n.srv.toolHalves.put(n.pc, &h)
+	}
+	for what, x := range map[string]struct {
+		off  func(n *givenNet, lead string)
+		next func(n *givenNet, lead string) string
+	}{
+		"by a person":                      {func(n *givenNet, lead string) { n.turns(lead, true) }, person},
+		"by a coordinator":                 {func(n *givenNet, lead string) { n.turns(lead, true) }, coordinator},
+		"off only there, by a person":      {here, person},
+		"off only there, by a coordinator": {here, coordinator},
+	} {
+		t.Run(what, func(t *testing.T) {
+			n := newGivenNet(t)
+			lead, _ := n.starts(wire.SupervisorAsk{Session: n.boss, Do: "manage", Give: n.gives(false)})
+			id := n.under(lead, n.gives(false)...)
+			n.has("before", id, "all")
+			x.off(n, lead)
+			n.rest(lead, "done")
+			next := x.next(n, lead)
+			if _, off := n.srv.tools.Just(n.v.ID, toolbox.Session{ID: next}); !off {
+				t.Error("it is not off before the first turn")
+			}
+			n.begins(next)
+			n.has("the next lead", next, "nothing")
+			n.has("below it", id, "nothing")
+			again := person(n, func() string { n.rest(next, "done"); return next }())
+			n.happen(again, wire.Event{Kind: wire.Agent, ID: "conversation"})
+			n.writes(again, "")
+			n.has("the one after that, when a person writes", again, "nothing")
+			n.writes(id, "")
+			n.has("below it, when a person writes", id, "nothing")
+			s, _, err := n.srv.toolsIn(again)
+			n.must(err)
+			n.must(n.srv.tools.Switch(n.v.ID, toolbox.By{ID: n.pc, Name: "pc"}, s, true, []toolbox.Reason{toolbox.NotNow}))
+			n.has("a person turned it on there", again, "all")
+			n.has("and then below it", id, "all")
+		})
+	}
+}
+
+// If that cannot be written down, no lead takes over, and nothing is left of one that did not.
+func TestNoTakeoverWithoutWhatIsOff(t *testing.T) {
+	n := newGivenNet(t)
+	lead := n.leads("big", wire.Lead)
+	n.turns(lead, true)
+	rules := filepath.Join(n.dir, "tools", "rules.json")
+	n.rest(lead, "done")
+	n.must(os.Rename(rules, rules+".was"))
+	n.must(os.Mkdir(rules, 0o700))
+	code, _, says := n.net.next(lead, wire.TakeOver{Account: "a", Model: "big"})
+	n.must(os.Remove(rules))
+	n.must(os.Rename(rules+".was", rules))
+	if code != 409 || !strings.Contains(says, "which tools are off") || n.session(lead).Next != "" {
+		t.Errorf("%d %s", code, says)
+	}
+	repair := n.breakDisk(n.srv.opt.Dir, lead)
+	code, _, _ = n.net.next(lead, wire.TakeOver{ID: "thenextleadthatneverwas000", Account: "a", Model: "big"})
+	repair()
+	_, off := n.srv.tools.Just(n.v.ID, toolbox.Session{ID: "thenextleadthatneverwas000"})
+	if is := n.session(lead).Next != ""; is != (code == 200) || off != is {
+		t.Errorf("%d: took over: %v, off: %v", code, is, off)
+	}
+}
+
+// The first turn of a next lead has at most what the one before it had, whoever let it take over.
+func TestTheFirstTurnAfterATakeover(t *testing.T) {
+	for _, by := range []string{"a person", "a coordinator"} {
+		for model, want := range map[string]string{"small": "nothing", "big": "all"} {
+			n := newGivenNet(t)
+			lead, _ := n.starts(wire.SupervisorAsk{Session: n.boss, Do: "manage", Model: model, Give: n.gives(false)})
+			n.has(by+", the lead on "+model, lead, want)
+			n.rest(lead, "done")
+			next := ""
+			if by == "a person" {
+				next = n.mustNext(lead, wire.TakeOver{Account: "a", Model: "big"})
+			} else {
+				got, why := n.ask(wire.SupervisorAsk{Session: n.boss, Do: "takeover", To: lead, Model: "big", Text: "go on", OK: true})
+				if why != "" {
+					t.Fatal(why)
+				}
+				next = strings.Trim(strings.Fields(got.Text)[2], ".")
+			}
+			n.begins(next)
+			n.has(by+", the first turn after "+model, next, want)
+			if got := n.srv.store.BegunBy(next); !slices.Contains(got, lead) || !slices.Contains(got, n.boss) {
+				t.Errorf("%s: %q", by, got)
+			}
+			n.happen(next, wire.Event{Kind: wire.Agent, ID: "conversation"})
+			n.writes(next, "")
+			n.has(by+", when a person writes after "+model, next, "all")
+		}
+	}
+}

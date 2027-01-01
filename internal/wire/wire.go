@@ -362,6 +362,7 @@ type Takeover struct {
 	Faults []Fault   `json:"faults,omitempty"`
 	Checks []Checked `json:"checks,omitempty"`
 	Lands  []Land    `json:"lands,omitempty"`
+	Words  []string  `json:"words,omitempty"` // as Event.Words, of what it kept
 }
 
 // ForPage is that without the rest.
@@ -660,6 +661,10 @@ type Event struct {
 	N   int64  `json:"n,omitempty"`
 
 	Along []ToolAlong `json:"along,omitempty"` // of a Created: the tools that the session which started it gave it
+
+	// Words are all sessions of which a message with From can have words: that one, and those that wrote in its
+	// turn when it sent this. A message of before this has none, and then nobody knows. The store writes it.
+	Words []string `json:"words,omitempty"`
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something

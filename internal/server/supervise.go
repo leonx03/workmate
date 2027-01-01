@@ -1971,7 +1971,7 @@ func (s *Server) tellTaken(l *link) {
 				break
 			}
 			evs, err := s.write(x.ID, l, func(me wire.Session) wire.Event {
-				ev := wire.Event{From: old.From, Threads: old.Threads, About: old.About, Upto: old.Upto, Under: old.Under, Again: old.Seq}
+				ev := wire.Event{From: old.From, Threads: old.Threads, About: old.About, Upto: old.Upto, Under: old.Under, Again: old.Seq, Words: old.Words}
 				if ev.Text = strings.TrimPrefix(strings.TrimPrefix(old.Text, store.FromWorkmate+" "), notSeen); old.Own && !me.Own {
 					ev.Text = "Something was told here on a local model, and a Stop took it back before the model read it. What it was does not go to an outside model. Tell the user."
 				}
@@ -2088,6 +2088,11 @@ func (s *Server) tell(r ending) error {
 		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
+		for _, z := range r.left { // steps of sessions under a lead stand in its report
+			if z.of != "" && !slices.Contains(ev.Words, z.of) {
+				ev.Words = append(ev.Words, s.store.WordsOf(z.of)...)
+			}
+		}
 		ev.Fine = s.reportFine(me, r, ev)
 		return ev
 	})
