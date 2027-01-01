@@ -31,7 +31,7 @@ var (
 type privateSites struct {
 	mu    sync.Mutex
 	all   map[string]*privateSite // by the ID of the yes
-	turns map[string]bool         // the threads that work on an answer to a message
+	turns map[string]bool         // the threads that work on an answer, by the same signs as at the server: see heard
 }
 
 type privateSite struct {

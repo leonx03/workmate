@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -464,6 +466,106 @@ func TestASiteThatGoesWhileItOpens(t *testing.T) {
 	s.opens("shop.example", false)
 	s.orderPrivate(wire.PrivateOrder{Do: wire.PrivateOpen, Thread: s.id.String(), Account: "o", Model: local, Site: &wire.PrivateSite{ID: "z", Site: "other.example"}})
 	s.agree("after one that the server refuses", "shop.example")
+}
+
+// An answer is what the page sees as one, also if its message waited for the end of the one before, or if
+// the agent began by itself. This is with the real host.
+func TestASiteForAnAnswerThatWaited(t *testing.T) {
+	s := readyForSites(t)
+	file, err := os.ReadFile(filepath.Join(s.here, "agent"))
+	ok(t, err)
+	let := func(what string) { ok(t, os.WriteFile(string(file)+what, nil, 0o600)) }
+	n := 0
+	works := func(what string) { // it says something in one more answer
+		t.Helper()
+		n++
+		s.until(what, func() bool {
+			texts := 0
+			for _, ev := range s.steps(s.id.String()) {
+				if ev.Kind == wire.Text {
+					texts++
+				}
+			}
+			return texts == n
+		})
+	}
+	say := func(text string) { // until the host has it
+		t.Helper()
+		was := s.thread().says.Load()
+		s.says(map[string]any{"do": "say", "thread": s.id.String(), "text": text})
+		s.until("the host has "+text, func() bool {
+			x := s.thread()
+			x.saying.Lock()
+			defer x.saying.Unlock()
+			return x.says.Load() > was
+		})
+	}
+
+	say("one (works)")
+	works("the first answer")
+	say("two (works)")
+	s.opens("shop.example", true)
+	s.agree("in the first answer, while a message waits", "shop.example")
+	let(".goes")
+	works("the second answer")
+	s.agree("in the second answer, after one for the first", "")
+	s.opens("shop.example", true)
+	s.agree("in the second answer", "shop.example")
+	say("three (waits)") // it says nothing, so for the page no answer began
+	let(".goes")
+	s.agree("after the second answer", "")
+	s.until("the page sees it at rest", func() bool { return !s.window().Threads[0].Busy })
+	s.opens("shop.example", true)
+	s.agree("before the next one says something", "shop.example")
+	let(".goes")
+	s.rests()
+	say("four (works)")
+	works("the next answer")
+	if s.agree("in the next answer", "shop.example"); !s.window().Threads[0].Busy {
+		t.Error("the page does not see that it works")
+	}
+
+	// Stop shuts it, and the message that waited begins after that.
+	say("five (works)")
+	s.says(map[string]any{"do": "stop", "thread": s.id.String()})
+	s.agree("after Stop", "")
+	let(".goes")
+	works("the one that waited")
+	s.opens("shop.example", true)
+	s.agree("in the one that waited", "shop.example")
+	let(".goes")
+	s.rests()
+	s.agree("after that one", "")
+
+	say("six (works later)")
+	s.rests()
+	let(".wakes")
+	works("it begins by itself")
+	s.opens("shop.example", true)
+	s.agree("in an answer that it began by itself", "shop.example")
+	let(".goes")
+	s.rests()
+	s.agree("after that", "")
+
+	// The signs are those of atWork at the server, and none counts once the thread is closed.
+	x := s.thread()
+	on := func() bool {
+		s.sites.mu.Lock()
+		defer s.sites.mu.Unlock()
+		return s.sites.turns[x.id]
+	}
+	for _, kind := range []string{wire.Text, wire.Tool, wire.Result} {
+		if x.heard("", wire.Event{Kind: kind}); !on() {
+			t.Errorf("%s does not count as at work", kind)
+		}
+		if x.heard("", wire.Event{Kind: wire.Done}); on() {
+			t.Errorf("after the end of %s it counts as at work", kind)
+		}
+	}
+	x.Close()
+	if x.heard("", wire.Event{Kind: wire.Text}); on() {
+		t.Error("what a closed thread still says counts as an answer")
+	}
 }
 
 // Without a connection nobody can shut it from elsewhere, and the app counts on by itself.

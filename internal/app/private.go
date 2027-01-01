@@ -506,8 +506,13 @@ func (t *PrivateThread) wakes(ctx context.Context) error {
 }
 
 func (t *PrivateThread) heard(_ string, ev wire.Event) {
-	if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+	switch ev.Kind {
+	case wire.Done, wire.Stopped:
 		t.app.siteTurn(t.id, false)
+	case wire.Text, wire.Tool, wire.Result: // also of a message that waited, and of an answer that its agent began by itself
+		if !t.closed() {
+			t.app.siteTurn(t.id, true)
+		}
 	}
 	if ev.Kind == wire.Agent {
 		if !aTalk.MatchString(ev.ID) {
