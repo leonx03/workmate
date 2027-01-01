@@ -150,6 +150,10 @@ func (b *Box) Just(id string, s Session) (on, off bool) {
 // Switch turns a tool off for one session, or on. Over is what the person saw that stops it there: if
 // something else does by now, nothing changes.
 func (b *Box) Switch(id string, by By, s Session, on bool, over []Reason) error {
+	return b.choose(id, by, s, on, over, false)
+}
+
+func (b *Box) choose(id string, by By, s Session, on bool, over []Reason, phone bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t := b.tool(id)
@@ -159,8 +163,11 @@ func (b *Box) Switch(id string, by By, s Session, on bool, over []Reason) error 
 	was := b.rules.Sessions[s.ID][id]
 	next, what := &Switch{Off: true}, "switched it off in one session"
 	if on {
-		if s.Knows < 3 {
+		if s.Knows < 3 || phone && s.Knows < 5 {
 			return ErrOldApp
+		}
+		if phone && !b.phoneMay(t, s) {
+			return ErrPhone
 		}
 		next, what = &Switch{Round: t.Round, For: s.whom()}, "switched it on, only for one session"
 		if was != nil && was.Off && !slices.Contains(over, NotNow) {
@@ -235,6 +242,7 @@ type Found struct {
 	Stops []Reason `json:"stops,omitempty"` // of the server
 	Named string   `json:"named,omitempty"` // whether a person wrote that name there: yes, no, or nothing if that cannot be told
 	Led   bool     `json:"led,omitempty"`   // the work of this turn came from another session
+	Phone bool     `json:"phone,omitempty"` // a phone can turn it on there, as far as the server knows
 }
 
 // Sum is of anything that was shown to a person, so that a yes is for exactly that.

@@ -40,7 +40,7 @@ func toolFail(w http.ResponseWriter, err error) {
 	for _, x := range []struct {
 		err  error
 		code int
-	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}, {toolbox.ErrOther, http.StatusConflict}} {
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}, {toolbox.ErrWider, http.StatusForbidden}, {toolbox.ErrPhone, http.StatusForbidden}, {toolbox.ErrOther, http.StatusConflict}} {
 		if errors.Is(err, x.err) {
 			http.Error(w, x.err.Error(), x.code)
 			return

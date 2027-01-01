@@ -221,8 +221,8 @@ func TestACardForThisComputer(t *testing.T) {
 	}
 }
 
-// Only the window of the computer itself says yes: no phone, no other computer, and no session that has
-// the mouse.
+// Only the window of the computer itself says yes here: no other computer, no session that has the mouse, and
+// no phone that does not say to what: see TestACardAnsweredOnAPhone.
 func TestWhoSaysYesToACard(t *testing.T) {
 	p := newCards(t)
 	v := p.offers("Notes", noFolder)
@@ -244,8 +244,8 @@ func TestWhoSaysYesToACard(t *testing.T) {
 		none("a phone")
 	}
 	on := map[string]any{"session": p.id, "on": true, "over": []string{string(toolbox.NotFolder)}}
-	if code, _ := p.do(p.phone, "POST", "/api/tools/"+v.ID+"/session", on, nil); code != 403 {
-		t.Errorf("a phone turned it on: %d", code)
+	if code, _ := p.do(p.phone, "POST", "/api/tools/"+v.ID+"/session", on, nil); code != 409 {
+		t.Errorf("a phone that does not say what it saw turned it on: %d", code)
 	}
 	o := p.laptop()
 	if code, _ := o.does("POST", "/api/tools/"+v.ID+"/session", on, nil); code != 403 {
@@ -356,6 +356,28 @@ func TestTheWordsOfAnAgentOnACard(t *testing.T) {
 	}
 }
 
+// leads is a coordinator at work, and what begins a session for it.
+func (p *presses) leads() (boss string, begins func(task string) string) {
+	p.t.Helper()
+	var made struct{ ID string }
+	eventually(p.t, "a coordinator begins", func() bool {
+		code, _ := p.do(p.phone, "POST", "/api/sessions", map[string]string{"computer": p.app.ownID(), "folder": p.work, "account": "c", "model": "big", "place": wire.Sandbox, "role": wire.Coordinator, "text": "think"}, &made)
+		return code == 200
+	})
+	boss = made.ID
+	eventually(p.t, "it is at work", func() bool { return p.app.opt.Agent.Working(boss) })
+	return boss, func(task string) string {
+		p.t.Helper()
+		b, _ := json.Marshal(map[string]string{"task": task, "model": "big", "title": "One"})
+		r := p.hears(p.useIn(boss, "start_session", string(b)))
+		id, _, _ := strings.Cut(strings.TrimPrefix(r.Text, "Started as "), ".")
+		if !r.OK {
+			p.t.Fatalf("%+v", r)
+		}
+		return id
+	}
+}
+
 // A card of a turn that another session began gives the tool to that session alone. It works there in
 // a turn that began with a person.
 func TestACardUnderACoordinator(t *testing.T) {
@@ -363,23 +385,7 @@ func TestACardUnderACoordinator(t *testing.T) {
 	p.offers("Notes", func(r *toolbox.Rules) { // the server chooses the account of what a coordinator starts
 		r.Who = append(r.Who, toolbox.Who{Kind: wire.Claude, Name: "Second", Models: []string{"big-1"}})
 	})
-	var made struct{ ID string }
-	eventually(t, "a coordinator begins", func() bool {
-		code, _ := p.do(p.phone, "POST", "/api/sessions", map[string]string{"computer": p.app.ownID(), "folder": p.work, "account": "c", "model": "big", "place": wire.Sandbox, "role": wire.Coordinator, "text": "think"}, &made)
-		return code == 200
-	})
-	boss := made.ID
-	eventually(t, "it is at work", func() bool { return p.app.opt.Agent.Working(boss) })
-	begins := func(task string) string {
-		t.Helper()
-		b, _ := json.Marshal(map[string]string{"task": task, "model": "big", "title": "One"})
-		r := p.hears(p.useIn(boss, "start_session", string(b)))
-		id, _, _ := strings.Cut(strings.TrimPrefix(r.Text, "Started as "), ".")
-		if !r.OK {
-			t.Fatalf("%+v", r)
-		}
-		return id
-	}
+	_, begins := p.leads()
 	p.id = begins("look in Notes (waits)")
 	p.goes()
 	if p.atHand(unchanged) != 0 {

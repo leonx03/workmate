@@ -1380,6 +1380,8 @@ type Command struct {
 	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
 
 	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
+
+	Tool *ToolWord `json:"tool,omitempty"` // of a UseTool
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -2561,7 +2563,7 @@ type State struct {
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
 // that adds a rule for tools. A tool with a rule that one of them does not know is off there.
-const ToolRules = 4
+const ToolRules = 5
 
 // AskTool is the Tool of a question of an agent that misses a tool. Its Text is what the agent called
 // that, and nothing in it says whether there is such a tool.
@@ -2595,7 +2597,39 @@ type ToolCard struct {
 	More     bool     `json:"more,omitempty"`   // and for its folder or this computer
 	Whole    *ToolAll `json:"whole,omitempty"`  // what goes on with it if this computer has no yes for the tool yet
 	Does     []Doing  `json:"does,omitempty"`   // what the session may do with it then
+	Phone    bool     `json:"phone,omitempty"`  // a person can do that on a phone too, with a ToolWord. A plain yes never counts
 	Sum      string   `json:"sum,omitempty"`    // of all that was shown: a yes is for exactly that
+}
+
+// UseTool is the kind of a Command with what a person on a phone wants of a tool in a session: see ToolWord. Only
+// an app that knows ToolRules of 5 gets it, and it answers with a ToolSaid. ID is of this request, and By the
+// name of the phone.
+const UseTool = "tool"
+
+// What a ToolWord does. Turning off is not in it: the server does that itself.
+const (
+	ToolOn   = "on"   // in this session, from the line above its conversation
+	ToolYes  = "yes"  // to a card
+	ToolLook = "look" // it only asks for the card as it is now
+)
+
+// ToolWord is what a person chose on a phone, with what they saw. The app looks at all of it in its own half.
+type ToolWord struct {
+	Do    string   `json:"do"`
+	Tool  string   `json:"tool,omitempty"`  // its ID
+	Seen  int      `json:"seen,omitempty"`  // the number of the tool as they saw it
+	Stops []string `json:"stops,omitempty"` // what stood there as the reason that it is off
+	Ask   string   `json:"ask,omitempty"`   // the ID of the question with the card
+	Sum   string   `json:"sum,omitempty"`   // of the card
+	How   string   `json:"how,omitempty"`   // for this session, or in a new conversation
+}
+
+// ToolSaid is the answer of the app to a UseTool.
+type ToolSaid struct {
+	ID      string    `json:"id"`
+	Code    int       `json:"code"` // of HTTP
+	Problem string    `json:"problem,omitempty"`
+	Card    *ToolCard `json:"card,omitempty"`
 }
 
 // ToolAll is where a tool is on by its rules.

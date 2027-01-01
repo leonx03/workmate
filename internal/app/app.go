@@ -819,6 +819,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		}()
 		return
 	}
+	if c.Type == wire.UseTool && c.Tool != nil {
+		go a.toolForPhone(ctx, c)
+		return
+	}
 	if c.Type == wire.Serve {
 		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
 		return

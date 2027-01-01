@@ -273,11 +273,16 @@ func (b *Box) Set(id string, by By, r Rules) (View, error) {
 			}
 		}
 		sets("what it may do", other)
-		if len(what) == 0 {
-			return "", nil
-		}
-		return "changed " + strings.Join(what, ", "), nil
+		return changedWhat(what), nil
 	})
+}
+
+// changedWhat says it for the list of changes, and nothing if nothing did.
+func changedWhat(what []string) string {
+	if len(what) == 0 {
+		return ""
+	}
+	return "changed " + strings.Join(what, ", ")
 }
 
 // Unlinked takes a computer away from all tools. What it still wanted to send is dropped by who
