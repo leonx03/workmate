@@ -21,7 +21,7 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Linked folder** | A folder on a computer in which agents may work, with rights for each account. They also count in the folders in it, up to one with rights of its own. |
 | **Sandbox** | A container of its own in which a session can work, with its own copy and no folder of the computer. This is a wall. |
 | **Tool** | An outside service or program that a person added, such as Gmail, with one sign-in, kept by the server, and rules for which computers, folders, accounts and models may use it, and what asks first. The tools that Workmate itself gives an agent are called "tools of Workmate". |
-| **Action** | One thing that a tool can do, such as sending a message. Each has its own choice: off, ask each time, ask once per session, or by itself. So far only off, and once per session for what reads. |
+| **Action** | One thing that a tool can do, such as sending a message. Each has its own choice: off, ask each time, ask once per session, or by itself. |
 | **Vault** | A password manager to which Workmate brings a new key, such as 1Password. |
 | **Keeper** | The program that uses a vault, apart from the app and from every agent. It runs for one task. |
 | **Wide yes** | A yes of a person with which one session uses the desktop of its computer in every program that Workmate allows, until it is taken back or the session ends. It is only in memory. The page does not use this word; it says that the session may use the computer. |
