@@ -427,7 +427,7 @@ jobs:
           # For both kinds of yes: DeskDive, and the mouse and keyboard of Workmate itself.
           for kind in one_program the_computer; do grep -q -- "--- PASS: TestDesk/a_yes_for_$kind " both.txt; done
           # And the program that people download, in which a step waits for a yes.
-          go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealDesk$' -v ./cmd/workmate 2>&1 | tee real.txt
+          go test -count=10 -timeout 30m -tags "$(cat cmd/workmate/tags)" -run '^TestRealDesk$' -v ./cmd/workmate 2>&1 | tee real.txt
           grep -q -- '--- PASS: TestRealDesk ' real.txt
   windows-through:
     needs: green
