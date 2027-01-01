@@ -170,6 +170,13 @@ jobs:
         with: {pattern: release-*, path: release, merge-multiple: true}
       - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestAReleaseOfThisBuild$' -v ./internal/release/make
         env: {WORKMATE_TEST_BUILT: "${{ github.workspace }}/release"}
+      - name: The real key is in it
+        # The last step, so that it hides nothing else.
+        run: |
+          go run ./internal/release/make key || {
+            echo "::error title=Waits for the real key::Nothing is broken. The owner still has to make the key with which GitHub signs releases, and its public line has to go in internal/release/keys.go. Until then this may not be merged."
+            exit 1
+          }
   linux-look:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
@@ -430,6 +437,24 @@ jobs:
           # And the program that people download, in which a step waits for a yes.
           go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealDesk$' -v ./cmd/workmate 2>&1 | tee real.txt
           grep -q -- '--- PASS: TestRealDesk ' real.txt
+  windows-together:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # The app finds a made-up release on this computer itself, and Update is pressed in its
+    # window. The test builds the programs, with an address and keys of its own, and hands none of them on.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
+      - name: A release, from the look to the new version
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          go test -count=1 -timeout 25m -tags "$(cat cmd/workmate/tags)" -run '^TestRealUpdate$' -v ./cmd/workmate 2>&1 | tee update.txt
+          grep -q -- '--- PASS: TestRealUpdate ' update.txt
+        env: {WORKMATE_TEST_INSTALL: 1}
   windows-through:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
@@ -488,9 +513,9 @@ jobs:
   # Green only when all parts are. On main, parts may be left out if the job green says so,
   # and then all of them but the build.
   windows:
-    needs: [green, windows-test, windows-build, windows-through, windows-keychange]
+    needs: [green, windows-test, windows-build, windows-together, windows-through, windows-keychange]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }} ${{ needs.windows-keychange.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success' || 'skipped success skipped skipped' }}"
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-together.result }} ${{ needs.windows-through.result }} ${{ needs.windows-keychange.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success' || 'skipped success skipped skipped skipped' }}"
