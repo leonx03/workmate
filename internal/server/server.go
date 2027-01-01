@@ -848,11 +848,27 @@ func fail(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("storage: %v", err)
-	if store.Full(err) {
-		http.Error(w, "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage)
+	if why, code := ofDisk(err); why != "" {
+		http.Error(w, why, code)
 		return
 	}
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
+}
+
+// ofDisk says for a person what is wrong with the disk, and the status for it, or nothing if it
+// is not the disk. It names no system, because a container does not know the one around it. One
+// that can only be read goes first: making room does not help then.
+func ofDisk(err error) (why string, code int) {
+	const do = "; check whether the drive of its computer is full, and then restart its system"
+	switch {
+	case store.ReadOnly(err):
+		return "the disk with the data of Workmate can only be read now" + do, wire.StatusReadOnly
+	case store.Full(err):
+		return "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage
+	case store.Fails(err):
+		return "the disk with the data of Workmate gives errors" + do, wire.StatusDiskFails
+	}
+	return "", 0
 }
 
 var errAway = refusal{http.StatusConflict, "this computer is not reachable"}
@@ -1661,13 +1677,21 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 
 func forget(id string) wire.Command { return wire.Command{Type: wire.Forget, Session: id, ID: id} }
 
+func noDevice(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNoDevice) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	fail(w, err)
+}
+
 func (s *Server) approve(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
 		http.Error(w, "a computer that runs agents cannot approve devices; use a phone or the server", http.StatusForbidden)
 		return
 	}
 	if err := s.Approve(r.PathValue("id")); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		noDevice(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1683,7 +1707,7 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if err := s.Remove(r.PathValue("id")); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		noDevice(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

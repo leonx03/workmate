@@ -167,3 +167,23 @@ func TestFull(t *testing.T) {
 		t.Error("nothing went wrong")
 	}
 }
+
+func TestADiskThatCanOnlyBeReadOrFails(t *testing.T) {
+	at := func(err error) error { return fmt.Errorf("x: %w", &os.PathError{Op: "write", Path: "x", Err: err}) }
+	windows := runtime.GOOS == "windows"
+	for _, x := range []struct {
+		err             error
+		readOnly, fails bool
+	}{
+		{syscall.EROFS, true, false}, {syscall.Errno(19), windows, false}, // elsewhere 19 is ENODEV
+		{syscall.EIO, false, true}, {syscall.Errno(23), false, windows}, {syscall.Errno(1117), false, windows}, // elsewhere 23 is ENFILE
+		{syscall.ENOSPC, false, false}, {syscall.EACCES, false, false}, {syscall.EPERM, false, false}, {os.ErrNotExist, false, false},
+	} {
+		if err := at(x.err); ReadOnly(err) != x.readOnly || Fails(err) != x.fails {
+			t.Errorf("%v: can only be read %v, fails %v", x.err, ReadOnly(err), Fails(err))
+		}
+	}
+	if ReadOnly(nil) || Fails(nil) {
+		t.Error("nothing went wrong")
+	}
+}

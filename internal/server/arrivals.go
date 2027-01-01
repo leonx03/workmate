@@ -859,12 +859,13 @@ func (s *Server) startReady(computer string) {
 // in the log.
 func whyNot(err error) string {
 	var r refusal
-	if errors.As(err, &r) || !errors.As(err, new(*os.PathError)) && !store.Full(err) {
+	disk, _ := ofDisk(err)
+	if errors.As(err, &r) || !errors.As(err, new(*os.PathError)) && disk == "" {
 		return err.Error()
 	}
 	log.Printf("storage: %v", err)
-	if store.Full(err) {
-		return "the disk with the data of Workmate is full; make room"
+	if disk != "" {
+		return disk
 	}
 	return "Workmate could not store this session"
 }

@@ -1,6 +1,10 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"sync/atomic"
+)
 
 // Disk is what a disk still takes, and all that it holds.
 type Disk struct{ Free, Total int64 }
@@ -13,6 +17,32 @@ func (e *Short) Error() string {
 		return "is full; make room"
 	}
 	return fmt.Sprintf("has room for %s, and this needs %s; make room", InWords(e.Free), InWords(e.Need))
+}
+
+var standIn atomic.Pointer[func(path string) error]
+
+// Refuse puts a disk in the place of the real one that gives an error for each file that why
+// has one for, until undo is called. It is for tests: no system gives these errors when asked.
+func Refuse(why func(path string) error) (undo func()) {
+	standIn.Store(&why)
+	return func() { standIn.Store(nil) }
+}
+
+func stands(path string) error {
+	if why := standIn.Load(); why != nil {
+		if err := (*why)(path); err != nil {
+			return &os.PathError{Op: "open", Path: path, Err: err}
+		}
+	}
+	return nil
+}
+
+// OpenToWrite is os.OpenFile for what the server keeps.
+func OpenToWrite(path string, flag int) (*os.File, error) {
+	if err := stands(path); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, flag, 0o600)
 }
 
 // InWords gives a size as the page does.
