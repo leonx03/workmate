@@ -135,7 +135,7 @@ func TestDirectIsNoYesToTheRest(t *testing.T) {
 // Nothing but Next makes or changes a yes, and one function of the app writes what it says. Another
 // place that does would not go by its rule.
 func TestOnlyNextMakesAYes(t *testing.T) {
-	writes := regexp.MustCompile(`(^|[^\]\w.])(toolbox\.)?(Yes|Only)\{|\.Tools\[[^\]]*\] = |\.Made\[[^\]]*\] = |h\.Tools, h\.Made, |\bh\.Sessions = |\.Sessions\[[^\]]*\](\[[^\]]*\])? = |\bids\[[^\]]*\] = |esHere\.change\(|\bh\.change\(|\by\.(Uses|Not|Who|Direct|Folders|Round)(\[[^\]]*\])?(, [a-z.A-Z]+)? = |\bf\.Tools = |ByPhone = `)
+	writes := regexp.MustCompile(`(^|[^\]\w.])(toolbox\.)?(Yes|Only)\{|\.Tools\[[^\]]*\] = |\.Made\[[^\]]*\] = |h\.Tools, h\.Made, |\bh\.Sessions = |\.Sessions\[[^\]]*\](\[[^\]]*\])? = |\bids\[[^\]]*\] = |esHere\.change\(|\bh\.change\(|\by\.(Uses|Not|Who|Direct|Folders|Round)(\[[^\]]*\])?(, [a-z.A-Z]+)? = |\bf\.Tools = |ByPhone = |\bdelete\(ids, |\bc\.waitsIn\(`)
 	name := regexp.MustCompile(`^func (\([^)]*\) )?(\w+)`)
 	found := map[string]bool{}
 	for _, dir := range []string{"../toolbox", "../app"} {
@@ -164,10 +164,10 @@ func TestOnlyNextMakesAYes(t *testing.T) {
 	}
 	got := slices.Sorted(maps.Keys(found))
 	want := []string{
-		"yes.go Next", "yes.go nextTool", "yes.go nextMade", "yes.go renamed", "yes.go stays", "yes.go nextOnly", "yes.go narrows", // the rule
+		"yes.go Next", "yes.go nextTool", "yes.go nextMade", "yes.go renamed", "yes.go stays", "yes.go nextOnly", "yes.go narrows", "yes.go nextNamed", // the rule
 		"yes.go Upgraded", "toolbox_here.go read", // what a file says
-		"toolbox_here.go saysYes", "toolbox_here.go only", // the one that writes, and what forgets a tool that is gone
-		"toolbox_here.go toolHalf", "toolbox_here.go madeByPhone", "rebase.go rebaseConfig", // which folders are of a phone
+		"toolbox_here.go saysYesIn", "toolbox_here.go only", // the one that writes, and what forgets a tool that is gone
+		"toolbox_here.go toolHalfOf", "toolbox_here.go waitsIn", "toolbox_here.go madeByPhone", "toolbox_here.go toolsWait", "rebase.go rebaseConfig", // which folders are of a phone, and what waits by its name
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

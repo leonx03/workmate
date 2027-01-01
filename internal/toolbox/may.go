@@ -283,7 +283,7 @@ func (b *Box) Set(id string, by By, r Rules) (View, error) {
 // Unlinked takes a computer away from all tools. What it still wanted to send is dropped by who
 // asked for it. The tools stay, for the other computers.
 func (b *Box) Unlinked(computer string) error {
-	return b.changeAll(func(x *Switch) *Switch {
+	return b.changeAll(func(_ string, x *Switch) *Switch {
 		if !x.Off && x.For.Computer == computer {
 			return nil
 		}
@@ -300,7 +300,7 @@ func (b *Box) Unlinked(computer string) error {
 
 // changeAll changes the tools for which f says yes, with one write, and the choices for
 // sessions with each. A page that shows them as they were has to look again.
-func (b *Box) changeAll(each func(*Switch) *Switch, f func(*Tool) bool) error {
+func (b *Box) changeAll(each func(tool string, x *Switch) *Switch, f func(*Tool) bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.broken != nil {
@@ -313,7 +313,7 @@ func (b *Box) changeAll(each func(*Switch) *Switch, f func(*Tool) bool) error {
 			next[i], any = t, true
 		}
 	}
-	all, other := b.switches(func(_, _ string, x *Switch) *Switch { return each(x) })
+	all, other := b.switches(func(_, tool string, x *Switch) *Switch { return each(tool, x) })
 	if !any && !other {
 		return nil
 	}
@@ -321,47 +321,112 @@ func (b *Box) changeAll(each func(*Switch) *Switch, f func(*Tool) bool) error {
 }
 
 // FolderChoice is a choice for one folder and what is in it, of one tool.
-type FolderChoice struct{ Tool, Name, Folder string }
+type FolderChoice struct {
+	Tool, Name, Folder string
+	On                 bool
+}
 
 // Folders gives the choices of all tools for folders.
 func (b *Box) Folders() (out []FolderChoice) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, t := range b.rules.Tools {
-		for _, f := range slices.Concat(t.Folders, t.Not) {
-			out = append(out, FolderChoice{t.ID, t.Name, f})
+		out = append(out, t.choices()...)
+	}
+	return out
+}
+
+func (t *Tool) choices() (out []FolderChoice) {
+	for _, f := range t.Folders {
+		if !slices.Contains(t.Not, f) {
+			out = append(out, FolderChoice{t.ID, t.Name, f, true})
+		}
+	}
+	for _, f := range t.Not {
+		out = append(out, FolderChoice{t.ID, t.Name, f, false})
+	}
+	return out
+}
+
+// Lost is a choice that a folder brought to a name where the tool had one for the same place already. That one
+// counts, and this is kept for when the name is put back.
+type Lost struct {
+	Tool string `json:"tool"`
+	Rest string `json:"rest"` // behind the name
+	On   bool   `json:"on,omitempty"`
+	New  bool   `json:"new,omitempty"`  // what the other choice was then
+	Kept bool   `json:"kept,omitempty"` // it still stands under the old name too, for another computer
+}
+
+// Renaming is a folder of one computer that gets another name.
+type Renaming struct {
+	From, To string
+	Computer string
+	Waits    []string // the tools that wait in it from now on, so a yes for one session ends
+	Others   bool     // another computer can still have the old name
+	Stays    func(FolderChoice) bool
+	Back     []Lost // what it lost by the one that this puts back
+}
+
+// Loses gives the choices that do not go along, because there is one under the new name.
+func (b *Box) Loses(from, to string, others bool) (out []Lost) {
+	all := b.Folders()
+	for _, c := range all {
+		rest, in := inName(from, c.Folder)
+		if i := slices.IndexFunc(all, func(x FolderChoice) bool { return x.Tool == c.Tool && x.Folder == to+rest }); in && i >= 0 {
+			out = append(out, Lost{c.Tool, rest, c.On, all[i].On, others})
 		}
 	}
 	return out
 }
 
-// Renamed gives the choices for a folder, and for those in it, its new name, but for those that
-// stay. Done twice it is the same as once.
-func (b *Box) Renamed(from, to string, stays func(FolderChoice) bool) error {
-	return b.changeAll(func(x *Switch) *Switch {
-		if rest, in := inName(from, x.For.Folder); in && from != to {
-			y := *x
-			y.For.Folder = to + rest
-			return &y
+// Renamed gives the choices for a folder, and for those in it, its new name, but for those that stay. A
+// choice that is under the new name already stays as it is. Done twice it is the same as once.
+func (b *Box) Renamed(r Renaming) error {
+	return b.changeAll(func(tool string, x *Switch) *Switch {
+		rest, in := inName(r.From, x.For.Folder)
+		switch {
+		case !in || r.From == r.To:
+			return x
+		case !x.Off && x.For.Computer == r.Computer && slices.Contains(r.Waits, tool):
+			return nil
 		}
-		return x
+		y := *x
+		y.For.Folder = r.To + rest
+		return &y
 	}, func(t *Tool) bool {
-		all := func(names []string) (out []string) {
-			for _, f := range names {
-				if rest, in := inName(from, f); in && !stays(FolderChoice{t.ID, t.Name, f}) {
-					f = to + rest
-				}
-				if !slices.Contains(out, f) {
-					out = append(out, f)
+		was, on, not := t.choices(), []string{}, []string{}
+		has := func(f string) bool { return slices.Contains(on, f) || slices.Contains(not, f) }
+		put := func(f string, yes bool) {
+			if yes {
+				on = append(on, f)
+			} else {
+				not = append(not, f)
+			}
+		}
+		for _, c := range was {
+			rest, in := inName(r.From, c.Folder)
+			if in && !r.Stays(c) {
+				if there := slices.ContainsFunc(was, func(x FolderChoice) bool { return x.Folder == r.To+rest }); !there {
+					c.Folder = r.To + rest
+				} else if !r.Others {
+					continue
 				}
 			}
-			return out
+			put(c.Folder, c.On)
 		}
-		on, not := all(t.Folders), all(t.Not)
+		for _, l := range r.Back {
+			if l.Tool != t.ID || has(r.To+l.Rest) {
+				continue
+			}
+			// What somebody took away since under the name that it had, does not come back by this.
+			same := slices.ContainsFunc(was, func(x FolderChoice) bool { return x.Folder == r.From+l.Rest && x.On == l.New })
+			put(r.To+l.Rest, l.On && same)
+		}
 		if slices.Equal(on, t.Folders) && slices.Equal(not, t.Not) {
 			return false
 		}
-		t.Folders, t.Not = slices.DeleteFunc(on, func(f string) bool { return slices.Contains(not, f) }), not
+		t.Folders, t.Not = on, not
 		return true
 	})
 }

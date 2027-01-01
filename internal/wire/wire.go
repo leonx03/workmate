@@ -2369,7 +2369,7 @@ const (
 	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
-	WayTool    = "tool"    // the new name has choices for tools already
+	WayTool    = "tool"    // the new name has choices for tools already, and the app there does not know that those have to wait
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
 )
 
@@ -2399,6 +2399,16 @@ type Moving struct {
 	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
 
 	Before []HasToo `json:"before,omitempty"` // of that too: who had the old name when the folder lost it
+
+	// Of a look and a hold: the tools that have a choice under the new name already. In the folder each of
+	// them waits for a person in the window of its computer. An older server says WayTool.
+	Tools []ToolThere `json:"tools,omitempty"`
+}
+
+// ToolThere is one of those.
+type ToolThere struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays

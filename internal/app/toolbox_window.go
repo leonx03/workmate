@@ -191,7 +191,7 @@ func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbo
 
 // useHere is the yes of this computer to a tool as the page showed it. That it works directly on this
 // computer is never a part of it: a person says that apart.
-func (a *App) useHere(ctx context.Context, id string, q toolbox.Rules) (code int, err error) {
+func (a *App) useHere(ctx context.Context, id string, q toolUse) (code int, err error) {
 	if a.guarded() {
 		return http.StatusForbidden, errors.New(whyGuarded)
 	}
@@ -202,11 +202,21 @@ func (a *App) useHere(ctx context.Context, id string, q toolbox.Rules) (code int
 	if !v.Looked || !slices.Contains(v.Computers, a.ownID()) {
 		return http.StatusConflict, toolbox.ErrOld
 	}
-	if a.saysYes(a.toolLink(), toolbox.Act{Computer: a.ownID(), Tool: v, UseHere: true}) != nil {
+	// A folder can have got such a name since, and then the person did not read that it waits.
+	if named := a.toolHalf().On(v, a.ownID()).Named; slices.ContainsFunc(named, func(f string) bool { return !slices.Contains(q.Named, f) }) {
+		return http.StatusConflict, toolbox.ErrOld
+	}
+	if a.saysYes(a.toolLink(), toolbox.Act{Computer: a.ownID(), Tool: v, UseHere: true, Named: q.Named}) != nil {
 		return http.StatusInternalServerError, errToolYes
 	}
 	go a.tellTools(context.Background())
 	return http.StatusOK, nil
+}
+
+// toolUse is a press of Use here.
+type toolUse struct {
+	Seen  int      `json:"seen"`
+	Named []string `json:"named"` // the folders that waited for it because of their name, as the page showed them
 }
 
 // allTools sets whether what is added or changed on another computer may work here too. On, it also
@@ -305,7 +315,7 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		says(w, code, err, v)
 	})
 	mux.HandleFunc("POST /app/tools/{id}/here", func(w http.ResponseWriter, r *http.Request) {
-		var q toolbox.Rules
+		var q toolUse
 		if !reads(w, r, &q) {
 			return
 		}

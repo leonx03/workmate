@@ -7544,9 +7544,14 @@ function openName() {
       el('div', {}, `No file ${here ? 'in' : 'on'} ${names} is touched or deleted.${what ? ' Sessions there go on without these.' : ''} What you forbid here later does not count there any more, and the other way round.${back ? '' : ' “Put it back” gives it back.'}`));
   };
   const joins = x => {
-    const who = [...new Set((x.joined || []).map(o => o.computer === id ? o.path : computer(o.computer).name))], what = alongSays(x.joins || {}); if (!who.length && !what) return '';
-    return el('div', {class: 'step', 'data-k': 'joins'}, el('b', {}, who.length ? `${andSo(who)} ${who.length > 1 ? 'have' : 'has'} a folder with that name` : 'Workmate knows that name already'),
-      el('div', {}, `They share their ${KEPT} from then on.${what ? ` What is there already counts here too: ${what}.` : ''}`));
+    const who = [...new Set((x.joined || []).map(o => o.computer === id ? o.path : computer(o.computer).name))], what = alongSays({...x.joins, tools: 0}), waits = toolsWait(x); if (!who.length && !what) return waits;
+    return [!who.length && !what ? '' : el('div', {class: 'step', 'data-k': 'joins'}, el('b', {}, who.length ? `${andSo(who)} ${who.length > 1 ? 'have' : 'has'} a folder with that name` : 'Workmate knows that name already'),
+      el('div', {}, `They share their ${KEPT} from then on.${what ? ` What is there already counts here too: ${what}.` : ''}`)), waits];
+  };
+  // A tool that was set for the new name does not work here by that.
+  const toolsWait = x => {
+    const l = (x.tools || []).map(t => t.name), one = l.length === 1, all = [...l.slice(0, 5), l.length > 5 ? l.length - 5 + ' more' : ''].filter(Boolean); if (!l.length || !x.to) return '';
+    return el('div', {class: 'step', 'data-k': 'tools'}, el('b', {}, ...honest(`${andAll(all)} ${one ? 'is' : 'are'} set for the name ${base(x.to)} already`)), el('div', {}, `${one ? 'It works' : 'They work'} in this folder only after you press Use here${own ? '' : ` in Workmate on ${nameOf(c)}`}. Without that no session in it has ${one ? 'it' : 'them'}.`));
   };
   const KIND = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory', start: 'Choice for new sessions', file: 'Shared file', tool: 'Choice for the tool'};
   const tells = x => {
@@ -7917,6 +7922,8 @@ const toolModels = t => calledIn(toolAccounts(), t.who.flatMap(w => w.models));
 const toolMe = () => APP ? tools?.me || me.id : '', toolPcs = () => [...state.computers].sort((a, b) => (b.id === toolMe()) - (a.id === toolMe()));
 const toolIs = (t, id) => t.on?.[id] || {is: t.computers.includes(id) ? 'unknown' : 'off'}, toolHangs = (t, id) => ['waits', 'more'].includes(toolIs(t, id).is);
 const toolYesOn = id => id === toolMe() ? 'Waits for your yes on this computer' : 'Waits for a yes on ' + computer(id).name;
+// toolWaitsIn says that a tool waits in a folder that got a name for which it was set already.
+const toolWaitsIn = (t, on) => { const l = (on.named || []).map(toolFolder); return l.length ? `${honestly(t.name)} is set for ${l.length > 1 ? 'the names' : 'the name'} ${andAll(l)} already. It works in ${l.length > 1 ? 'these folders' : 'this folder'} only after you press Use here.` : '' };
 const toolWider = (t, on) => { const l = [...[...on.folders || [], ...on.made || []].map(n => 'the folder ' + toolFolder(n)), ...(on.who || []).map(w => `${honestly(w.name)} with ${andAll(calledIn(toolAccounts(), w.models))}`), ...(on.actions || []).map(n => `“${honestly(toolCalled(t.actions.find(a => a.name === n) || {name: n}))}”`)]; return andSo(l.length > 6 ? [...l.slice(0, 5), l.length - 5 + ' more'] : l) };
 // toolNear is the choice that counts for a folder: that of the nearest one around it, or its own.
 function toolNear(name, r) {
@@ -7931,7 +7938,7 @@ function toolSays(t) {
   return t.state === 'signed-out' ? ['Signed out. No session can use it until you sign in again.', true] : t.state === 'same' ? ['Off. You signed in again: was it the same account?', true]
     : t.state === 'look' ? ['Off. Look at what it can do, and choose where it is on.', true] : t.state === 'away' ? ['The service gives no answer now. Sessions go on without it.', true]
     : !t.computers.length ? ['Off. It has no computer where it may work.', true] : toolNowhere(t) ? ['On nowhere yet. Choose at least one folder and one model.', true]
-    : here.is === 'waits' ? ['Off here. It waits for your yes on this computer.', true] : here.is === 'more' ? ['It was made wider on another computer. That waits for your yes on this computer.', true]
+    : here.is === 'waits' ? ['Off here. It waits for your yes on this computer.', true] : here.named?.length ? [`It waits in the folder ${andAll(here.named.map(toolFolder))} until you press Use here.`, true] : here.is === 'more' ? ['It was made wider on another computer. That waits for your yes on this computer.', true]
     : [`In ${toolWhere(t)}, with ${n.length > 3 ? n.length + ' models' : andAll(n)}.` + (APP && here.is === 'off' ? ` Not on this computer, but on ${andAll(t.computers.map(id => computer(id).name))}.` : hang.length ? ` ${toolYesOn(hang[0])}${hang.length > 1 ? ` and ${hang.length - 1} other` : ''}.` : '') + fresh, false];
 }
 // toolSigns shows the sign-in that is open in the browser, or how it ended.
@@ -7993,7 +8000,7 @@ const toolEdit = (t, spot, edit) => t.state === 'look' ? () => { edit(toolForm.d
 const inList = (l, x, on) => { const i = l.indexOf(x); if (on && i < 0) l.push(x); else if (!on && i >= 0) l.splice(i, 1) };
 function partComputers(t, r) {
   const all = toolPcs(), mine = toolMe(), set = (ids, on) => r => { for (const id of ids) { inList(r.computers, id, on); if (!on) inList(r.direct, id, false) } };
-  const says = c => { const on = toolIs(t, c.id); return t.state === 'look' ? '' : !r.computers.includes(c.id) ? 'Off' : on.is === 'waits' ? toolYesOn(c.id) : on.is === 'more' ? `On as it was${on.only ? ' in the sandbox too' : ''}. ${toolYesOn(c.id)}, for ${toolWider(t, on)}` : on.is === 'unknown' ? 'Workmate there did not say yet whether it said yes' : on.direct ? 'On, also directly' : 'On' };
+  const says = c => { const on = toolIs(t, c.id); return t.state === 'look' ? '' : !r.computers.includes(c.id) ? 'Off' : on.is === 'waits' ? toolYesOn(c.id) : on.is === 'more' ? `On as it was${on.only ? ' in the sandbox too' : ''}. ${toolYesOn(c.id)}, for ${[toolWider(t, on), on.named?.length && `all sessions in the folder ${andAll(on.named.map(toolFolder))}`].filter(Boolean).join(', and ')}` : on.is === 'unknown' ? 'Workmate there did not say yet whether it said yes' : on.direct ? 'On, also directly' : 'On' };
   return [el('p', {}, 'Choose where sessions may use it. It is about the computer where a session runs. Phones are not in the list: they only show and answer.'),
     APP && all.length > 1 ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'computers/all', disabled: toolBusy('computers/all') || all.every(c => r.computers.includes(c.id)), onclick: toolEdit(t, 'computers/all', set(all.map(c => c.id), true))}, 'All computers')) : '',
     el('div', {class: 'models'}, ...all.map(c => toolTick(r.computers.includes(c.id), on => toolEdit(t, 'computers/' + c.id, set([c.id], on))(), 'computers/' + c.id, el('span', {}, c.name + (c.id === mine && all.length > 1 ? ' (this computer)' : ''), says(c) ? el('span', {class: (toolHangs(t, c.id) ? 'bad' : 'dim') + ' sm more'}, says(c)) : '')))),
@@ -8082,9 +8089,11 @@ function toolOpen(id, k) {
 // toolHere asks for the yes of this computer, for what was set on another one.
 function toolHere(t) {
   const mine = toolMe(), on = toolIs(t, mine); if (!APP || !toolHangs(t, mine)) return '';
-  const use = async () => { await call('POST', `/app/tools/${t.id}/here`, toolRules(t)) }, not = async () => { const r = toolRules(t); inList(r.computers, mine, false); inList(r.direct, mine, false); await call('POST', '/app/tools/' + t.id, r) };
-  return el('div', {class: 'step hot', role: 'group', 'aria-label': 'This computer', 'data-k': 'here'}, el('b', {}, theirs(t.name), on.is === 'waits' ? ' waits for your yes on this computer' : ' was made wider on another computer'),
-    el('p', {}, on.is === 'waits' ? 'It was switched on for this computer on another one. Without your yes no session here can use it.' : `New: ${toolWider(t, on)}. Without your yes ${on.only ? 'that counts only in the sandbox here' : 'it stays here as it was'}.`),
+  const named = toolWaitsIn(t, on), wider = on.is === 'waits' ? '' : toolWider(t, on), shut = (on.named || []).filter(n => !toolNear(n, {folders: t.folders, not: t.not || []}).yes).map(toolFolder);
+  const use = async () => { await call('POST', `/app/tools/${t.id}/here`, {seen: t.seq, named: on.named || []}) }, not = async () => { const r = toolRules(t); inList(r.computers, mine, false); inList(r.direct, mine, false); await call('POST', '/app/tools/' + t.id, r) };
+  return el('div', {class: 'step hot', role: 'group', 'aria-label': 'This computer', 'data-k': 'here'}, el('b', {}, theirs(t.name), on.is === 'waits' ? ' waits for your yes on this computer' : named && !wider ? ` waits in the folder ${andAll(on.named.map(toolFolder))}` : ' was made wider on another computer'),
+    named ? el('p', {}, named, shut.length ? ` It is off for the name ${andAll(shut)}, and your yes does not change that.` : '') : '',
+    on.is !== 'waits' && !wider ? '' : el('p', {}, on.is === 'waits' ? 'It was switched on for this computer on another one. Without your yes no session here can use it.' : `New: ${wider}. Without your yes ${on.only ? 'that counts only in the sandbox here' : 'it stays here as it was'}.`),
     el('p', {class: 'dim sm'}, 'Your yes is for the folders, models and actions as they stand on this page now. “Not here” takes the tick of this computer away.'), el('div', {class: 'ops'}, toolKey('Use here', use, 'here/yes', true), toolKey('Not here', not, 'here/no')), toolWrong('here/'));
 }
 const toolNotes = ['A conversation of Codex that already runs does not get the tool, until it goes on in a new one.', 'A session that got its work from another session does not get it, unless you turn it on for just that session.'];
@@ -8144,7 +8153,7 @@ function showTools(changed) {
 const toolAt = id => APP && id === me.id ? 'this computer, ' + computer(id).name : computer(id).name;
 const TOOLSTOPS = {
   computer: c => `it is off on ${c.at}`, folder: c => `it is off in the folder ${base(c.folder)}`, who: c => `it is off for ${c.model}, with ${c.account}`, place: () => 'it only works in the sandbox, and this session works directly on the computer',
-  given: () => 'this session got its work from another session, and then it gets no tools', session: () => 'you turned it off in this session', here: c => `there is no yes for it yet on ${c.at}`, 'here-folder': c => `there is no yes for the folder ${base(c.folder)} yet on ${c.at}`,
+  given: () => 'this session got its work from another session, and then it gets no tools', session: () => 'you turned it off in this session', here: c => `there is no yes for it yet on ${c.at}`, 'here-name': c => `it is set for the name of this folder already, and works here only after you press Use here in Workmate on ${c.at}`, 'here-folder': c => `there is no yes for the folder ${base(c.folder)} yet on ${c.at}`,
   'here-who': c => `there is no yes for ${c.model}, with ${c.account}, yet on ${c.at}`, 'here-place': c => `there is no yes for work outside the sandbox yet on ${c.at}`, look: () => 'nobody chose yet what it may do', 'signed-out': () => 'it is signed out', same: () => 'somebody signed in again, and did not say yet whether that is the same account',
   old: c => `Workmate is too old for it on ${c.at}`, rights: () => 'this account may not work in this folder', changed: () => 'its actions changed, and nobody looked at that yet', off: () => 'none of its actions is on', 'here-actions': c => `there is no yes for what it may do yet on ${c.at}`,
 };

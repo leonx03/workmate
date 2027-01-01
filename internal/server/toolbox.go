@@ -212,15 +212,19 @@ func (s *Server) changeTool(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	s.moves.turn.Lock() // so that a folder that gets such a name meanwhile knows that this tool has to wait in it
 	for _, f := range slices.Concat(q.Folders, q.Not) {
-		if !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
-			if err := s.moves.named(f); err != nil {
-				fail(w, err)
-				return
-			}
+		if err == nil && !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
+			err = s.moves.named(f)
 		}
 	}
+	if err != nil {
+		s.moves.turn.Unlock()
+		fail(w, err)
+		return
+	}
 	v, err := s.tools.Set(id, by(c), q)
+	s.moves.turn.Unlock()
 	s.toolSays(w, v, err)
 }
 

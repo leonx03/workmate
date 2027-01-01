@@ -45,6 +45,7 @@ type shift struct {
 	There  bool     `json:"there,omitempty"`  // it is at the new place, and all here follows that; only the server still has to
 	Back   string   `json:"back,omitempty"`   // the earlier one that it puts back
 	Phone  bool     `json:"phone,omitempty"`  // a person asked it on a phone
+	Tools  []string `json:"tools,omitempty"`  // that the new name had a choice for already, by ID: they wait in it for Use here
 	Anew   bool     `json:"anew,omitempty"`   // the server lost it: a hold by this ID has to be asked, or was, and this app does not know yet what was taken away until then
 
 	// Only of one that gets another folder around it; see place.go.
@@ -588,6 +589,9 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 		return stops(list...)
 	}
 	cut := held.Cut
+	for _, t := range held.Tools {
+		x.Tools = append(x.Tools, t.ID)
+	}
 	if err := m.after("held"); err != nil {
 		return out, err
 	}
@@ -1227,7 +1231,7 @@ func (a *App) follows() error {
 		}
 		*c = rebaseConfig(x.From, x.To, *c)
 		c.Went = x.wentIn(c.Went)
-		c.madeByPhone(x.To, x.Phone)
+		c.toolsWait(x)
 		set(true)
 	}); err != nil {
 		ends(false)
@@ -1504,7 +1508,17 @@ func (a *App) holdsAnew(ctx context.Context) error {
 	} else if err := a.knowsLast(ctx, out.Last); err != nil {
 		return err
 	}
+	// A tool can have got a choice for the new name since the copy that the server goes by now.
+	for _, t := range out.Tools {
+		if !slices.Contains(x.Tools, t.ID) {
+			x.Tools = append(slices.Clone(x.Tools), t.ID)
+		}
+	}
+	if err := m.note(func(now *shift) { now.Tools = x.Tools }); err != nil {
+		return err
+	}
 	if err := a.keep(func(c *Config) { // else the server would not know which one is put back
+		c.toolsWait(x)
 		c.Went = each(c.Went, func(w Went) Went {
 			if w.At == x.At {
 				w.ID = x.ID
@@ -1514,6 +1528,7 @@ func (a *App) holdsAnew(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	go a.tellTools(context.Background())
 	return m.note(func(x *shift) { x.Anew = false })
 }
 
@@ -1651,6 +1666,8 @@ type Went struct {
 	Was  json.RawMessage `json:"was,omitempty"`
 	Now  json.RawMessage `json:"now,omitempty"`
 	Back string          `json:"back,omitempty"` // the one that this puts back
+
+	Tools []string `json:"tools,omitempty"` // those that wait in it since this one, by ID; see Config.toolsWait
 }
 
 // wentIn gives the list with this one in it, once.
@@ -2041,7 +2058,9 @@ func (a *App) onlyHere(look ToMove, back string) (out []Hurdle) {
 	joins := slices.ContainsFunc(look.Joined, func(o wire.HasToo) bool {
 		return o.Sure && !slices.ContainsFunc(look.before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path })
 	})
-	if joins || look.Joins != (wire.Along{}) {
+	kept := look.Joins
+	kept.Tools = 0 // none of those counts here before somebody in that window says so
+	if joins || kept != (wire.Along{}) {
 		add("there is a folder with the name " + filepath.Base(look.To) + " already, and what Workmate keeps for that would count here too")
 	}
 	if len(out) == 0 && !sameRules(cfg.Folders, look.Path, look.To) {
