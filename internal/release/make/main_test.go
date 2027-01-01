@@ -3,20 +3,17 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/leonx03/workmate/internal/release"
 )
 
@@ -138,7 +135,7 @@ func begin(t *testing.T, out, last string, before []byte, pulls ...pull) (said s
 		fmt.Fprintln(&commits, p.MergeCommit.Oid)
 	}
 	args := []string{"start", "-pulls", write(t, filepath.Join(dir, "pulls.json"), pulls), "-commits", write(t, filepath.Join(dir, "commits"), []byte(commits.String())),
-		"-commit", commit, "-time", noon.Format(time.RFC3339), "-last", last, "-out", out}
+		"-commit", commit, "-time", noon.Format(time.RFC3339), "-last", last, "-out", out, "-tags", write(t, filepath.Join(dir, "tags"), []byte(last))}
 	if before != nil {
 		args = append(args, "-before", write(t, filepath.Join(dir, "release.signed"), before))
 	}
@@ -227,19 +224,6 @@ func TestTheNewsOfBefore(t *testing.T) {
 	}
 }
 
-func TestTheLastRelease(t *testing.T) {
-	for tags, want := range map[string]string{
-		"": "\n", "v1\nnext\n": "\n",
-		"2026.12.09\r\n2026.12.28.10\n2026.12.28.9\nv9\n2026.13.01\n2026.12.28.1\n": "2026.12.28.10\n",
-	} {
-		file := write(t, filepath.Join(t.TempDir(), "tags"), []byte(tags))
-		var b bytes.Buffer
-		if err := run([]string{"last", file}, &b, noon); err != nil || b.String() != want {
-			t.Errorf("%q: got %q, %v", tags, &b, err)
-		}
-	}
-}
-
 func TestNames(t *testing.T) {
 	for name, right := range map[string]bool{today: true, today + ".2": true, "": false, "v" + today: false, today + ".1": false, "2026.02.30": false, today + " -X a.b=c": false} {
 		if err := run([]string{"name", name}, io.Discard, noon); (err == nil) != right {
@@ -283,65 +267,46 @@ func built(t *testing.T) string {
 	return dir
 }
 
-// prove signs the list in dir with a key that is made here, and proves it and each file.
-func prove(t *testing.T, dir string) *release.List {
+// proved makes the files, signs them with a key that is made here, and proves it all in the
+// way of the workflow. It gives the folder with the files too.
+func proved(t *testing.T, start, built string) (*release.List, string) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var made release.List
-	if err := json.Unmarshal(read(t, filepath.Join(dir, listFile)), &made); err != nil {
+	defer func(old func() (release.Keys, error)) { trusted = old }(trusted)
+	trusted = func() (release.Keys, error) { return release.Keys{release.Workflow: pub}, nil }
+
+	dir := t.TempDir()
+	out, unsigned := filepath.Join(dir, "files"), filepath.Join(dir, "unsigned")
+	if err := run([]string{"list", "-start", start, "-built", built, "-out", out, "-unsigned", unsigned}, io.Discard, noon); err != nil {
 		t.Fatal(err)
 	}
-	signed, err := release.Sign(made, "this-run", priv)
+	words, body, _ := strings.Cut(string(read(t, unsigned)), "\n")
+	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, read(t, unsigned)))
+	signed := write(t, filepath.Join(dir, release.Signed), fmt.Appendf(nil, "%s %s %s\n%s", words, release.Workflow, signature, body))
+	l, err := release.Open(read(t, signed), release.Keys{release.Workflow: pub})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := release.Open(signed, release.Keys{"this-run": pub[:31:31]}); err == nil {
-		t.Error("it is proved with a key that is none")
+	if err := run([]string{"prove", "-signed", signed, "-files", out, "-version", l.Version, "-commit", commit}, io.Discard, noon); err != nil {
+		t.Error(err)
 	}
-	l, err := release.Open(signed, release.Keys{"this-run": pub})
-	if err != nil {
-		t.Fatal(err)
-	}
-	there := map[string]bool{listFile: true}
 	for _, f := range l.Files {
-		there[f.Name] = true
-		b := read(t, filepath.Join(dir, f.Name))
-		if content(b) != f.Content {
-			t.Errorf("%s is not what the list says", f.Name)
+		if f.Unpacked != nil {
+			t.Logf("%-28s %9d bytes, unpacked %9d", f.Name, f.Size, f.Unpacked.Size)
 		}
-		if f.Unpacked == nil {
-			continue
-		}
-		r, err := zstd.NewReader(bytes.NewReader(b))
-		if err != nil {
-			t.Fatal(err)
-		}
-		program, err := io.ReadAll(io.LimitReader(r, f.Unpacked.Size+1))
-		r.Close()
-		if err != nil || content(program) != *f.Unpacked {
-			t.Errorf("%s holds something else than the list says: %v", f.Name, err)
-		}
-		t.Logf("%-28s %9d bytes, unpacked %9d", f.Name, f.Size, f.Unpacked.Size)
 	}
-	all, err := os.ReadDir(dir)
-	if err != nil || len(all) != len(there) {
-		t.Errorf("there are %d files, and the list and what is in it are %d: %v", len(all), len(there), err)
-	}
-	return l
+	return l, out
 }
 
 func TestTheList(t *testing.T) {
-	start, out := t.TempDir(), filepath.Join(t.TempDir(), "release")
+	start := t.TempDir()
 	if _, err := begin(t, start, "2026.12.27", nil, merged(1, "feat: <b>a button</b>", "")); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"list", "-start", start, "-built", built(t), "-out", out}, io.Discard, noon); err != nil {
-		t.Fatal(err)
-	}
-	l := prove(t, out)
+	l, _ := proved(t, start, built(t))
 	if l.Version != today || l.Number != 2026122801 || l.Commit != commit || !l.Time.Equal(noon) || len(l.News) != 1 || l.News[0].New[0] != "<b>a button</b>" {
 		t.Errorf("got %+v", l)
 	}
@@ -369,7 +334,7 @@ func TestTheList(t *testing.T) {
 	for _, p := range programs {
 		dir := built(t)
 		write(t, filepath.Join(dir, p.built), []byte{})
-		if err := run([]string{"list", "-start", start, "-built", dir, "-out", t.TempDir()}, io.Discard, noon); err == nil {
+		if err := run([]string{"list", "-start", start, "-built", dir, "-out", t.TempDir(), "-unsigned", filepath.Join(t.TempDir(), "unsigned")}, io.Discard, noon); err == nil {
 			t.Errorf("made without %s", p.built)
 		}
 	}
@@ -381,7 +346,7 @@ func TestALargeList(t *testing.T) {
 	for i := range 3 * maxLines {
 		pulls = append(pulls, merged(2*i+1, "feat: "+strings.Repeat("<", 1000), ""), merged(2*i+2, "fix: "+strings.Repeat("&", 1000), ""))
 	}
-	start, out := t.TempDir(), t.TempDir()
+	start := t.TempDir()
 	if _, err := begin(t, start, "", nil, pulls...); err != nil {
 		t.Fatal(err)
 	}
@@ -398,10 +363,8 @@ func TestALargeList(t *testing.T) {
 		l.News = append(l.News, older)
 	}
 	write(t, filepath.Join(start, listFile), l)
-	if err := run([]string{"list", "-start", start, "-built", built(t), "-out", out}, io.Discard, noon); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(prove(t, out).News); n < 1 || n >= 20 {
+	signed, _ := proved(t, start, built(t))
+	if n := len(signed.News); n < 1 || n >= 20 {
 		t.Errorf("the news of %d releases are left", n)
 	}
 }
@@ -415,235 +378,14 @@ func TestAReleaseOfThisBuild(t *testing.T) {
 	if dir == "" {
 		t.Skip("only where all programs were built, with " + real)
 	}
-	start, out := t.TempDir(), t.TempDir()
+	start := t.TempDir()
 	if _, err := begin(t, start, "", nil, merged(1, "feat: a button", "")); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"list", "-start", start, "-built", dir, "-out", out}, io.Discard, noon); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range prove(t, out).Files {
+	l, _ := proved(t, start, dir)
+	for _, f := range l.Files {
 		if f.For == "app" && f.Unpacked != nil && f.Unpacked.Size >= 40_000_000 {
 			t.Errorf("%s holds an app of %d bytes", f.Name, f.Unpacked.Size)
 		}
-	}
-}
-
-const workflow = "../../../.github/workflows/release.yml"
-
-// parts gives the jobs of the workflow by name, without comments, and what is before them.
-func parts(t *testing.T) (head string, order []string, jobs map[string]string) {
-	t.Helper()
-	text := regexp.MustCompile(`(?m)^ *#.*\n`).ReplaceAllString(strings.ReplaceAll(string(read(t, workflow)), "\r", ""), "")
-	head, rest, _ := strings.Cut(text, "\njobs:\n")
-	jobs = map[string]string{}
-	for line := range strings.Lines(rest) {
-		if m := regexp.MustCompile(`^  ([a-z]+):\n$`).FindStringSubmatch(line); m != nil {
-			order = append(order, m[1])
-		}
-		if len(order) == 0 {
-			t.Fatalf("no job begins with %q", line)
-		}
-		jobs[order[len(order)-1]] += line
-	}
-	return head, order, jobs
-}
-
-// What the workflow for releases may not do, whoever changes it.
-func TestTheRulesOfTheWorkflow(t *testing.T) {
-	head, order, jobs := parts(t)
-	if want := "name: release\non:\n  schedule:\n"; !strings.HasPrefix(head, want) || strings.Count(head, "\n  ") != 3 || !strings.Contains(head, "\n  workflow_dispatch:\npermissions: {}\n") {
-		t.Errorf("it starts by something else than the clock and the button, or has rights for all jobs:\n%s", head)
-	}
-	if len(order) < 2 || order[len(order)-1] != "draft" {
-		t.Fatalf("the jobs are %v", order)
-	}
-	uses := regexp.MustCompile(`^actions/(checkout|setup-go|upload-artifact|download-artifact|attest)@[0-9a-f]{40} # v\d`)
-	value := regexp.MustCompile(`^ +[A-Za-z_]+: \$\{\{ (github\.token|(steps|needs)\.[a-z]+\.outputs\.version) \}\}$`)
-	for name, job := range jobs {
-		rights := regexp.MustCompile(`(?m)^    permissions: \{(.*)\}$`).FindStringSubmatch(job)
-		if rights == nil {
-			t.Errorf("%s does not say what it may", name)
-		} else if name != "draft" && strings.Contains(job, "write") {
-			t.Errorf("%s may write: %s", name, rights[1])
-		}
-		for _, no := range []string{"npm", "npx", "secrets.", "pull_request", "--draft=false", "draft=false", "--latest", "release edit", "PATCH"} {
-			if strings.Contains(job, no) {
-				t.Errorf("%s has %q in it", name, no)
-			}
-		}
-		for line := range strings.Lines(job) {
-			line = strings.TrimRight(line, "\n")
-			if _, what, ok := strings.Cut(line, "uses: "); ok && !uses.MatchString(what) {
-				t.Errorf("%s uses an action that is not one of the few, or without its full commit: %s", name, what)
-			}
-			// So nothing that GitHub fills in is ever part of a script.
-			if strings.Contains(line, "${{") && !value.MatchString(line) {
-				t.Errorf("%s fills in something else than a plain value: %s", name, line)
-			}
-		}
-	}
-	for _, no := range []string{"checkout", "setup-go", "check/", "internal/", "go run", "go build", "sh "} {
-		if strings.Contains(jobs["draft"], no) {
-			t.Errorf("the job that may write runs code of the repository: %q", no)
-		}
-	}
-	if n := strings.Count(jobs["draft"], "gh release "); n != 1 || !strings.Contains(jobs["draft"], ` --draft --target "$GITHUB_SHA" `) {
-		t.Error("the last job makes something else than one draft")
-	}
-}
-
-// madeUp is gh for the scripts of the workflow. It answers from files in FAKE, and writes
-// down what it was asked to change.
-const madeUp = `#!/bin/sh
-what="$1 $2" filter=. method=GET
-if [ "$1" = release ]; then
-  echo "$*" >> "$FAKE/done"
-  if [ -e "$FAKE/then" ]; then cp "$FAKE/then" "$FAKE/releases"; fi
-  [ ! -e "$FAKE/fails" ]
-  exit
-fi
-while [ $# -gt 0 ]; do
-  case $1 in --jq) filter=$2 ;; --method) method=$2 ;; esac
-  shift
-done
-if [ $method != GET ]; then
-  echo "$method $what" >> "$FAKE/done"
-  exit
-fi
-file="$FAKE/$(echo "$what" | sed 's/[?].*//; s/.*example.workmate.//; s/[^A-Za-z0-9.]/-/g')"
-case $what in *event=schedule*) [ ! -e "$file-schedule" ] || file="$file-schedule" ;; esac
-if [ ! -e "$file" ]; then
-  echo "gh: Not Found (HTTP ${NO:-404})" >&2
-  exit 1
-fi
-jq -r "$filter" "$file" | tr -d '\r'
-`
-
-// script runs one step of the workflow, with the answers of GitHub by their address.
-func script(t *testing.T, job, step string, answers map[string]string, env ...string) (did, said string, err error) {
-	t.Helper()
-	for _, program := range []string{"sh", "jq"} {
-		if _, err := exec.LookPath(program); err != nil {
-			if runtime.GOOS == "linux" && os.Getenv("GITHUB_ACTIONS") != "" {
-				t.Fatal(err)
-			}
-			t.Skip("the scripts of the workflow need ", program)
-		}
-	}
-	_, _, jobs := parts(t)
-	_, text, _ := strings.Cut(jobs[job], "- name: "+step+"\n")
-	_, text, ok := strings.Cut(text, "        run: |\n")
-	if !ok {
-		t.Fatalf("%s has no step %q with a script", job, step)
-	}
-	var run strings.Builder
-	for line := range strings.Lines(text) {
-		in, ok := strings.CutPrefix(line, "          ")
-		if !ok {
-			break
-		}
-		run.WriteString(in)
-	}
-	dir, fake, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(madeUp), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, answer := range answers {
-		write(t, filepath.Join(fake, name), []byte(answer))
-	}
-	write(t, filepath.Join(fake, "done"), []byte{})
-	write(t, filepath.Join(dir, "output"), []byte{})
-	if err := os.Mkdir(filepath.Join(dir, "files"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "files", "one"), []byte("1"))
-	c := exec.Command("sh", "-e", "-c", run.String())
-	c.Dir = dir
-	c.Env = append(os.Environ(), append([]string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "FAKE=" + filepath.ToSlash(fake),
-		"GITHUB_REPOSITORY=example/workmate", "GITHUB_SHA=" + commit, "GITHUB_OUTPUT=output", "VERSION=" + today}, env...)...)
-	b, err := c.CombinedOutput()
-	t.Logf("%s", b)
-	if job == "look" {
-		return string(read(t, filepath.Join(dir, "output"))), string(b), err
-	}
-	return string(read(t, filepath.Join(fake, "done"))), string(b), err
-}
-
-func TestOnlyIfMainIsGreen(t *testing.T) {
-	const builds, runs = "actions-workflows-build.yml-runs", "actions-workflows-release.yml-runs"
-	green := `{"workflow_runs": [{"conclusion": "success", "status": "completed"}]}`
-	red := `{"workflow_runs": [{"conclusion": "failure", "status": "completed"}]}`
-	none := `{"workflow_runs": []}`
-	two := `{"workflow_runs": [{"id": 7}, {"id": 8}]}`
-	skipped, made := `{"jobs": [{"id": 1, "name": "look", "conclusion": "success"}, {"id": 2, "name": "draft", "conclusion": "skipped"}]}`,
-		`{"jobs": [{"id": 3, "name": "draft", "conclusion": "success"}]}`
-	for _, x := range []struct {
-		what, event string
-		answers     map[string]string
-		goes        bool
-	}{
-		{"green", "schedule", map[string]string{builds: green, runs: none}, true},
-		{"not started", "workflow_dispatch", map[string]string{builds: none}, false},
-		{"at work", "schedule", map[string]string{builds: `{"workflow_runs": [{"conclusion": null, "status": "in_progress"}]}`}, false},
-		{"red", "workflow_dispatch", map[string]string{builds: `{"workflow_runs": [{"conclusion": "failure", "status": "completed"}]}`}, false},
-		{"green, and not looked at in the night", "schedule", map[string]string{builds: green, builds + "-schedule": none, runs: none}, true},
-		{"red in the night", "schedule", map[string]string{builds: green, builds + "-schedule": red, runs: none}, false},
-		{"at work in the night", "schedule", map[string]string{builds: green, builds + "-schedule": `{"workflow_runs": [{"conclusion": null, "status": "in_progress"}]}`, runs: none}, false},
-		{"red, and green in the night", "schedule", map[string]string{builds: red, builds + "-schedule": green, runs: none}, false},
-		{"looked before", "schedule", map[string]string{builds: green, runs: two, "actions-runs-7-jobs": skipped, "actions-runs-8-jobs": skipped}, true},
-		{"made before", "schedule", map[string]string{builds: green, runs: two, "actions-runs-7-jobs": skipped, "actions-runs-8-jobs": made}, false},
-		{"made before, and the button", "workflow_dispatch", map[string]string{builds: green, runs: two, "actions-runs-8-jobs": made}, true},
-	} {
-		got, said, err := script(t, "look", "Is main green", x.answers, "GITHUB_EVENT_NAME="+x.event)
-		if err != nil || (got == "go=yes\n") != x.goes || !x.goes && (got != "" || !strings.Contains(said, "::notice::")) {
-			t.Errorf("%s: got %q, %v", x.what, got, err)
-		}
-	}
-	// No answer to one of the questions is not "no draft yet".
-	for _, answers := range []map[string]string{nil, {builds: green}, {builds: green, runs: two, "actions-runs-7-jobs": skipped}} {
-		if got, _, err := script(t, "look", "Is main green", answers, "GITHUB_EVENT_NAME=schedule", "NO=502"); err == nil || got != "" {
-			t.Errorf("no answer of GitHub, but to %d questions: got %q, %v", len(answers), got, err)
-		}
-	}
-}
-
-func TestOnlyAnEarlierDraftIsReplaced(t *testing.T) {
-	const bot, person = `"author": {"login": "github-actions[bot]"}`, `"author": {"login": "example"}`
-	all := `[{"id": 1, "draft": true, "tag_name": "2026.12.27", ` + bot + `}, {"id": 2, "draft": false, "tag_name": "2026.12.26", ` + bot + `},
-		{"id": 3, "draft": true, "tag_name": "2026.12.25", ` + person + `}, {"id": 4, "draft": true, "tag_name": "mine", ` + bot + `},
-		{"id": 5, "draft": true, "tag_name": "2026.12.28.2", ` + bot + `}, {"id": 6, "draft": true, "tag_name": "2026.12.24", ` + bot + `},
-		{"id": 7, "draft": true, "tag_name": "2026.12.23", ` + bot + `}, {"id": 8, "draft": true, "tag_name": "2026.12.22", ` + bot + `}]`
-	const files, signed = `"assets": [{"name": "workmate.exe"}, {"name": "release.json"}]`, `"assets": [{"name": "workmate.exe"}, {"name": "release.signed"}]`
-	// Of the last three, one became a release between the two looks, one was signed, and
-	// one is both. None of them may go.
-	answers := map[string]string{"releases": all, "releases-6": `{"draft": false, ` + files + `}`,
-		"releases-7": `{"draft": true, ` + signed + `}`, "releases-8": `{"draft": false, ` + signed + `}`}
-	for _, id := range []string{"1", "2", "3", "4", "5"} { // also those that it may not even look at
-		answers["releases-"+id] = `{"draft": true, ` + files + `}`
-	}
-	const step = "Replace the draft"
-	create := "release create 2026.12.28 files/one --repo example/workmate --draft --target " + commit + " --title 2026.12.28 --notes-file start/notes.md\n"
-	want := create + "DELETE api repos/example/workmate/releases/1\nDELETE api repos/example/workmate/releases/5\n"
-	if did, _, err := script(t, "draft", step, answers); err != nil || did != want {
-		t.Errorf("got  %q, %v\nwant %q", did, err, want)
-	}
-	answers["releases-tags-2026.12.28"] = `{"draft": false}`
-	if did, _, err := script(t, "draft", step, answers); err == nil || did != "" {
-		t.Errorf("it was released meanwhile: %q, %v", did, err)
-	}
-	delete(answers, "releases-tags-2026.12.28")
-	if did, _, err := script(t, "draft", step, answers, "NO=502"); err == nil || did != "" {
-		t.Errorf("GitHub does not answer: %q, %v", did, err)
-	}
-	answers["fails"] = ""
-	if did, _, err := script(t, "draft", step, answers); err == nil || did != create {
-		t.Errorf("no new draft, so the old one stays: %q, %v", did, err)
-	}
-	// What an upload that broke off leaves is no draft that somebody could sign.
-	answers["then"] = strings.TrimSuffix(all, "]") + `, {"id": 12, "draft": true, "tag_name": "2026.12.28", ` + bot + `}]`
-	answers["releases-12"] = `{"draft": true, "assets": [{"name": "workmate.exe"}]}`
-	if did, _, err := script(t, "draft", step, answers); err == nil || did != create+"DELETE api repos/example/workmate/releases/12\n" {
-		t.Errorf("a half draft: %q, %v", did, err)
 	}
 }

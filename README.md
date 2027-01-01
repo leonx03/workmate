@@ -59,7 +59,7 @@ The app is not released yet. Take it from the latest [build of `main` that succe
 | Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin`. Do this first, and give the app its hash: put ` -X github.com/leonx03/workmate/internal/admin.Mark=workmate-admin-sha256:$((Get-FileHash workmate-admin.exe).Hash.ToLower())` behind `windowsgui` above. Without that the app works, but does not set up Admin |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
-`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, with [two options](docs/plan.md#size) that make the app smaller, and without [the methods that nothing calls](docs/plan.md#size), and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
+`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, with [two options](docs/plan.md#size) that make the app smaller, and without [the methods that nothing calls](docs/plan.md#size), and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#how-a-release-is-made) are built with that script.
 
 To work on Workmate, `go build ./...` without tags is fine too: that program is only larger. `go generate ./cmd/workmate` makes [the program that holds agents](docs/plan.md#a-program-that-holds-agents), which the app for Windows carries. Without it the app works too, and says in its settings that it has none. Do it again after each change in `internal/holder`; `go run ./internal/packed/make workmate.exe` looks whether an app carries what the source gives now.
 
@@ -151,16 +151,14 @@ Your conversations are never put back to an older state. The settings of the app
 
 ## Release it
 
-Only for the owner of the project. GitHub makes [a draft](docs/plan.md#the-draft-of-a-release) at night, if something changed for people. `workmate-release` makes it a release. It needs [`gh`](https://cli.github.com), signed in as the owner.
+Only for the owner of the project. GitHub builds, signs and publishes a release. Press **Run workflow** at [the workflow release](https://github.com/leonx03/workmate/actions/workflows/release.yml), or run `gh workflow run release.yml`. The checks of the newest `main` have to be green. After that first one it also releases at night, if something changed for people.
 
-Build it from your own copy of `main` and not from a download, because you give it a password: `go build ./cmd/workmate-release`. Put it outside the repository and start it with a double-click.
+- **It needs a key**, and there is none yet. Make it once, from your own copy of `main`: `go run ./cmd/workmate-release-key`. It needs [`gh`](https://cli.github.com), signed in as the owner. The private half goes straight to GitHub and nobody has a copy. Put the line that it prints in `internal/release/keys.go`.
+- **It failed?** Nothing is released then. The run says why, and you can start it again.
+- **No release of the night?** The run says why. Mostly nothing changed for people, or the checks were not green.
+- **Who can act as you at GitHub can release**, also an agent that uses your account. So keep that account safe.
 
-- **The first time** it makes two keys. It asks for a password, a folder for the spare key, such as that of a USB stick, and a password for that one. Then it shows two public lines for `internal/release/keys.go`. When those are merged, build the program again.
-- **From then on** it shows the draft and all that is new in it, checks it, and asks for the password. After that it is released. Only Enter stops, and nothing is released.
-- **Cut off?** Start it again. It sees how far it was.
-- **The key is lost?** Start it, and type where the file of the spare key is.
-
-[How the owner releases](docs/plan.md#how-the-owner-releases) says what it checks.
+[How a release is made](docs/plan.md#how-a-release-is-made) says what each step does. `workmate-release` is for an own key of the owner, and [not in use](docs/plan.md#how-the-owner-releases).
 
 ## Test it
 

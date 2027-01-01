@@ -311,6 +311,12 @@ func (d *draft) asset(name string) *asset {
 // GitHub is gh, as the person signed it in. What would send it elsewhere, or let it show
 // each request, is taken out of its environment.
 func GitHub(ctx context.Context, out io.Writer, args ...string) error {
+	return GitHubReads(ctx, nil, out, args...)
+}
+
+// GitHubReads is GitHub with something for gh to read. Nobody else can see that, as they can
+// see its arguments.
+func GitHubReads(ctx context.Context, in io.Reader, out io.Writer, args ...string) error {
 	program, err := exec.LookPath("gh")
 	if err != nil {
 		return fmt.Errorf("this needs gh, the program of GitHub, signed in as the owner: %w", err)
@@ -321,7 +327,7 @@ func GitHub(ctx context.Context, out io.Writer, args ...string) error {
 		return slices.Contains([]string{"GH_HOST", "GH_REPO", "GH_DEBUG", "DEBUG", "GH_FORCE_TTY", "CLICOLOR_FORCE"}, name)
 	}), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1")
 	var said bytes.Buffer
-	c.Stdout, c.Stderr = out, &said
+	c.Stdin, c.Stdout, c.Stderr = in, out, &said
 	if err := c.Run(); err != nil {
 		if text := strings.TrimSpace(said.String()); text != "" {
 			return errors.New(text)
