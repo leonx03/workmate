@@ -4992,6 +4992,9 @@ function bareStop(c, then = 'It can go on') {
 let aim = null; // {id, path, then, why}
 const aimAt = (id, path, then) => (aim = {id, path, then, why: cannot(id, path, then)}).why;
 const turned = () => !!aim && cannot(aim.id, aim.path, aim.then) !== aim.why;
+// atForm says that somebody is busy in the form, so it is not drawn again for each piece of news. An open
+// list counts too: what is pressed in it can be drawn anew, and then nothing has the focus.
+const atForm = () => !!document.activeElement?.closest?.('main') || !!$('main').querySelector('dialog[open]');
 // inPlace draws the page again and leaves the focus, the place in the text and the scroll as they were.
 function inPlace(open) {
   const main = $('main'), was = document.activeElement, name = main.contains(was) && was.getAttribute('aria-label'), spot = was?.tagName === 'TEXTAREA' && [was.selectionStart, was.selectionEnd], top = main.querySelector('.pg')?.scrollTop || 0;
@@ -8258,9 +8261,9 @@ function draw() {
   if (from && v.startsWith('t/')) focusOn(from);
   if (v.startsWith('s/')) { if (!changed) drawHead(); else if (subIn(v)) openSub(idIn(v), subIn(v), back); else openSession(idIn(v), back, from) }
   else if ((v === 'new' || v.startsWith('new/')) && beganAnyway()) return;
-  else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew(); else if (turned()) inPlace(openNew); else showRuns() }
+  else if (v === 'new' || v.startsWith('new/')) { if (changed || !atForm()) openNew(); else if (turned()) inPlace(openNew); else showRuns() }
   else if (v.startsWith('g/')) seeWay(changed);
-  else if (v.startsWith('c/')) { if (changed || !document.activeElement?.closest?.('main')) openLead(); else if (turned()) inPlace(openLead) }
+  else if (v.startsWith('c/')) { if (changed || !atForm()) openLead(); else if (turned()) inPlace(openLead) }
   else if (v === 'archived') openPast(changed);
   else if (toolsPage()) showTools(changed);
   else if (v === 'notes') openNotes();

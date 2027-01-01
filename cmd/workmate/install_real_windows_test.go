@@ -316,10 +316,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           if ($name) { $names += $name }
           if ($pressed -or -not $e.Current.IsEnabled) { continue }
           $type = $e.Current.ControlType
-          if ($buttons -contains $type -and (($q.press -and $name -ceq $q.press) -or ($q.begins -and $name -clike ($q.begins + '*')))) {
+          if ($buttons -contains $type -and $q.press -and $name -ceq $q.press) {
             Push-Button $e; $pressed = $true
           } elseif ($type -eq [Windows.Automation.ControlType]::Edit -and $q.into -and $name -ceq $q.into) {
-            $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($q.text); $pressed = $true
+            # The page can take a new field at that moment, so it only counts once it is there.
+            $field = $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            if ($field.Current.Value -ceq $q.text) { $pressed = $true } else { $field.SetValue($q.text) }
           }
         }
       }
@@ -335,8 +337,7 @@ func (c *computer) reads(press string, more ...uint32) []string {
 	return c.asks(map[string]any{"press": press}, more...)
 }
 
-// asks does one thing for the reader: it can also press the button whose name begins with a
-// text, or put a text into the field with a name.
+// asks does one thing for the reader: it can also put a text into the field with a name.
 func (c *computer) asks(q map[string]any, more ...uint32) []string {
 	ids := slices.AppendSeq(more, maps.Keys(c.running()))
 	if len(ids) == 0 {
@@ -360,12 +361,20 @@ func (c *computer) asks(q map[string]any, more ...uint32) []string {
 	}
 	if says.Wrong != "" {
 		c.wrong = says.Wrong
-		says.Names = append(says.Names, "wrong: "+says.Wrong)
+		says.Names = append(says.Names, wrongly+says.Wrong)
 	}
 	return says.Names
 }
 
-const pressed = "(it was pressed)"
+const (
+	pressed = "(it was pressed)"
+	wrongly = "wrong: "
+)
+
+// partly tells that the window changed while it was read, so what is not in the names can be there.
+func partly(names []string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, wrongly) })
+}
 
 // startReader starts it as the person who runs the test, and not as the made-up one.
 func (c *computer) startReader(t *testing.T) {
@@ -618,9 +627,36 @@ func (c *computer) press(t *testing.T, button string) {
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
 }
 
-func (c *computer) begins(t *testing.T, button string) {
+// leads presses its way to what the window has to show. A press can be lost: the page draws a form
+// again for each piece of news until somebody is in it, and then the button that the reader saw is not
+// there any more. So it looks each time, and presses what next gives for as long as the window does
+// not show it. Both get all names that the window has, never a part. It gives what it pressed.
+func (c *computer) leads(t *testing.T, to string, there func(names []string) bool, next func(names []string) string) []string {
 	t.Helper()
-	c.until(t, "there is a button that begins with "+button, func() bool { return slices.Contains(c.asks(map[string]any{"begins": button}), pressed) })
+	var did []string
+	c.until(t, to, func() bool {
+		now := c.reads("")
+		if partly(now) {
+			return false
+		}
+		if there(now) {
+			return true
+		}
+		if b := next(now); b != "" && slices.Contains(c.reads(b), pressed) {
+			did = append(did, b)
+		}
+		return false
+	})
+	t.Logf("%s, after the presses %q", to, did)
+	return did
+}
+
+// once is leads for a button that has to work at the first press.
+func (c *computer) once(t *testing.T, to string, there func(names []string) bool, button string) {
+	t.Helper()
+	if did := c.leads(t, to, there, func([]string) string { return button }); len(did) != 1 {
+		t.Fatalf("%s: %q was pressed %d times, and not once", to, button, len(did))
+	}
 }
 
 func (c *computer) fills(t *testing.T, field, text string) {

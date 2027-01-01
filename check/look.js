@@ -5518,6 +5518,12 @@ const states = {
     await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^Sonnet/}).click();
     if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
   }},
+  // News comes in while the list of models is open. A press on an account takes the focus out of it, and it stays open.
+  ...Object.fromEntries([['new', addr('new', shop)], ['coordinator-new', addr('c', shop)]].map(([name, at]) => [name + '-models-stay', {at, act: async p => {
+    await press(/ ▾$/)(p); const list = p.getByRole('dialog', {name: 'Choose a model'}); await list.getByRole('button', {name: /^personal/}).first().click();
+    if (await p.evaluate(() => { const was = document.activeElement?.closest('main'); on.state({...state}); return !!was })) throw new Error('the focus is still in the list, so this shows nothing');
+    if (!await list.isVisible()) throw new Error('the list closed by itself');
+  }}])),
   'coordinator-new-off': {at: addr('c', root), data: d => { for (const c of d.state.computers) c.online = false }},
   'coordinator-balloon': {width: 1200, data: crew(), act: async p => { await opensCoordinator(p); await p.locator('main .head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
   'coordinator-list': {width: 1200, data: crew()},

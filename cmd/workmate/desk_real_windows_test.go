@@ -59,9 +59,26 @@ func TestRealDesk(t *testing.T) {
 	c.until(t, "the editor is open", func() bool { return c.typed() == "Text:" })
 	c.start(t, program)
 
-	c.begins(t, "New session")
-	c.begins(t, "Choose a model")
-	c.begins(t, "own-model")
+	// has and hasNo go by the window. The field for a message is near the end of each page here, so
+	// with it the page is there as a whole.
+	has := func(name string) func([]string) bool {
+		return func(now []string) bool { return slices.Contains(now, name) }
+	}
+	hasNo := func(name string) func([]string) bool {
+		return func(now []string) bool { return slices.Contains(now, "Message") && !slices.Contains(now, name) }
+	}
+	c.leads(t, "the form of a new session", has("Choose a model ▾"), func([]string) string { return "New session" })
+	c.leads(t, "the model is chosen", has("own-model ▾"), func(now []string) string {
+		switch {
+		case slices.Contains(now, "own-model"):
+			return "own-model"
+		case slices.Contains(now, "Choose a model ▾"):
+			return "Choose a model ▾"
+		case slices.Contains(now, "Choose a model"): // the list itself, open from before the model answered
+			return "Close"
+		}
+		return ""
+	})
 	steps := []any{map[string]any{"do": "type", "text": "one"}, map[string]any{"do": "key", "keys": []string{"enter"}}, map[string]any{"do": "type", "text": "two"}}
 	for range 4 { // so that there is time to look at the memory
 		steps = append(steps, map[string]any{"do": "wait", "seconds": 5})
@@ -69,17 +86,17 @@ func TestRealDesk(t *testing.T) {
 	act, _ := json.Marshal(map[string]any{"do": "act", "steps": steps})
 	c.fills(t, "Message", `first: call: use_desktop {"do":"start","program":"Check Editor","task":"write two lines"} then: call: use_desktop `+string(act))
 	c.memory(t, "before a session")
-	c.begins(t, "Start")
-	c.press(t, "Approve for 10 minutes")
-	c.title(t, "Press Enter in Check Editor?")
+	// From here on each press counts for something, so each has to work at once.
+	c.once(t, "the question for the desktop", has("Approve for 10 minutes"), "Start")
+	c.once(t, "the card for Enter", has("Press Enter in Check Editor?"), "Approve for 10 minutes")
 	c.memory(t, "while a step waits for a yes")
 	if now := c.typed(); now != "Text:one" {
 		t.Fatalf("before the yes the editor has %q", now)
 	}
-	c.press(t, "Approve this step")
+	c.once(t, "the card is gone after the yes", hasNo("Approve this step"), "Approve this step")
 	c.until(t, "the step and the one after it are done", func() bool { return c.typed() == "Text:one\r\ntwo" })
 	c.memory(t, "while it works on the desktop")
-	c.until(t, "the task is over", func() bool { return !slices.Contains(c.reads(""), "Stop using the desktop") })
+	c.leads(t, "the task is over", hasNo("Stop using the desktop"), func([]string) string { return "" })
 	if now := c.typed(); now != "Text:one\r\ntwo" {
 		t.Errorf("at the end the editor has %q", now)
 	}
