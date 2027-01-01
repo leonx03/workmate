@@ -9,6 +9,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 var ownTurn = wire.Event{Kind: wire.Text, Text: "My command has ended."}
@@ -285,7 +286,7 @@ func TestWhatAStopTookBackIsToldAgain(t *testing.T) {
 					if strings.HasSuffix(ev.Text, "The private task that you asked for: it is done") || own && strings.Contains(ev.Text, "took it back before") {
 						note++
 					}
-					if strings.Count(ev.Text, store.FromWorkmate) > 1 || strings.Count(ev.Text, notSeen) > 1 || own && ev.Again > 0 && strings.Contains(ev.Text, "secret") {
+					if strings.Count(ev.Text, store.FromWorkmate) > 1 || strings.Count(ev.Text, notSeen) > 1 || own && ev.Again > 0 && wordtest.In(ev.Text, "secret") {
 						t.Errorf("a %s was told %q", role, ev.Text)
 					}
 				}

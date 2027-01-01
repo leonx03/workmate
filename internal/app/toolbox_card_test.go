@@ -13,6 +13,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // newCards is a window with sessions in the sandbox that hear and say something.
@@ -329,7 +330,7 @@ func TestTheWordsOfAnAgentOnACard(t *testing.T) {
 		ev := p.asked(n)
 		b, _ := json.Marshal(ev)
 		for _, bad := range []string{"evil", "http", `\n`, `\r`, "\u202e", "\u200b", "\u2028", `\u2028`, `\u202e`} {
-			if strings.Contains(string(b), bad) {
+			if wordtest.In(string(b), bad) {
 				t.Errorf("%q reaches the card: %s", bad, b)
 			}
 		}

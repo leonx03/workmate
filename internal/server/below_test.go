@@ -14,6 +14,7 @@ import (
 	"github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // crew is a lead under a coordinator, with sessions below it that each stand in another way, and
@@ -423,7 +424,7 @@ func TestWhoStopsAndArchivesBelow(t *testing.T) {
 	n.until("the computer is off", func() bool { return n.srv.linkOf(pc) == nil })
 	code, text := post("phone", "/stop", all)
 	var got struct{ Left []string }
-	if json.Unmarshal([]byte(text), &got); code != http.StatusOK || len(got.Left) != 2 || !slices.Contains(got.Left, kid) || strings.Contains(text, "plum") {
+	if json.Unmarshal([]byte(text), &got); code != http.StatusOK || len(got.Left) != 2 || !slices.Contains(got.Left, kid) || wordtest.In(text, "plum") {
 		t.Errorf("stop on a phone: %d %s", code, text)
 	}
 	if code, text := post("phone", "/archive", all); code != http.StatusNoContent || !n.session(kid).Archived {

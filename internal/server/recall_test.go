@@ -15,6 +15,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // newMover is a coordinator that can go to another account and back. Nobody wrote
@@ -128,7 +129,7 @@ func with(t *testing.T, what, text string, want ...string) {
 func lacks(t *testing.T, what, text string, not ...string) {
 	t.Helper()
 	for _, x := range not {
-		if strings.Contains(text, x) {
+		if wordtest.In(text, x) {
 			t.Errorf("%s: it has %q:\n%.1200s", what, x, text)
 		}
 	}

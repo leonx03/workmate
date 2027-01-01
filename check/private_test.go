@@ -30,6 +30,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // asked is a server before the made-up model. It keeps what came from a sandbox, and answers
@@ -310,12 +311,12 @@ func TestPrivateThread(t *testing.T) {
 	nothing := func(when string) { // is of it in the folder of the app, but its ID in one file, and none of what it says at the server
 		t.Helper()
 		disk(t, filepath.Join(home, "app"), func(path string, b []byte) {
-			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) && filepath.Base(path) != "private.json" && !strings.HasPrefix(filepath.Base(path), ".new-") { // that file while it is written
+			if all := path + string(b); wordtest.In(all, "quince") || strings.Contains(all, id.String()) && filepath.Base(path) != "private.json" && !strings.HasPrefix(filepath.Base(path), ".new-") { // that file while it is written
 				t.Errorf("%s: the folder of the app has something of it in %s", when, filepath.Base(path))
 			}
 		})
 		disk(t, r.data, func(path string, b []byte) {
-			if strings.Contains(path+string(b), "quince") {
+			if wordtest.In(path+string(b), "quince") {
 				t.Errorf("%s: the server has something of it in %s", when, filepath.Base(path))
 			}
 		})
@@ -858,7 +859,7 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 				if who == "phone" && strings.HasPrefix(path, "/api/privates") {
 					continue // the person reads it there
 				}
-				if _, text := r.peer(who, "GET", path, ""); strings.Contains(text, "quince") {
+				if _, text := r.peer(who, "GET", path, ""); wordtest.In(text, "quince") {
 					t.Errorf("%s: %s gets a word of the file from %s", when, who, path)
 				}
 			}
@@ -868,7 +869,7 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		}
 		for _, dir := range []string{filepath.Dir(r.folder), filepath.Join(home, "origin.git"), filepath.Join(home, "app"), r.data} {
 			disk(t, dir, func(path string, b []byte) {
-				if strings.Contains(path+string(b), "quince") {
+				if wordtest.In(path+string(b), "quince") {
 					t.Errorf("%s: a word of the file is in %s", when, filepath.Base(path))
 				}
 			})

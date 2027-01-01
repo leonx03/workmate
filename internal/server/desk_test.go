@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -436,6 +438,20 @@ func TestAddressesThatChange(t *testing.T) {
 	}
 }
 
+// stopsKept is what is on disk of what a person pressed. That may only be a Stop, and the file
+// does not say what it was, so look at what is in it and not for a word.
+func (n *net) stopsKept() (kept map[string]keptStop) {
+	n.t.Helper()
+	b, err := os.ReadFile(filepath.Join(n.srv.opt.Dir, "stops.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &kept)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		n.t.Fatal(err)
+	}
+	return kept
+}
+
 // TestWhoGivesTheWideYes: only a device that may approve, away from the computer in use, and only
 // what that computer can take at that moment. It goes out once, and is never sent again.
 func TestWhoGivesTheWideYes(t *testing.T) {
@@ -494,6 +510,9 @@ func TestWhoGivesTheWideYes(t *testing.T) {
 		if got := n.do("phone", "", "POST", web+"/answer", give(q)); got != 204 {
 			t.Errorf("%s, the answer on a phone: %d", when, got)
 		}
+		if got := n.stopsKept(); len(got) != 0 {
+			t.Errorf("%s, it is on disk: %+v", when, got)
+		}
 		if c := next(wire.Answer); c.Keep != wire.ThisComputer || !c.OK || c.ID != q {
 			t.Errorf("%s: %+v", when, c)
 		}
@@ -541,8 +560,8 @@ func TestWhoGivesTheWideYes(t *testing.T) {
 		}
 	}
 	n.srv.desks.mu.Unlock()
-	if b, _ := os.ReadFile(filepath.Join(n.srv.opt.Dir, "stops.json")); strings.Contains(string(b), wire.DeskAll) {
-		t.Errorf("it is on disk: %s", b)
+	if got := n.stopsKept(); len(got) != 1 || got[id].About != 7 {
+		t.Errorf("on disk is not only the Stop: %+v", got)
 	}
 	cut()
 	for i := 0; n.srv.linkOf(pc) != nil; i++ {
@@ -659,6 +678,9 @@ func TestWhoApprovesACard(t *testing.T) {
 	if got := n.do("phone", "", "POST", web, yes(9)); got != 204 {
 		t.Errorf("a phone: %d", got)
 	}
+	if got := n.stopsKept(); len(got) != 0 { // before the Stop, which stays there whatever comes after it
+		t.Errorf("it is on disk: %+v", got)
+	}
 	n.do("phone", "", "POST", web, map[string]string{"do": wire.DeskStop})
 	next := func() (c wire.Command) {
 		t.Helper()
@@ -719,8 +741,8 @@ func TestWhoApprovesACard(t *testing.T) {
 		}
 	}
 	n.srv.desks.mu.Unlock()
-	if b, _ := os.ReadFile(filepath.Join(n.srv.opt.Dir, "stops.json")); strings.Contains(string(b), wire.DeskApprove) {
-		t.Errorf("it is on disk: %s", b)
+	if got := n.stopsKept(); len(got) != 1 || got[id].About != 5 {
+		t.Errorf("on disk is not only the Stop: %+v", got)
 	}
 	cut()
 	for i := 0; n.srv.linkOf(pc) != nil; i++ {
