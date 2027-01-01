@@ -281,7 +281,7 @@ func trial(ctx context.Context, out io.Writer, q asksTrial) error {
 				took = append(took, o)
 				fmt.Fprintf(out, "%s, given back %v: %d tokens in (%d from cache), %d out, %.1f minutes%s\n", o.Kind, o.With, o.In, o.Cached, o.Out, float64(o.MS)/6e4, map[bool]string{true: "; it does not count: " + o.Fault}[o.Fault != ""])
 				if hoursNow.Name != "" {
-					fmt.Fprintf(out, "  of the 5 hours %g%% before and %g%% after%s, of the week %g%% and %g%%\n", hours.Used, hoursNow.Used, map[bool]string{true: " (others began meanwhile)"}[hours.Resets != hoursNow.Resets], week.Used, weekNow.Used)
+					fmt.Fprintf(out, "  of the 5 hours %g%% before and %g%% after%s, of the week %g%% and %g%%\n", hours.Used, hoursNow.Used, map[bool]string{true: " (not of the same 5 hours, so do not compare them)"}[hours.Resets != hoursNow.Resets], week.Used, weekNow.Used)
 				}
 				err := keepOutcome(q.file, o)
 				if err == nil && o.Fault != "" {
@@ -586,7 +586,10 @@ func outside(dir, text string) string {
 	}
 	for _, m := range wholePath.FindAllStringSubmatchIndex(text, -1) {
 		p := plain(strings.TrimRight(text[m[4]:m[1]], ".:"))
-		if len(p) > 2 && p[0] == '/' && p[2] == '/' { // as Git Bash writes a disk
+		if len(p) > 2 && p[0] == '/' && p[2] == '/' { // as Git Bash writes a disk, or a part of a command for sed
+			if _, err := os.Stat(p[1:2] + ":/"); err != nil {
+				continue
+			}
 			p = p[1:2] + ":" + p[2:]
 		}
 		if !slices.ContainsFunc(in, func(d string) bool { return p == d || strings.HasPrefix(p, d+"/") }) {
