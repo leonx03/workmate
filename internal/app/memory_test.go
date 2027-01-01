@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,11 @@ func TestMain(m *testing.M) {
 		if host, _, err := net.SplitHostPort(at); err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
 			return nil, errors.New("a test asks for " + at)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, at)
+		c, err := (&net.Dialer{}).DialContext(ctx, network, at)
+		if errors.Is(err, noPorts) {
+			log.Print("no port is free: ", whoHasPorts())
+		}
+		return c, err
 	}
 	// And none looks for the sign-in of this computer: that can take 15 seconds.
 	signIn = func(context.Context) (string, error) { return "", github.ErrNoSignIn }
