@@ -2003,7 +2003,8 @@ func (s *Server) tellTaken(l *link) {
 	}
 }
 
-// reportWaits reports whether the end of the work of a session is still told later. If
+// reportWaits reports whether the end of the work of a session is still told later. One that only waits
+// to be put together with others does not count, because news of checks does not wait for that; see lull. If
 // it only waited for rights that are back, it is told now. It needs reports.
 func (s *Server) reportWaits(x wire.Session) bool {
 	about := s.unheard(x.ID)
@@ -2011,7 +2012,7 @@ func (s *Server) reportWaits(x wire.Session) bool {
 		return false
 	}
 	var no deaf
-	return s.isHeld(x.ID, about) || !errors.As(s.tellOf(x, ""), &no) && s.unheard(x.ID) != 0
+	return s.isHeld(x.ID, about) || !errors.As(s.tellOf(x, ""), &no) && s.late[x.ID] == nil && s.unheard(x.ID) != 0
 }
 
 // tellFaults gives a coordinator one message about all that is new in a piece of

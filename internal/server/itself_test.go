@@ -340,3 +340,34 @@ func TestTheLastTextOfALongStretch(t *testing.T) {
 	p.speaks(lead, "All is done.")
 	p.learned(boss, lead, "a lead with a session at work", 1, "All is done.", "halfway")
 }
+
+// News of failed checks does not wait for such a report. That still comes, and the news is told once.
+func TestFailedChecksDoNotWaitForALateReport(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Lead} {
+		p, boss, kid := waitsBehind(t, role)
+		p.looks(kid, ci(3, "c1", wire.ChecksRunning))
+		news := func() (n int) {
+			_, others := p.pier.told(boss)
+			for _, ev := range others {
+				if ev.About == 0 && len(ev.Faults)+len(ev.Checks) > 0 {
+					n++
+				}
+			}
+			return n
+		}
+		p.speaks(kid, "The pull request is open.")
+		p.looks(kid, ci(3, "c1", wire.ChecksFailed))
+		if n := news(); n != 1 {
+			t.Errorf("%s: it heard %d times of the checks while a report waits", role, n)
+		}
+		p.learned(boss, kid, role+", while it waits", 1, "", "")
+		p.ends(boss)
+		p.later(time.Minute)
+		p.learned(boss, kid, role+", after that", 2, "The pull request is open.", "")
+		p.ends(boss)
+		p.later(time.Hour)
+		if n := news(); n != 1 {
+			t.Errorf("%s: later it heard %d times of the checks", role, n)
+		}
+	}
+}
