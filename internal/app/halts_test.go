@@ -127,7 +127,9 @@ func TestAStepThatDeskDiveCalledOff(t *testing.T) {
 // TestATextThatClosesItsWindow: an approved text can do that by its end, so the click has
 // to be seen at once. The wait itself looks so seldom here that it never sees it first.
 func TestATextThatClosesItsWindow(t *testing.T) {
-	c, out, _ := waitsAt(t, command, time.Minute)
+	c, out, _ := waitsAt(t, command, time.Hour)
+	// The page also shows a step that began as at work, before it shows the card.
+	soon(t, "the page hears of the card", func() bool { return c.shows() == wire.DeskReview })
 	c.yes <- true
 	soon(t, "the click is seen", func() bool { return c.shows() == wire.DeskLive })
 	c.set(func() { c.front = notesMore })
