@@ -7177,7 +7177,9 @@ const states = {
   // The keyboard does all of it, and stays where it was when a change came back and when the box closes.
   'tools-keys': {at: 'tool/t1', on: 'window', width: 1440, height: 900, both: true, data: withTools({tools: clone(TOOLS)}), act: async p => {
     const at = () => p.evaluate(() => document.activeElement.dataset.k); await p.locator('.line').nth(1).focus(); await p.keyboard.press('Enter'); await p.getByRole('dialog').waitFor(); await p.keyboard.press('Tab'); if (await at() !== 'folders/work') throw new Error('the first tab goes to ' + await at());
-    await p.keyboard.press('Space'); await p.waitForTimeout(100); toolIs((await toolSaid(p)).folders, ['work/clients/webshop', 'work'], 'by key'); if (await at() !== 'folders/work') throw new Error('after a change it is at ' + await at()); await p.keyboard.press('Escape'); await p.getByRole('dialog').waitFor({state: 'detached'}); if (await at() !== 'part/folders') throw new Error('after the box it is at ' + await at());
+    await p.keyboard.press('Space'); await p.waitForTimeout(100); toolIs((await toolSaid(p)).folders, ['work/clients/webshop', 'work'], 'by key'); if (await at() !== 'folders/work') throw new Error('after a change it is at ' + await at()); await p.keyboard.press('Escape');
+    // A closed box is still in the page until its close event, which puts the focus back. So wait until it is out of the page, not out of sight.
+    await p.locator('dialog').waitFor({state: 'detached'}); if (await at() !== 'part/folders') throw new Error('after the box it is at ' + await at());
   }},
   'tools-narrow': {at: 'tool/t1', on: 'phone', width: 390, height: 844, both: true, data: withMany(6, {tools: [aTool('t1', TOOLLONG, {computers: ['c1', 'c2', 'c3'], direct: ['c1', 'c3'], folders: ['work', 'music'], not: ['work/private/notes'], on: {c1: {is: 'on', direct: true}, c2: {is: 'waits', direct: false}, c3: {is: 'on', direct: true}}})]}), act: p => says(p, 'main', 'work, music, but not in notes', 'in the sandbox, and directly on desktop and studio')},
   // A change that the server does not take is told in the box, and what was there stays.
