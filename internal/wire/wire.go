@@ -2031,6 +2031,7 @@ type Hello struct {
 	AnyFiles bool      `json:"anyFiles"`          // of any size and number; an older app takes MaxAdded and MostAdded
 	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
+	Drives   []Drive   `json:"drives,omitempty"` // those that it depends on; nothing from an older app
 
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
 	Pauses bool   `json:"pauses,omitempty"` // it knows Pausing
@@ -2135,6 +2136,37 @@ type Memory struct {
 	Total uint64            `json:"total"`
 	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
+
+// Drive is a disk in a computer on which Workmate depends there. The app posts all of them to
+// /api/app/disk when that is news.
+type Drive struct {
+	Name  string    `json:"name"` // as that computer names it, such as C: or /
+	Free  int64     `json:"free"` // in bytes, as Total
+	Total int64     `json:"total"`
+	Level string    `json:"level,omitempty"` // GettingFull or AlmostFull; nothing if there is room
+	On    []OnDrive `json:"on"`
+}
+
+// How low a drive is.
+const (
+	GettingFull = "getting"
+	AlmostFull  = "almost"
+)
+
+// OnDrive is something of Workmate that is on a drive.
+type OnDrive struct {
+	What   string `json:"what"`             // one of the words below
+	Folder string `json:"folder,omitempty"` // its path, with OnFolder
+}
+
+// What can be on a drive.
+const (
+	OnSettings = "settings" // those of the app
+	OnFolder   = "folder"   // a linked folder that is in no other one there, with the copies in it
+	OnTemp     = "temp"     // the temporary folder
+	OnApart    = "apart"    // the folder of sessions without a linked one
+	OnWSL      = "wsl"      // the disk of WSL; the app does not know whether the server is in there
+)
 
 // Where an agent may work.
 const (

@@ -143,6 +143,7 @@ type App struct {
 	behind  bool       // the disk did not take one of those, so none after it counts until the next connection; only for who reads that
 	telling sync.Mutex // held while the server hears of folders or accounts
 	missing missing
+	drives  drives
 	fars    fars
 	files   noteFiles
 	desks   desks
@@ -625,7 +626,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
-	hello.Uses = a.deskUses()
+	hello.Uses, hello.Drives = a.deskUses(), a.Drives()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Moves, hello.Private, hello.Joins = true, true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
@@ -673,6 +674,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
+	go a.drivesKnown(life, on, hello.Drives)
 	go a.anewTools(life)
 	a.deskBack(hello.Uses)
 	if a.opt.Admin.Here() {
