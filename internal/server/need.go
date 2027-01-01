@@ -53,12 +53,17 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 	return nil
 }
 
+// halted reports whether a session is at rest because somebody stopped it. It goes on after a message, and
+// until then it shows that: also if its last turn had ended by itself.
+func halted(x wire.Session) bool { return x.State == wire.Idle && x.Halter != "" }
+
 // withNeeds adds to rows that go to a page what each needs. supervises says which of
 // them have work out. A computer that is off can do nothing with an answer.
 func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 	screens, update, joins := s.desks.waits(), s.updates.get(), s.devices.joining()
 	for i := range list {
 		list[i].Unheard, list[i].Keeps = s.unstopped(list[i].ID), s.keepsFor(list[i])
+		list[i].Halted = halted(list[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

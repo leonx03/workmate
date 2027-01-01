@@ -1261,6 +1261,8 @@ const listens = (p, text = '') => p.evaluate(text => {
 }, text);
 // A message that was not carried out. The row says which one that is and how it ended; the
 // steps are the conversation up to there.
+// halt is for sessions at rest that somebody stopped.
+const halt = (d, ...ids) => { for (const s of d.state.sessions) if (ids.includes(s.id)) Object.assign(s, {state: 'idle', prs: [], now: ended('It is done.'), need: undefined, updated: NOW - 12 * MIN, halted: true}) };
 const undone = (steps, how, more) => ({at: 's/s3', both: true, talk: steps, data: d => {
   const place = kind => steps.findLastIndex(([k]) => kind.test(k)) + 1;
   Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: place(/^user$/), end: place(/^(done|stopped)$/), ...how}]}); more?.(d);
@@ -3173,6 +3175,28 @@ const states = {
     await ends('Stopped after 3s,Stopped after 12s,Done in 5s,Done in 4s,Stopped');
     await p.evaluate(() => { const at = ses.last; add([['user', {id: 'u9', text: 'Try once more'}], ['text', {text: 'I try.'}], ['halt', {by: 'phone'}], ['done', {ms: 7000}]].map(([kind, more], i) => ({seq: at + 1 + i, at: Date.now(), kind, ...more}))) });
     await ends('Stopped after 3s,Stopped after 12s,Done in 5s,Done in 4s,Stopped,Stopped after 7s');
+  }},
+  // A session at rest that somebody stopped says so, until a message lets it go on. The server says which one
+  // that is. One that only ended its turn is ready.
+  'halted': {at: 's/s3', both: true, width: 1200, talk: [['user', {text: 'Look why the start page is slow, and keep an eye on the build'}], ['text', {text: 'The pictures are too large. The build still runs, and I look again once it is done.'}], ['done', {ms: 12000}]], data: d => halt(d, 's3'), act: async p => {
+    const is = async (word, sign, says) => { await calm(p); await bar(p, says); const all = await p.evaluate(() => state.sessions.map(s => { const e = status(s); return s.id + ' ' + e.className + ' ' + e.textContent })); if (!all.includes(`s3 st ${sign} ${word}`) || all.filter(x => / off stopped$/.test(x)).length !== (word === 'stopped' ? 1 : 0) || !all.includes('s2 st idle ready')) throw new Error('the rows say ' + all.join(', ')); const row = await p.locator('#in .row[aria-current=true] .st').allTextContents(); if (p.viewportSize().width > 700 && row.join() !== word) throw new Error('its row says ' + row) };
+    const stopped = 'Stopped | Goes on after a message |  | 12m ago', rests = {state: 'idle', now: ended('It is done.')};
+    await is('stopped', 'off', stopped);
+    await tells(p, {...rests, halted: undefined}); await is('ready', 'idle', 'Ready | Your turn |  | 12m ago');
+    await tells(p, {...rests, halted: true}); await is('stopped', 'off', stopped);
+  }},
+  'halted-list': {at: addr('l', shop), on: 'phone', both: true, data: d => halt(d, 's3'), act: async p => { const row = await p.locator('#in .row', {hasText: 'Look at the slow start page'}).locator('.st').textContent(); if (row !== 'stopped') throw new Error('the row says ' + row) }},
+  // A stopped coordinator does not wait for its sessions: it hears nothing of them before a message. A question of one goes first.
+  'halted-coordinator': {at: 's/s0', both: true, width: 1600, data: d => { crew('s2', 's3', 's5')(d); halt(d, 's0', 's2') }, talk: crewTalk, act: async p => {
+    await calm(p); await bar(p, 'Stopped | Goes on after a message |  | 12m ago');
+    const now = await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's0'); return [status(s).textContent, does(s)?.textContent, ...piecesOf(s).map(x => x.title + ' ' + x.word + ' ' + x.group)].join(', ') }); if (!/^stopped, It is done\.,/.test(now) || !now.includes('Write a file hello.txt stopped rest') || / (ready|waits)/.test(now)) throw new Error('it says ' + now);
+    await p.evaluate(() => on.session({...state.sessions.find(s => s.id === 's3'), state: 'asking'})); await bar(p, 'Waits for 1 session | Asks you: Look at the slow start page |  | ');
+    await p.evaluate(() => on.session({...state.sessions.find(s => s.id === 's3'), state: 'running'})); await calm(p);
+  }},
+  'halted-crew': {at: 't/s0', on: 'phone', both: true, data: d => { crew('s2', 's3', 's5')(d); halt(d, 's0', 's2') }},
+  'halted-lead': {...team({u3: {halted: true, updated: NOW - 5 * MIN}}, {halted: true}), act: async p => {
+    await calm(p); await bar(p, 'Stopped | Goes on after a message |  | now'); await p.locator('#log .block').getByRole('button', {name: /3 sessions/}).click();
+    const all = await p.locator('#log .team li').allTextContents(); if (all.filter(x => x.includes('stopped')).length !== 1 || !all.some(x => x.includes('Look at the cart on a phone') && x.includes('stopped'))) throw new Error('the threads say ' + all.join(', '));
   }},
   // A message that no agent carried out says so under it, in quiet words, and never in those of the agent.
   'undone-not-sent': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => { await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); await bar(p, 'Not sent | Send it again, or change it first |  | 12m ago') }},

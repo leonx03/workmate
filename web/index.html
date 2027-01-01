@@ -537,6 +537,7 @@ function status(s, hid) {
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', hid ? '' : clock(s.need.since));
   if (s.state === 'idle' && toChoose(s)) return el('span', {class: 'st mine'}, 'waits for you');
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
+  if (s.halted) return el('span', {class: 'st off'}, 'stopped');
   const is = asking(s) ? 'asking' : s.state;
   return el('span', {class: 'st ' + (off ? 'off' : is)}, off ? awayWord(computer(s.computer)) : WORD[is]);
 }
@@ -1292,7 +1293,7 @@ function does(s) {
   if (s.limit) return line(limitSays(s));
   if (reportsWait(s) && s.state === 'idle') return line('Reports wait for room on its account');
   if (s.state === 'failed') return line(problem(s.now?.text) || 'Something went wrong');
-  if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.landings?.length ? `Waits to merge ${s.landings.map(x => '#' + x.number).join(', ')}` : s.now?.text);
+  if (s.state !== 'running') return line(busy && !s.halted ? `Waits for ${many(busy, 'thread')}` : s.landings?.length ? `Waits to merge ${s.landings.map(x => '#' + x.number).join(', ')}` : s.now?.text);
   const [text, from] = nowOf(s);
   if (!s.parked && !computer(s.computer).online) return whole(text);
   return line(text, from ? clock(from, !hushed(s)) : '');
@@ -1300,8 +1301,8 @@ function does(s) {
 // inTurn says that a turn goes on, of which the server knows the times.
 const inTurn = s => atWork(s) && !s.queued && !s.parked && !!s.now && !begins(s);
 // out are the sessions that a supervisor waits for: at work, or waiting for
-// sessions of their own.
-const out = s => threadsOf(s).filter(supervisorIn).filter(x => x.state === 'running' || x.state === 'asking' || limitGoes(x) || x.state === 'idle' && (x.landings?.length || out(x).length));
+// sessions of their own. One that was stopped waits for a message, and hears of none of them.
+const out = s => s.halted ? [] : threadsOf(s).filter(supervisorIn).filter(x => x.state === 'running' || x.state === 'asking' || limitGoes(x) || x.state === 'idle' && (x.landings?.length || out(x).length));
 // ---- Pieces of work ----
 // A coordinator gives out pieces of work. Each is a thread, with the threads that
 // the coordinator named to help with it, but for what is deleted or archived.
@@ -1353,7 +1354,7 @@ function how(supervisor, first, who) {
   else if (p) [word, kind] = says;
   else if (first.state === 'failed' && who[0].s === first && !ended) [word, kind] = ['stopped', 'you'];
   else if (ended) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
-  else [word, kind] = ['ready', 'rest'];
+  else [word, kind] = [first.halted ? 'stopped' : 'ready', 'rest'];
   // Who still has to do what was said shows where it is. Else it is as far as anything says.
   if (step && (now === undefined || doing(w => on(w) || w.s.state !== 'idle'))) { now = said; told = true }
   const over = kind === 'done', done = !over ? now ?? 0 : word === 'merged' ? 5 : 3, seen = open.some(p => p.state === 'approved' || p.state === 'changes'), went = list.filter(p => p.state === 'merged').map(p => p.checks), checks = !over ? p?.checks || open[0]?.checks : went.every(Boolean) ? went.find(c => c !== 'passed') || 'passed' : '';
@@ -1386,7 +1387,7 @@ function pieceRow(p, supervisor) {
   const to = p.who[0].s, list = p.who.find(w => w.s.role === LEAD && w.s.tasks?.length && !secret(w.s))?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
   return el('div', {class: 'pc', 'data-k': 'piece/' + p.id},
     // Its key says what it opens: another session, once the first one is archived.
-    el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Steps ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
+    el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (p.word === 'stopped' && p.group === 'rest' ? 'off' : MARK[p.word] || '')}, p.word), list ? el('small', {}, `Steps ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
     el('div', {class: 'track', 'data-k': 'track', role: 'img', 'aria-label': p.track.map(t => t.name + (t.is ? ' ' + WAY[t.is] : '') + (t.said ? ', as the coordinator said' : '')).join('; ')},
       ...p.track.map(t => el('span', {class: [t.is === 'now' ? 'at ' + p.group : t.is === 'done' ? 'done' : '', t.said && 'said'].filter(Boolean).join(' '), ...(t.said && {title: by})}, t.name + (BOX[t.is] || '')))),
     ...p.prs.slice(0, 3).map(x => prLine(x, p.word)), p.prs.length > 3 ? el('div', {class: 'runs', 'data-k': 'more-prs'}, el('span', {}, `and ${many(p.prs.length - 3, 'more pull request')}`)) : '',
@@ -1413,7 +1414,7 @@ function jobRow(s, supervisor, piece) {
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] || 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : waiting ? sign('off', 'waits') : s.halted ? sign('off', 'stopped') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
     was && !off ? line(was) : '', hid ? line(waits(s) && 'Waits for you') : short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', hid ? '' : leftOut(s),
     own || short ? '' : about(''));
@@ -3883,6 +3884,7 @@ function showNow() {
     time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
   } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = s.undone ? 'Send it again, or write what to do' : 'Something went wrong. Write again to go on'; if (s.undone?.some(u => !u.sent)) { head = 'Not sent'; text = 'Send it again, or change it first' } if (s.undone?.every(u => u.by)) kind = 'waits'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
   else if (s.state === 'idle' && s.undone) [kind, head, text] = ['waits', ...s.undone.some(u => !u.sent) ? ['Not sent', 'Send it again, or change it first'] : ['Stopped', 'Send it again, or write what to do']];
+  else if (s.halted) [kind, head, text] = ['waits', 'Stopped', 'Goes on after a message'];
   const at = /^(busy|asks)$/.test(kind) || /^Waits for \d+ session/.test(head) ? stepSays(s) : ''; if (at) text = text ? `${at} · ${text}` : at;
   // What waits under it has a bar of its own. That one takes the place of this one if it only says
   // that nothing goes on here.
