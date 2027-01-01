@@ -463,8 +463,8 @@ const keptItem = (p, text) => p.locator('#leadin .kept', {hasText: text}), state
 const newState = (p, got, keeps, row, ...steps) => p.evaluate(([got, keeps, row, steps, at]) => {
   const s = rowOf('s1'); if (got) window.leadNow = {...window.leadNow, ...got}; if (steps.length) on.steps({session: 's1', events: steps.map(([kind, more], i) => ({seq: ses.last + 1 + i, at, kind, ...more}))}); on.session({...s, ...row, keeps: {...s.keeps, ...keeps}});
 }, [got, keeps, row, steps, NOW]);
-// A lead at rest that another one can take over from, and the two after that: s1 is the new one, and s2 the one before it.
-const restLead = ({row, act, data, ...more} = {}) => { const x = keptLead({shut: true, row: {state: 'idle', now: undefined, ...row}, act, ...more}); return {...x, data: d => { x.data(d); Object.assign(d.state.sessions[2], {parent: 's1', state: 'idle', now: undefined}); data?.(d) }} };
+// A lead at rest in a window that is its own server, or on a phone, that another one can take over from, and the two after that: s1 is the new one, and s2 the one before it.
+const restLead = ({row, act, data, ...more} = {}) => { const x = keptLead({shut: true, row: {state: 'idle', now: undefined, ...row}, act, ...more}); return {...x, data: d => { x.data(d); Object.assign(d.state.sessions[2], {parent: 's1', state: 'idle', now: undefined}); d.me.mayApprove = true; d.app.home = 'here'; data?.(d) }} };
 const AGO = 20 * MIN, overTalk = [['took', {by: 'phone', at: NOW - AGO, took: {from: 's2', title: 'Order again', at: NOW - AGO}}], ['user', {id: 'n1', pressed: 'take', by: 'phone', text: 'SECRET words of Workmate', at: NOW - AGO}], ['got', {id: 'n1'}], ['gaveback', {ok: true, more: 1, text: 'This comes from Workmate, not from the user. You take over from an earlier lead, the session s2. That one leads nothing any more.\n\n[2026-01-14 09:02 UTC, the user; the lead before you got it]\n' + ASKS[0] + '\n\nYour state, as that lead kept it last at 2026-01-14 11:30 UTC.\nSteps, 2 of 5 done'}], ['text', {text: 'I go on with the button in the list.'}]];
 const newLead = ({row, got, ...more} = {}) => restLead({talk: overTalk, got: {asked: [askedAt(3, 178, ASKS[0], {before: true}), askedAt(4, 105, ASKS[1], {before: true}), askedAt(20, 5, 'Make the button blue.')], ...got}, ...more, row: {title: 'Order again (2)', state: 'running', took: {from: 's2', title: 'Order again', at: NOW - AGO}, ...row}, data: d => { Object.assign(d.state.sessions[1], {title: 'Order again', role: 'manager', next: 's1', parent: undefined}); more.data?.(d) }});
 const oldLead = ({row, ...more} = {}) => restLead({talk: [...keptTalk, ['done', {ms: 9000}], ['passed', {from: 's2', by: 'phone', text: 'Order again (2)', at: NOW - AGO}]], ...more, row: {next: 's2', ...row}, data: d => { Object.assign(d.state.sessions[1], {title: 'Order again (2)', role: 'manager', took: {from: 's1', title: 'Order again', at: NOW - AGO}, parent: undefined}); d.state.sessions[2].parent = 's2'; more.data?.(d) }});
@@ -3670,9 +3670,17 @@ const states = {
   'takeover-cannot-works': cannot({state: 'running'}, 'This lead is still at work. Stop it first, or wait until it is at rest.'),
   'takeover-cannot-waits': cannot({unread: [{id: 'w1'}]}, 'A message still waits for this lead.'),
   'takeover-cannot-limit': cannot({limit: {seq: 9, goes: NOW + 90 * MIN}}, 'It waits for a usage limit, and then goes on.'),
-  'takeover-cannot-off': cannot({}, 'desktop is not reachable', d => { d.state.computers[0].online = false }),
+  'takeover-cannot-off': {...cannot({}, 'desktop is not reachable', d => { d.state.computers[0].online = false }), on: 'phone'},
   'takeover-cannot-done': cannot({next: 's2'}, '“Write a file hello.txt” took over from this lead already.'),
-  'takeover-cannot-browser': {...cannot({}, 'An agent on this computer could press this too.', d => { d.me.mayApprove = false }), both: false, on: 'phone'},
+  'takeover-cannot-browser': {...cannot({}, 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of a computer that is its own server.', d => { d.me.mayApprove = false }), both: false, on: 'phone'},
+  // The window of a computer that is linked to a server elsewhere, and the one of a computer that is its own server.
+  'takeover-cannot-linked': {...cannot({}, 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of a computer that is its own server.', d => { Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false}); d.app.home = 'server' }), on: 'window'},
+  'takeover-alone': {...restLead({data: onlyHere(), act: async p => { await menu(p); if (!await boxKey(p, 'Let a new lead take over').isEnabled()) throw new Error('it cannot be pressed') }}), on: 'window'},
+  'takeover-cannot-mouse': {...cannot({}, 'It does not work while a session uses the mouse of this computer, because that could press it too.', onlyHere(using('live'))), on: 'window'},
+  // The same while the question stands open.
+  'takeover-mouse-meanwhile': {...restLead({data: onlyHere(), act: async p => {
+    await nextBox(p); await p.evaluate(() => on.desk({session: 's3', desk: {state: 'live', program: 'Text Editor', until: Date.now() + 5e5}})); await says(p, 'dialog.put', 'while a session uses the mouse of this computer'); if (await boxKey(p, 'Let it take over').isEnabled()) throw new Error('it can be pressed');
+  }}), on: 'window'},
   'takeover-ask': restLead({act: async p => { await nextBox(p); await says(p, 'dialog.put', 'with a copy of the state', 'leads nothing any more'); if (await p.getByText('What waits for its checks').isVisible()) throw new Error('nothing waits') }}),
   'takeover-ask-merge': restLead({row: {landings: [{id: 'l1', repo: 'example/webshop', number: 14, commit: 'c1', base: 'main'}]}, act: async p => { await nextBox(p); await says(p, 'dialog.put', 'does not merge any more: example/webshop#14.') }}),
   'takeover-ask-long': restLead({row: {title: long + ' ' + oneWord, landings: [1, 2, 3].map(n => ({id: 'l' + n, repo: 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', number: n}))}, act: nextBox}),

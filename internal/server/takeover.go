@@ -50,6 +50,15 @@ func nextTitle(title string) string {
 
 // letTakeOver is a person who lets a new lead take over from this one.
 func (s *Server) letTakeOver(w http.ResponseWriter, r *http.Request, c caller) {
+	// Which lead leads is for a person, and no agent has to be able to say it.
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot let a new lead take over; use a phone, or the Workmate window of a computer that is its own server", http.StatusForbidden)
+		return
+	}
+	if err := s.mayPress(c, "do"); err != nil { // that window too, while a session has its desktop
+		refuse(w, err)
+		return
+	}
 	var q wire.TakeOver
 	if !read(w, r, 4<<10, &q) {
 		return
@@ -64,10 +73,6 @@ func (s *Server) letTakeOver(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if store.Named(q.ID) != q.ID {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
-		return
-	}
-	if err := s.mayPress(c, "do"); err != nil {
-		refuse(w, err)
 		return
 	}
 	if err := s.moves.at(me.Computer, me.Folder); err != nil {
@@ -98,13 +103,8 @@ func (s *Server) letTakeOver(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		row := wire.Session{ID: q.ID, Title: nextTitle(me.Title), Parent: me.Parent, Role: wire.Lead, Computer: me.Computer, Folder: me.Folder, Place: where,
 			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}
-		if me.Own && !row.Own {
-			if !q.Share {
-				return "", nil, refusal{http.StatusConflict, "this session was on a local model until now; confirm that it may go to an outside model"}
-			}
-			if !c.mayApprove && c.id != me.Computer {
-				return "", nil, refusal{http.StatusForbidden, "a computer that runs agents cannot let a session on a local model go to an outside model; use a phone or that computer's Workmate window"}
-			}
+		if me.Own && !row.Own && !q.Share {
+			return "", nil, refusal{http.StatusConflict, "this session was on a local model until now; confirm that it may go to an outside model"}
 		}
 		text := s.withRole(l, wire.Lead, me.Folder, acc.Kind, q.Model, takePress)
 		return s.takeOver(me, row, l, wire.Event{Text: text, By: c.name, Pressed: wire.PressedTake}, "The user let another lead take over from this one")

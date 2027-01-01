@@ -225,6 +225,42 @@ func TestTakeoverIsRefusedToAPerson(t *testing.T) {
 	}
 }
 
+// Only a device that may approve lets a lead take over. The others hear the same whatever they name, also
+// for what happened already, so they learn nothing of a lead.
+func TestTakeoverNeedsADeviceThatMayApprove(t *testing.T) {
+	n, _, old, kid := leadWithWork(t)
+	local := n.begin(n.session(old).Computer, "/w", "o", "qwen", wire.Lead)
+	n.finish(local, "rest")
+	n.join("browser", "")
+	refused := func(what, peer, key, id string, q wire.TakeOver) {
+		t.Helper()
+		before := len(n.srv.store.List())
+		resp := n.request(t.Context(), peer, key, "POST", "/api/sessions/"+id+"/takeover", q)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 403 || !strings.Contains(string(b), "use a phone, or the Workmate window of a computer that is its own server") || len(n.srv.store.List()) != before {
+			t.Errorf("%s by %s: %d %s", what, peer, resp.StatusCode, b)
+		}
+	}
+	all := func(what, id string, q wire.TakeOver) {
+		t.Helper()
+		refused(what, "pc", "key", id, q)
+		refused(what, "browser", "", id, q)
+	}
+	good := wire.TakeOver{ID: store.NewID(), Account: "c", Model: "big"}
+	all("a lead at rest", old, good)
+	all("an ordinary session", kid, good)
+	all("no session", "nobody", good)
+	all("from a local model, with the yes", local, wire.TakeOver{ID: store.NewID(), Account: "c", Model: "big", Share: true})
+	if n.session(old).Next != "" || n.session(local).Next != "" {
+		t.Error("it happened")
+	}
+	if made := n.mustNext(old, good); made != good.ID {
+		t.Fatal(made)
+	}
+	all("the same press once more", old, good)
+}
+
 func TestTakeoverFromALocalModelNeedsAYes(t *testing.T) {
 	n, pc := supervisorNet(t)
 	old := n.begin(pc, "/w", "o", "qwen", wire.Lead)

@@ -4538,7 +4538,7 @@ function putAway(id) {
 function notPassed(s) {
   const c = computer(s.computer);
   if (s.next) return rowOf(s.next) ? `${leadName(s.next)} took over from this lead already.` : 'Another lead took over from this one already.';
-  if (!me.mayApprove && !APP) return 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of that computer.';
+  if (!mayWipe()) return alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of a computer that is its own server.';
   if (!c.online) return `${nameUp(c)} is ${notThere(c)}.`;
   if (astray(s)) return looseSays(s);
   if (s.limit) return 'It waits for a usage limit, and then goes on. Stop it first.';
@@ -8569,6 +8569,7 @@ const on = {
     const was = state.desktops[m.session];
     if (m.desk.state) state.desktops[m.session] = m.desk; else delete state.desktops[m.session];
     if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || !was?.wide !== !m.desk.wide || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
+    belowBox?.fill(); // whether the window may ask for a new lead goes by it
     if (was?.state !== m.desk.state || was?.wait !== m.desk.wait) { redrawAsks(); if (APP) { deskHeld() ? hideKeys() : readKeys(); readPrivs() } }
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped|user)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },

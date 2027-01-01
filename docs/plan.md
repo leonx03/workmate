@@ -2354,10 +2354,11 @@ When a conversation got long, or another model fits better, a new lead can go on
 
 | Who | How |
 | --- | --- |
-| You | **Let a new lead take over**, behind the three dots of a lead, with the model of the new one |
+| You, on a phone or another device without agents, or in the window of a Workmate that is its own server | **Let a new lead take over**, behind the three dots of a lead, with the model of the new one |
 | A coordinator, for a lead that it started itself | `takes_over` in its tool to start a lead, with the same questions as [any lead that it starts](#a-lead-under-a-coordinator) |
-| A lead, any other session, a browser on a computer that runs agents | Never |
+| A lead, any other session, a browser on a computer that runs agents, the window of a computer that is linked to a server elsewhere | Never |
 
+- **Only from a device that may approve**, as with [deleting](#archiving-and-deleting). To a server elsewhere the window of a linked computer is the same as the app that its agents go through, so the server refuses both, before it looks at the lead. A window that is its own server cannot do it while a session uses the mouse of that computer. The page shuts the button in the same cases, and says where it does work.
 - **When not.** The lead is at work, asks something, waits for a usage limit, has a message that waits, was taken over from already, or is no lead. Its computer is off, its account or the one of the new lead may not work there now, or the coordinator that started it is gone. The server could not store yet what it kept last. Each time the page or the coordinator hears why, and nothing changed.
 - **The same folder, computer and place.** From a local model to an outside one a person has to say yes, because the whole state goes along.
 - **What goes along** is a copy, so the state of the new lead stays whole if you delete the earlier one. What was struck out stays struck out. The conversation stays with the earlier lead, and so do files that were added to a message: only their names go along.
