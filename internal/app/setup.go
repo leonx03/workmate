@@ -937,8 +937,9 @@ func (a *App) decide(session string, act agent.Action) string {
 				for _, f := range rules.others(w, real) {
 					rule.Write = rights.Least(rule.Write, a.inFolder(w, f, false))
 				}
-				in, _ := a.inTwins(w, rules, real)
-				rule.Write = rights.Least(rule.Write, in)
+				if in, _ := a.inTwins(w, rules, real); in != wire.Yes {
+					rule.Write = rights.Least(rule.Write, in)
+				}
 			}
 		}
 		if rule.Write == wire.Asks && a.granted(w, a.kindsOf(session, act)) {
