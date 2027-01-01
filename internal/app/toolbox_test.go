@@ -48,6 +48,23 @@ func newTooled(t *testing.T, change ...func(*App)) *tooled {
 	toolPause = 10 * time.Millisecond
 	t.Cleanup(func() { toolPause = wait })
 	x := &tooled{made: m, here: t.TempDir()}
+	var apps []*App    // one for each start
+	t.Cleanup(func() { // after they end: an app takes old images away beside its work, and each call makes a file in the folder that goes now
+		eventually(t, "the last call of the made-up Docker", func() bool {
+			cleans := 0
+			for _, a := range apps {
+				s := a.sandboxState()
+				if s["busy"] == true || len(a.boxNames()) > 0 {
+					return false
+				}
+				if s["ready"] == true {
+					cleans++
+				}
+			}
+			b, _ := os.ReadFile(filepath.Join(x.here, "calls"))
+			return strings.Count(string(b), "docker builder prune") >= 2*cleans
+		})
+	})
 	putDocker(t, x.here)
 	for _, name := range []string{"image", "agent"} {
 		putFile(t, filepath.Join(x.here, name))
@@ -57,6 +74,7 @@ func newTooled(t *testing.T, change ...func(*App)) *tooled {
 		k.way = &toolbox.Way{Dial: m.Dial, Roots: m.Roots()}
 		k.open()
 		k.before = func(a *App) {
+			apps = append(apps, a)
 			a.boxes.ready = false
 			a.opt.Sandbox = &box.Engine{}
 			a.keep(func(c *Config) {
