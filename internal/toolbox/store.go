@@ -29,7 +29,7 @@ import (
 
 // Version is the number that app and server tell each other. It is one higher with each version
 // that adds a rule, so that a tool with a rule which the other side does not know is off there.
-const Version = 5
+const Version = 6
 
 // Action is one thing that a tool can do, as the service describes it.
 type Action struct {

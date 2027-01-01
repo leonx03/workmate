@@ -346,9 +346,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place, s.sum.Apart = ev.Text, ev.Computer, ev.Folder, ev.Place, ev.Apart
-		s.sum.Role, s.sum.Parent = ev.Role, ev.From
+		s.sum.Role, s.sum.Parent, s.sum.Along = ev.Role, ev.From, ev.Along
 	case wire.Lost: // it can have been a message of another session
-		s.mix, s.mixGone = true, false
+		s.mix, s.mixGone = []string{nobodyKnows}, false
 	case wire.User:
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
@@ -687,6 +687,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.stop()
 		s.landNone(stoppedLand)
 	case wire.Done, wire.Stopped:
+		s.tookOver = s.tookOver || s.agent != ""
 		was := s.sum.State
 		s.sum.Compacting, s.sum.Packing = false, 0
 		s.wentWell(ev)
@@ -1082,6 +1083,8 @@ func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (s
 	s.creating.Lock()
 	defer s.creating.Unlock()
 	id := Named(row.ID)
+	first := wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent, Files: files}
+	s.signs(id, &first)
 	s.mu.RLock()
 	there := s.all[id] != nil
 	_, gone := s.gone[id]
@@ -1094,8 +1097,8 @@ func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (s
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	ses.in = s
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Apart: row.Apart, Role: row.Role, From: row.Parent},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent, Files: files},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Apart: row.Apart, Role: row.Role, From: row.Parent, Along: row.Along},
+		first,
 	})
 	if err != nil {
 		return "", nil, err
@@ -1208,6 +1211,10 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	evs = slices.Clone(evs)
+	for i := range evs {
+		s.signs(id, &evs[i])
+	}
 	return ses.add(evs)
 }
 
@@ -1220,6 +1227,7 @@ func (s *Store) Tell(id string, ev wire.Event) ([]wire.Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.signs(id, &ev)
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	if ses.sum.Halter != "" {

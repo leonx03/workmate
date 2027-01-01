@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -106,7 +107,7 @@ func TestToolCallThatMayNot(t *testing.T) {
 	n.tool("Notes")
 	good := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
 	offer := n.offers(good).Offers[0]
-	lead := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	lead := n.working(n.pc, "/home/me/Shop", "a", "small", wire.Sandbox) // which has none itself
 	make := func(x wire.Session) string {
 		x.Title, x.Computer = "t", n.pc
 		id, _, err := n.srv.store.Create(x, "hi", "me")
@@ -167,13 +168,15 @@ func TestToolCallThatMayNot(t *testing.T) {
 	}
 }
 
-// A turn that another session began has no tools for its whole length, in whatever way it goes on, and
-// also not in what the agent does by itself after it. What a person begins afterwards has them.
+// A turn that another session began has at most what that one has, for its whole length, in whatever way it
+// goes on, and also in what the agent does by itself after it. What a person begins afterwards has all of it.
 func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 	n := newToolNet(t)
 	n.tool("Notes")
 	below := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
 	offer := n.offers(below).Offers[0]
+	none := n.working(n.pc, "/home/me/Shop", "a", "small", wire.Sandbox) // a sender without the tool
+	from := none
 	st := func() *store.Store { return n.srv.store }
 	must := func(evs []wire.Event, err error) {
 		t.Helper()
@@ -201,7 +204,7 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 			add(id, ev)
 		}
 	}
-	waits, person := by(below), by("") // a report, and a message, that no agent has yet
+	waits, person := func(id string) { t.Helper(); by(from)(id) }, by("") // a report, and a message, that no agent has yet
 	report := func(id string) { waits(id); got(id); add(id, said) }
 	asks := func(id string) { person(id); got(id); add(id, said) }
 	cut := func(id string) { t.Helper(); must(st().CutOff(id, "restarted")) }
@@ -227,8 +230,9 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 	}
 	type steps = []func(string)
 	is := func(evs ...wire.Event) func(string) { return func(id string) { t.Helper(); add(id, evs...) } }
-	ids, may := map[string]string{}, map[string]bool{}
-	for tools, list := range map[bool]map[string]steps{
+	ids, may, needs := map[string]string{}, map[string]bool{}, map[string][]string{}
+	nobody := []string{"a step before it that cannot be read", "going on with what nobody knows"}
+	lists := map[bool]map[string]steps{
 		false: {
 			"a report":                                    {report},
 			"a report that no agent has yet":              {waits},
@@ -275,8 +279,10 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 			"of a person, and one joins":               {asks, person, read},
 			"of a person, by itself, with a new agent": {report, is(done, wire.Event{Kind: wire.Stopped, Text: "ended"}), asks, is(done, said)},
 		},
-	} {
-		for name, steps := range list {
+	}
+	begin := func(tools bool, more string) {
+		for name, steps := range lists[tools] {
+			name += more
 			id, _, err := st().Create(wire.Session{Title: "t", Computer: n.pc, Folder: "/home/me/Shop", Account: "a", Model: "big", Place: wire.Sandbox, Role: wire.Coordinator}, "hi", "me")
 			if err != nil {
 				t.Fatal(err)
@@ -289,6 +295,16 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 			ids[name], may[name] = id, tools
 		}
 	}
+	begin(false, "")
+	begin(true, "")
+	from = below
+	begin(false, ", of a sender that has it")
+	for name := range lists[false] {
+		if !slices.Contains(nobody, name) {
+			name += ", of a sender that has it"
+			may[name], needs[name] = true, []string{below}
+		}
+	}
 	look := func(when string) {
 		for name, id := range ids {
 			before := len(n.made.Calls())
@@ -296,6 +312,9 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 				t.Errorf("%s, %s: %d actions", name, when, len(l))
 			}
 			q := n.call(id, offer)
+			if q.By = needs[name]; !may[name] {
+				q.By = nil
+			}
 			switch code, text := n.sends(q); {
 			case may[name] && code == 200:
 				n.ends(q.ID)
@@ -318,6 +337,15 @@ func TestToolsGoByWhoBeganTheTurn(t *testing.T) {
 	}
 	n.connect("pc", "key", h)
 	look("after a start")
+	// The sender loses it, and so does every turn with its words, at the next call.
+	v := n.list().Tools[0]
+	if err := n.srv.tools.Switch(v.ID, toolbox.By{ID: n.pc, Name: "pc"}, toolbox.Session{ID: below}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name := range needs {
+		may[name] = false
+	}
+	look("after the sender lost it")
 }
 
 // holds makes the service wait in the middle of a call.

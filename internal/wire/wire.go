@@ -362,6 +362,7 @@ type Takeover struct {
 	Faults []Fault   `json:"faults,omitempty"`
 	Checks []Checked `json:"checks,omitempty"`
 	Lands  []Land    `json:"lands,omitempty"`
+	Words  []string  `json:"words,omitempty"` // as Event.Words, of what it kept
 }
 
 // ForPage is that without the rest.
@@ -658,6 +659,12 @@ type Event struct {
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+
+	Along []ToolAlong `json:"along,omitempty"` // of a Created: the tools that the session which started it gave it
+
+	// Words are all sessions of which a message with From can have words: that one, and those that wrote in its
+	// turn when it sent this. A message of before this has none, and then nobody knows. The store writes it.
+	Words []string `json:"words,omitempty"`
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something
@@ -798,6 +805,10 @@ type Session struct {
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
+
+	// Along are the tools that the one which started it gave it, from the start; never changed. What it can
+	// do with them, package toolbox says.
+	Along []ToolAlong `json:"along,omitempty"`
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Lead
 	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
@@ -994,6 +1005,8 @@ type SupervisorAsk struct {
 
 	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
 
+	Give []ToolGive `json:"give,omitempty"` // for start and manage: the tools for the new session. An older server gives none
+
 	Form []laid.Question `json:"form,omitempty"` // for AskPrivate: the questions, with their choices
 }
 
@@ -1017,6 +1030,9 @@ type SupervisorAnswer struct {
 	// Over is the Coordinator that started the Lead that wants to merge. The app
 	// goes by the rights of both.
 	Over string `json:"over,omitempty"`
+
+	// Along are the tools that Ask names. After a yes nothing more than these goes along.
+	Along []ToolAlong `json:"along,omitempty"`
 }
 
 // PR is a pull request on GitHub.
@@ -2564,7 +2580,21 @@ type State struct {
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
 // that adds a rule for tools. A tool with a rule that one of them does not know is off there.
-const ToolRules = 5
+const ToolRules = 6
+
+// ToolAlong is a tool that a session got from the one that started it. That is no yes: toolbox.May looks at
+// each call whether who gave it still has it.
+type ToolAlong struct {
+	Tool  string `json:"tool"`            // its ID
+	Reads bool   `json:"reads,omitempty"` // only what reads
+}
+
+// ToolGive is a tool that a session wants to give along.
+type ToolGive struct {
+	Name  string `json:"name"`           // as the agent called it
+	Tool  string `json:"tool,omitempty"` // its ID, if the agent has that tool here itself
+	Reads bool   `json:"reads,omitempty"`
+}
 
 // AskTool is the Tool of a question of an agent that misses a tool. Its Text is what the agent called
 // that, and nothing in it says whether there is such a tool.
@@ -2659,6 +2689,7 @@ type ToolCall struct {
 	Round   int             `json:"round,omitempty"` // of the sign-in in the list that the app went by. An app from before this says none
 	Input   json.RawMessage `json:"input"`
 	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
+	By      []string        `json:"by,omitempty"`    // the sessions to whose half the app looked too, see toolbox.Offer
 	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already
 }
 

@@ -216,7 +216,16 @@ func (a *App) mayHere(w work, o toolbox.Offer) toolbox.Choice {
 	if !ok {
 		return toolbox.Off
 	}
-	return a.toolHalf().Lets(o, s)
+	h := a.toolHalf()
+	c := h.Lets(o, s)
+	for _, id := range o.By { // who gave it along, and who began this turn: as they are on this computer
+		by, ok := a.toolAsker(a.works.get(id))
+		if !ok {
+			return toolbox.Off
+		}
+		c = toolbox.Strictest(c, h.LetsGive(o, by))
+	}
+	return c
 }
 
 // anyHere reports whether that can be more than nothing for any action. If not, nobody has to ask

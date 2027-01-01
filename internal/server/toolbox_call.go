@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -125,7 +126,7 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	a := toolbox.Ask{Tool: q.Tool, Action: q.Action, Sum: q.Sum, Session: q.Session, Input: q.Input, Most: q.Most, Round: q.Round}
 	permit, use, why := s.tools.May(a, x)
-	if len(why) > 0 || use.Stricter(toolbox.Choice(q.Use)) {
+	if len(why) > 0 || use.Stricter(toolbox.Choice(q.Use)) || !slices.Equal(permit.By(), q.By) { // the app gets its list again, and looks at its half
 		http.Error(w, toolOff, http.StatusForbidden)
 		return
 	}

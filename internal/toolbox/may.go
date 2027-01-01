@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/wire"
 )
 
 // Session is what the server knows of who wants something, and of the turn that is at work.
@@ -21,9 +23,18 @@ type Session struct {
 	Local    bool   // an own model, which takes fewer actions
 	Sandbox  bool   // anything else counts as directly on the computer
 	Private  bool
-	Led      bool // another session started it, or began this turn
 	Lets     bool // the folder lets this account and model work at all
 	Knows    int  // the number of the rules that its app knows
+
+	// Another session started it: what that one gave it then, and who leads it, as that one is now. Without a
+	// Giver nobody gives it anything.
+	Led   bool
+	Along []wire.ToolAlong
+	Giver *Session
+
+	// From are the other sessions that began this turn or wrote in it, as they are now, and nil for one that
+	// is not known.
+	From []*Session
 }
 
 // Reason is why a session may not do something.
@@ -71,6 +82,7 @@ type Permit struct {
 	box    *Box
 	ask    string // the sum of what it is for
 	choice Choice
+	by     []string
 	used   atomic.Bool
 }
 
@@ -83,7 +95,8 @@ func (b *Box) May(a Ask, s Session) (*Permit, Choice, []Reason) {
 	if len(why) > 0 {
 		return nil, Off, why
 	}
-	return &Permit{box: b, ask: a.sum(), choice: c}, c, nil
+	_, by := b.given(b.tool(a.Tool), s, b.rules.Sessions[s.ID][a.Tool])
+	return &Permit{box: b, ask: a.sum(), choice: c, by: by}, c, nil
 }
 
 func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
@@ -91,11 +104,11 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 	if d := b.desks[a.Tool]; t == nil || b.broken != nil || d == nil || d.over {
 		return Off, []Reason{NotThere}
 	}
-	why := b.stops(t, s, b.rules.Sessions[s.ID][t.ID])
-	if (s.ID == "" || a.Session != s.ID) && !slices.Contains(why, NotGiven) { // no choice for a session is for another one
+	x, r := b.rules.Sessions[s.ID][t.ID], t.rule(a.Action)
+	why, other := b.stops(t, s, x), s.ID == "" || a.Session != s.ID // no choice for a session is for another one
+	if most, _ := b.given(t, s, x); (other || most == reading && (r == nil || r.Group != Reads)) && !slices.Contains(why, NotGiven) {
 		why = append(why, NotGiven)
 	}
-	r := t.rule(a.Action)
 	switch {
 	case r == nil || r.Fresh || r.Sum != a.Sum:
 		why = append(why, NotChanged)
@@ -115,7 +128,7 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 func (b *Box) stops(t *Tool, s Session, x *Switch) []Reason { // with b.mu
 	why := []Reason{}
 	no := func(bad bool, r Reason) {
-		if bad && !x.passes(t, s, r) {
+		if bad {
 			why = append(why, r)
 		}
 	}
@@ -127,6 +140,21 @@ func (b *Box) stops(t *Tool, s Session, x *Switch) []Reason { // with b.mu
 	no(!in, NotSignedIn)
 	no(t.Again, NotSame)
 	no(!t.Looked, NotLooked)
+	why = append(why, b.bars(t, s, x)...)
+	most, _ := b.given(t, s, x)
+	no(most == nothing, NotGiven)
+	no(x != nil && x.Off, NotNow)
+	return why
+}
+
+// bars is the part of that which goes by the session itself, and not by who gave it the tool.
+func (b *Box) bars(t *Tool, s Session, x *Switch) []Reason { // with b.mu
+	why := []Reason{}
+	no := func(bad bool, r Reason) {
+		if bad && !x.passes(t, s, r) {
+			why = append(why, r)
+		}
+	}
 	no(s.Knows < t.needs(), NotKnown)
 	no(s.Private, ForPrivate)
 	for _, r := range []Reason{NotComputer, NotFolder, NotWho} {
@@ -134,8 +162,6 @@ func (b *Box) stops(t *Tool, s Session, x *Switch) []Reason { // with b.mu
 	}
 	no(!s.Lets, NotLet)
 	no(t.lacks(NotPlace, s.whom()), NotPlace)
-	no(s.Led, NotGiven)
-	no(x != nil && x.Off, NotNow)
 	return why
 }
 
@@ -152,6 +178,10 @@ type Offer struct {
 	Group  Group    `json:"group"`
 	Use    Choice   `json:"use"`
 	Action Action   `json:"action"`
+
+	// By are the other sessions that have to have it too: who gave it along, all the way up, and who began
+	// this turn. The app looks at its own half for each of them, and names them with a call.
+	By []string `json:"by,omitempty"`
 }
 
 // Offers is what a session gets at the beginning of a message.
@@ -178,9 +208,10 @@ func (b *Box) For(s Session) (out []Offer, left []string) {
 	defer b.mu.Unlock()
 	for _, t := range b.rules.Tools {
 		as, mine := t.names(), []Offer{}
+		_, by := b.given(t, s, b.rules.Sessions[s.ID][t.ID])
 		for _, r := range t.Actions {
 			if c, why := b.may(Ask{Tool: t.ID, Action: r.Name, Sum: r.Sum, Session: s.ID, Round: t.Round}, s); len(why) == 0 {
-				mine = append(mine, Offer{t.ID, t.Name, t.at(), t.Round, t.Since, slices.Clone(t.Folders), slices.Clone(t.Not), as[r.Name], r.Group, c, r.Action.shown()})
+				mine = append(mine, Offer{t.ID, t.Name, t.at(), t.Round, t.Since, slices.Clone(t.Folders), slices.Clone(t.Not), as[r.Name], r.Group, c, r.Action.shown(), by})
 			}
 		}
 		if len(out)+len(mine) > most {
@@ -514,10 +545,18 @@ func (b *Box) Call(ctx context.Context, p *Permit, a Ask, now func() (Session, b
 	s, still := now()
 	b.mu.Lock()
 	c, why := b.may(a, s)
+	var by []string
+	if len(why) == 0 {
+		_, by = b.given(b.tool(a.Tool), s, b.rules.Sessions[s.ID][a.Tool])
+	}
 	b.mu.Unlock()
 	if !still || len(why) > 0 || c.Stricter(p.choice) || ctx.Err() != nil {
 		broken = false
 		return no("Workmate did not send this: the user changed what this session may do with " + name + ".")
+	}
+	if !slices.Equal(by, p.by) { // the computer looked at its half for others than these
+		broken = false
+		return no("Workmate did not send this: another session leads this one now, or wrote in this turn. Try again.")
 	}
 	ctx, end := context.WithTimeout(ctx, callTakes)
 	defer end()

@@ -1953,6 +1953,12 @@ const wantsTool = (c, tools = TOOLS) => d => { withTools({tools: clone(tools)})(
 const heldHere = d => using('live')(d);
 const wantKeys = async (box, ...want) => { const is = await box.getByRole('button').allInnerTexts(); if (is.join() !== want.join()) throw new Error(`the card has the buttons ${is.join()}, not ${want.join()}`) };
 const LINE = [{id: 't1', name: 'Notes', on: true, sure: true, seq: 3}, {id: 't2', name: 'Issues', on: true, just: true, sure: true, seq: 2}, {id: 't3', name: 'Drawings', on: false, sure: true, seq: 5, stops: ['folder', 'who']}, {id: 't4', name: 'Calendar', on: false, sure: true, seq: 5, stops: ['signed-out']}];
+// givenTalk is a coordinator that started three sessions, and gave two of them tools along, and givenAll has those.
+const givenTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
+  ...[['c1', 's1', '\nIt got along: Notes (only reading). It can use that as long as you have it too, and only as its own folder, model and place allow.\nNot given along: linear. You can only give what you have yourself, and not what the user turned on for only this session.'], ['c2', 's3', '\nIt got along: Notes, Drawings. It can use that as long as you have it too, and only as its own folder, model and place allow.'], ['c3', 's2', '']]
+    .flatMap(([id, to, more]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.${more}`}]]), ['text', {text: 'All three are at work.'}], ['done', {ms: 21000}]];
+const opensGiven = async p => { await p.locator('#log > .turnline > button').first().click(); await calm(p) };
+const givenAll = more => d => { crew('s1', 's2', 's3')(d); withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; const of = id => d.state.sessions.find(s => s.id === id); of('s1').along = [{tool: 't1', reads: true}]; of('s3').along = [{tool: 't1'}, {tool: 't3'}]; more?.(d) };
 const FARLINE = [LINE[0], {...LINE[2], phone: true}, {id: 't5', name: 'Calendar', on: false, sure: true, seq: 5, stops: ['computer']}];
 const withLine = (tools = LINE) => d => { withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; d.toolLine = {tools}; Object.assign(d.state.sessions[0], {title: 'The order button', state: 'idle', prs: []}) };
 const states = {
@@ -7189,7 +7195,7 @@ const states = {
   // A phone takes away, and only that: what is off cannot be pressed, and a choice has only what is stricter.
   ...Object.fromEntries(Object.entries({
     computers: ['Computers', async box => { await onlyTicked(box, 2); await box.getByRole('checkbox', {name: /^laptop/}).click() }, r => [r.computers, r.direct], [['c1'], ['c1']]],
-    folders: ['Folders', async box => { await onlyTicked(box, 3); await box.locator('label', {has: box.page().getByText('clients/webshop', {exact: true})}).getByRole('checkbox').click() }, r => [r.folders, r.not], [['work', 'music'], ['work/private/notes', 'work/clients/webshop']]],
+    folders: ['Folders', async box => { await box.getByText('In a folder that you take away, the tool is simply off. It can be turned on there for one session.').waitFor(); await onlyTicked(box, 3); await box.locator('label', {has: box.page().getByText('clients/webshop', {exact: true})}).getByRole('checkbox').click() }, r => [r.folders, r.not], [['work', 'music'], ['work/private/notes', 'work/clients/webshop']]],
     who: ['Who', async box => { await onlyTicked(box, 2); await box.getByRole('checkbox', {name: 'GPT-A'}).click() }, r => r.who, [{kind: 'claude', name: 'personal', models: ['claude-m1']}]],
     place: ['Place', async box => { const on = await box.locator('.opt:enabled').allInnerTexts(); if (on.length !== 1 || !/Only in the sandbox/.test(on[0])) throw new Error('it can press ' + on); await box.getByRole('button', {name: /^Only in the sandbox/}).click() }, r => [r.computers, r.direct], [['c1', 'c2'], []]],
     actions: ['What it may do', async box => {
@@ -7325,7 +7331,7 @@ const states = {
     here: [wantCard({stops: ['here-folder', 'here-who']}), ['There is no yes for the folder webshop yet on', 'There is no yes for Opus 5.6, with personal, yet on'], ['Only this session', 'For the folder webshop', 'Not now']],
     named: [wantCard({stops: ['here-name'], just: false, more: false, does: null}), ['It is set for the name of this folder already, and works here only after you press Use here in Workmate on', 'desktop.'], ['Open its settings', 'Not now']],
     direct: [wantCard({stops: ['place'], direct: true}), ['It only works in the sandbox, and this session works directly on the computer.', 'there is no wall there'], ['Only this session', 'For the folder webshop', 'Not now']],
-    given: [wantCard({stops: ['given'], led: true, named: 'no', more: false}), ['This session got its work from another session, and not from you.', 'then it gets no tools'], ['Only this session', 'Not now']],
+    given: [wantCard({stops: ['given'], led: true, named: 'no', more: false}), ['This session got its work from another session, and not from you.', 'that one did not give it, or does not have it itself'], ['Only this session', 'Not now']],
     off: [wantCard({stops: ['session'], more: false}), ['You turned it off in this session.'], ['Only this session', 'Not now']],
     settings: [wantCard({stops: ['signed-out', 'folder'], just: false, more: false, does: null}), ['It is signed out.'], ['Open its settings', 'Not now']],
     on: [wantCard({stops: null, more: false}), ['Notes is on here now.'], ['Go on', 'Not now']],
@@ -7393,6 +7399,24 @@ const states = {
     const line = p.locator('.tln'); await line.waitFor(); await says(p, '.tln', 'Notes · Issues (only this session)'); if (on === 'phone' && (await line.boundingBox()).height < 44) throw new Error('it is too low for a finger'); await line.click(); await says(p, 'dialog', 'On, only in this session', 'Off: it is off in the folder webshop and it is off for Opus 5.6, with personal.', 'Off: it is signed out.');
     const keys = await p.getByRole('dialog').getByRole('button').allInnerTexts(); if (keys.join() !== (on === 'phone' ? 'Off in this session,Off in this session,Close' : 'Off in this session,Off in this session,Turn on…,Settings,Close')) throw new Error('its buttons are ' + keys); if (on === 'phone') await says(p, 'dialog', 'Turning it on is only possible in Workmate on desktop.');
   }},
+  // What a coordinator gave along: in the step of each session that it started, at its row, and in the line with tools there.
+  ...Object.fromEntries(Object.entries({
+    '': [givenAll(), async (p, on) => {
+      await opensGiven(p); await says(p, '#log', 'with Notes (only reading)', 'with Notes and Drawings', 'no tools given', 'Not given along: linear');
+    }],
+    '-rows': [givenAll(), async (p, on) => { if (on === 'phone') await p.getByRole('button', {name: /^Who works/}).click(); await says(p, '#crew', 'with Notes (only reading)', 'with Notes and Drawings', 'no tools given') }],
+    '-long': [givenAll(d => { for (const t of d.tools.tools) t.name = TOOLLONG.slice(0, 50) + ' ' + t.id.slice(1) }), async p => { await opensGiven(p); await says(p, '#log', TOOLLONG.slice(0, 50) + ' 1 (only reading)') }],
+    '-rows-long': [givenAll(d => { for (const t of d.tools.tools) t.name = 'W'.repeat(58) + ' ' + t.id.slice(1) }), async (p, on) => { if (on === 'phone') await p.getByRole('button', {name: /^Who works/}).click(); await says(p, '#crew', 'W'.repeat(58) + ' 1 (only reading)') }],
+    '-removed': [givenAll(d => { d.tools.tools = d.tools.tools.filter(t => t.id !== 't1') }), async p => { await opensGiven(p); await says(p, '#log', 'with Drawings', 'no tools given'); if (/only reading/.test(await p.locator('#log').innerText())) throw new Error('it names a tool that is gone') }],
+    '-wrong': [givenAll(d => { d.tools = 'the server cannot be reached' }), async p => { await opensGiven(p); await says(p, '#log', 'Not given along: linear', 'no tools given'); if (/with |undefined/.test(await p.locator('#log .th').first().innerText())) throw new Error('it names a tool that it does not know') }],
+    '-no-tools': [givenAll(d => { d.state.tools = 0 }), async p => { await opensGiven(p); if (/no tools given|with Notes/.test(await p.locator('#log').innerText())) throw new Error('it speaks of tools, and there are none') }],
+  }).map(([name, [data, act]]) => ['along' + name, {at: 's/s0', both: !/removed|no-tools/.test(name), width: 1600, height: 1000, data, talk: givenTalk, act}])),
+  'along-of-a-lead': {at: 's/s0', both: true, data: d => { givenAll()(d); d.state.sessions.find(s => s.id === 's0').role = 'manager' }, talk: givenTalk, act: async p => { await p.locator('#log .run button').first().click(); await calm(p); await p.locator('#log .ln > button[aria-expanded=false]:visible').first().click(); await calm(p); await says(p, '#log', 'It got along: Notes (only reading).', 'Not given along: linear.') }},
+  'along-line': {at: 's/s1', both: true, data: d => { withLine([{id: 't1', name: 'Notes', on: true, sure: true, seq: 3, along: true, reads: true}, {id: 't3', name: TOOLLONG, on: true, sure: true, seq: 5, along: true}, {id: 't4', name: 'Issues', on: false, sure: true, seq: 5, stops: ['given'], phone: true}])(d); crew('s1')(d) }, act: async (p, on) => {
+    await says(p, '.tln', 'Notes (only reading)'); await p.locator('.tln').click(); await says(p, 'dialog', 'On, only reading. Given along by the session that started it, for as long as that one has it.', 'On. Given along by', 'Off: this session got its work from another session, and that one did not give it, or does not have it itself.');
+    await wantKeys(p.getByRole('dialog'), 'Off in this session', 'Off in this session', 'Turn on…', 'Close');
+  }},
+  'along-line-turn': {at: 's/s1', both: true, data: withLine([{id: 't1', name: 'Notes', on: true, sure: true, seq: 3, reads: true}]), act: async p => { await p.locator('.tln').click(); await says(p, 'dialog', 'On, only reading'); if (/along/.test(await p.getByRole('dialog').innerText())) throw new Error('nobody gave it along') }},
   'toolline-on': {at: 's/s1', on: 'window', both: true, data: withLine(), act: async p => {
     await p.locator('.tln').click(); const box = p.getByRole('dialog'); await box.getByRole('button', {name: 'Turn on Drawings…'}).click(); await says(p, 'dialog', 'For this session only. What its actions ask stays as it is.');
     await p.evaluate(l => { window.toolDoes = () => { window.lineNow = l } }, {tools: LINE.map(t => t.id === 't3' ? {...t, on: true, just: true, stops: null} : t)}); await box.getByRole('button', {name: 'Only this session'}).click(); await toolSent(p, 'POST /app/tools/session {"session":"s1","tool":"t3","on":true,"seen":5,"stops":["folder","who"]}'); await says(p, '.tln', 'Drawings (only this session)');

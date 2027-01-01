@@ -212,11 +212,11 @@ func TestASessionGoesOnAfterAYes(t *testing.T) {
 	}
 }
 
-// A turn that another session began gets no tools by going on, and Stop takes the message back.
+// A turn that a session without the tool began gets none by going on, and Stop takes the message back.
 func TestGoingOnIsNoMessageOfAPerson(t *testing.T) {
 	n := newToolNet(t)
 	n.tool("Notes")
-	lead := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	lead := n.working(n.pc, "/home/me/Shop", "a", "small", wire.Sandbox) // which has none itself
 	id := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
 	n.posts(id, wire.Event{Kind: wire.Got, ID: n.first(id), OK: true, Src: "r", N: 1}, wire.Event{Kind: wire.Done, Src: "r", N: 2})
 	evs, err := n.srv.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "look in Notes", By: "Lead", From: lead, Account: "a", Model: "big"})
