@@ -2517,9 +2517,9 @@ Until GitHub is a tool, it works through the sign-in that the computer has alrea
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 29.5 MB on Linux, measured on 1 January 2027. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
+| Server program | 29.8 MB on Linux, measured on 1 January 2027. 2.3 MB of it is the client for [tools](#tools) | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 37.2 MB, measured on 1 January 2027. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
+| App on Windows | 37.6 MB, measured on 1 January 2027. 1.3 MB of it is the holder of agents, packed, and 2.2 MB the client for [tools](#tools). The parts below would add 2.0 MB | 40 MB |
 | App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The client for [tools](#tools) is not in that yet. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
