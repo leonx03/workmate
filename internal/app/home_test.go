@@ -852,6 +852,22 @@ func TestWhatIsWrongWithTheData(t *testing.T) {
 	if n != 1 {
 		t.Errorf("the step that waited is there %d times", n)
 	}
+
+	// From now on it can only be read, so the server inside cannot open its folder again either.
+	undo := store.Refuse(func(path string) error {
+		if strings.HasPrefix(path, a.dataDir()) {
+			return syscall.EROFS
+		}
+		return nil
+	})
+	defer undo()
+	a.record(id, wire.Event{Kind: wire.Text, Text: "this waits too"})
+	eventually(t, whyReadOnlyHere, func() bool {
+		p := a.LinkProblem()
+		return p != nil && p.Text == whyReadOnlyHere
+	})
+	undo()
+	linked()
 }
 
 // fills is a server of which the disk can be full.
@@ -881,18 +897,24 @@ func TestTheWordsForWhatIsWrong(t *testing.T) {
 		{&server.Unreadable{Name: "sessions", Err: syscall.ENOSPC}, whyFull},
 		{&os.PathError{Op: "open", Path: filepath.Join("x", "lock"), Err: syscall.EACCES}, "(lock)"},
 		{badStatus(507), whyFull},
+		{&os.PathError{Op: "open", Path: filepath.Join("x", "lock"), Err: syscall.EROFS}, whyReadOnlyHere},
+		{&server.Unreadable{Name: "sessions", Err: syscall.EIO}, whyFailsHere},
+		{badStatus(wire.StatusReadOnly), whyReadOnlyHere},
+		{badStatus(wire.StatusDiskFails), whyFailsHere},
 		{badStatus(500), "(500)"},
 		{errNotOpen, "does not answer"},
 	} {
-		if got := causeHere(x.err); !strings.Contains(got, x.want) || strings.Contains(got, "Tailscale") {
+		if got := causeHere(x.err); !strings.Contains(got, x.want) || strings.Contains(got, "Tailscale") || strings.Contains(got, "server") {
 			t.Errorf("%v: %q", x.err, got)
 		}
 	}
 	if got := cause(errors.New("x"), "NoStart", "box"); got != "The part of Workmate for Tailscale does not start on this computer." {
 		t.Error(got)
 	}
-	if got := cause(badStatus(507), "Running", "box"); got != whyFull {
-		t.Error(got)
+	for status, want := range map[badStatus]string{507: whyFull, wire.StatusReadOnly: whyReadOnly, wire.StatusDiskFails: whyFails} {
+		if got := cause(fmt.Errorf("wrapped: %w", status), "Running", "box"); got != want {
+			t.Errorf("%d: %s", int(status), got)
+		}
 	}
 }
 

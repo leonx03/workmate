@@ -1,5 +1,5 @@
 // Package release is what a release of Workmate says about itself, and the proof that
-// the owner signed it. It fetches, unpacks and starts nothing.
+// it was signed with a key of Workmate. It fetches, unpacks and starts nothing.
 //
 // The file release.signed is one line and then JSON:
 //
@@ -163,11 +163,10 @@ func (c Content) right() bool { return c.Size > 0 && sumForm.MatchString(c.Sum) 
 
 func message(body []byte) []byte { return append([]byte(words+"\n"), body...) }
 
-// Sign makes release.signed. It refuses a list that Open would refuse.
-func Sign(l List, name string, key ed25519.PrivateKey) ([]byte, error) {
-	if !keyName.MatchString(name) || len(key) != ed25519.PrivateKeySize {
-		return nil, errors.New("that is not a key to sign with")
-	}
+// Unsigned is the message that a key signs for a list: the words on a line, and then the
+// JSON as it stands in release.signed. It refuses a list that Open would refuse. The workflow
+// release signs it with openssl, so that the computer with the key runs nothing of ours.
+func Unsigned(l List) ([]byte, error) {
 	if err := l.right(); err != nil {
 		return nil, err
 	}
@@ -175,7 +174,19 @@ func Sign(l List, name string, key ed25519.PrivateKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := fmt.Appendf(nil, "%s %s %s\n%s", words, name, base64.StdEncoding.EncodeToString(ed25519.Sign(key, message(body))), body)
+	return message(body), nil
+}
+
+// Sign makes release.signed. It refuses a list that Open would refuse.
+func Sign(l List, name string, key ed25519.PrivateKey) ([]byte, error) {
+	if !keyName.MatchString(name) || len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("that is not a key to sign with")
+	}
+	m, err := Unsigned(l)
+	if err != nil {
+		return nil, err
+	}
+	b := fmt.Appendf(nil, "%s %s %s\n%s", words, name, base64.StdEncoding.EncodeToString(ed25519.Sign(key, m)), m[len(words)+1:])
 	if len(b) > MaxList {
 		return nil, errLarge
 	}

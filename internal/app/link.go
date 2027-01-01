@@ -193,9 +193,9 @@ func (a *App) failed(err error) {
 }
 
 // outOfRoom breaks the link if the server inside this app cannot store what happens. It
-// comes back once there is room, and until then the window says why.
+// comes back once the disk takes it, and until then the window says why.
 func (a *App) outOfRoom(err error) {
-	if full(err) && a.Config().Home == HomeHere && a.LinkState() == Linked {
+	if ofDisk(err, true) != "" && a.Config().Home == HomeHere && a.LinkState() == Linked {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.relink()
@@ -221,13 +221,14 @@ func cause(err error, network, server string) string {
 	var name *net.DNSError
 	var wait net.Error
 	var words *json.SyntaxError
+	disk := ofDisk(err, false)
 	switch {
 	case errors.As(err, &status) && status == http.StatusNotFound:
 		return fmt.Sprintf("What answers at %q does not know what Workmate asks for (404). Check the name of the server in Settings.", server)
 	case errors.As(err, &status) && status == http.StatusForbidden:
 		return fmt.Sprintf("What answers at %q refuses this computer (403). Check the name of the server in Settings, and whether this computer is still in your Tailscale network.", server)
-	case full(err):
-		return whyFull
+	case disk != "":
+		return disk
 	case errors.As(err, &status):
 		return fmt.Sprintf("The server answers with an error (%d). Its log may say why.", int(status))
 	case errors.As(err, &words):

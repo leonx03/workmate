@@ -915,15 +915,16 @@ func startsUpdater(command string) bool {
 	})
 }
 
-// releaser is the program that signs a release. It needs no words to begin, so each place
-// that names it counts, also the folder with its keys. What stands behind the name is
+// releaser is the program that signs a release, and the one that makes the key for the
+// workflow that does. They need no words to begin, so each place that names one counts, also
+// the folder with the keys of the first. What stands behind the name is
 // looked at apart, so that the next name is not missed.
 var (
-	releaser = regexp.MustCompile(`(?i)(?:^|[^\w.-])(workmate-release)(\.exe)?`)
+	releaser = regexp.MustCompile(`(?i)(?:^|[^\w.-])(workmate-release(?:-key)?)(\.exe)?`)
 	goesOn   = regexp.MustCompile(`^(?:[\w-]|\.\w)`)
 )
 
-// namesReleaser reports whether a command names it. Its folder with the source has the
+// namesReleaser reports whether a command names one. Its folder with the source has the
 // same name, as with startsUpdater.
 func namesReleaser(command string) bool {
 	return slices.ContainsFunc(releaser.FindAllStringSubmatchIndex(command, -1), func(m []int) bool {
