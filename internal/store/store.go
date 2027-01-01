@@ -237,7 +237,7 @@ func (s *Store) sinceWhen() error {
 			return nil
 		}
 		log.Printf("%s is damaged and was put aside: %v", path, err)
-		if err := os.Rename(path, path+".damaged"); err != nil {
+		if err := Replace(path, path+".damaged"); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -2104,7 +2104,7 @@ func WriteFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := Replace(f.Name(), path); err != nil {
 		return err
 	}
 	syncDir(filepath.Dir(path))

@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/leonx03/workmate/internal/store"
 )
 
 // Version is the one release of DeskDive that Workmate works with. Another one
@@ -166,5 +168,5 @@ func replace(path string, b []byte, mode os.FileMode) error {
 	if err = errors.Join(err, f.Chmod(mode), f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	return store.Replace(f.Name(), path)
 }

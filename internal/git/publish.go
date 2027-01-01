@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/store"
 )
 
 // What GitHub takes. Tests make these smaller.
@@ -521,7 +523,7 @@ func replace(file string, b []byte) error {
 	if err = errors.Join(err, f.Sync(), f.Close(), os.Chmod(f.Name(), mode)); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), file)
+	return store.Replace(f.Name(), file)
 }
 
 const noLFS = "This folder uses Git LFS, for large files outside the commits. Workmate cannot send those; push it yourself with git, and link it here after that."
