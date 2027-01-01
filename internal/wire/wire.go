@@ -517,6 +517,12 @@ type AnswerTo struct {
 // makes this step, and no model gets it.
 const Showed = "showed"
 
+// Counted says in a Lead that a person wrote to the Coordinator right above it, with the message ID: the
+// messages in a row without a person count from there again. Without OK that message was taken back before
+// a model got it, so it counts no more. It is no message, and lifts no lock. Only the server makes this
+// step, and no model and no page gets it.
+const Counted = "counted"
+
 // Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
 // user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
 // and only the server makes this step. No model gets it, and nothing of the turn changes.
@@ -635,6 +641,10 @@ type Event struct {
 	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
 	Fine bool `json:"fine,omitempty"`
+
+	// Counts is of a message of a person to a Coordinator: it counts for the leads right under that one too;
+	// see Counted. Only the server says so, when it writes the message; no page and no model gets it.
+	Counts bool `json:"counts,omitempty"`
 
 	// Closes is of the message that made a list of steps one line, and of the Got or Read with which its
 	// turn began. The server adds it when it gives that step to a page, and never keeps it.

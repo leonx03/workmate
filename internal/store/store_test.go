@@ -2619,3 +2619,88 @@ func TestAnAnswerOfAPersonCountsAsOne(t *testing.T) {
 		}
 	}
 }
+
+// A message to the coordinator counts once in a lead, only if it may at that moment, and until it is taken
+// back. It is no message there: only the messages in a row change, also after a new start.
+func TestCountedInALead(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	yes := func(wire.Session) bool { return true }
+	boss, _, _ := s.Create(wire.Session{Title: "C", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Lead, Parent: boss}, "one", boss)
+	from := func(name string) wire.Event {
+		return wire.Event{Kind: wire.User, ID: name, Text: name, From: boss}
+	}
+	add := func(id string, evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look := func(what string, want int) {
+		t.Helper()
+		for range 2 {
+			if now, _ := s.Session(id); now.Alone != want {
+				t.Errorf("%s: %d in a row, not %d", what, now.Alone, want)
+			}
+			s = open(t, dir)
+		}
+	}
+	count := func(name string, may func(wire.Session) bool, steps int) {
+		t.Helper()
+		if evs, err := s.Count(id, name, may); err != nil || len(evs) != steps {
+			t.Errorf("%s: %+v %v", name, evs, err)
+		}
+	}
+	add(id, from("two"), from("three"))
+	was, _ := s.Session(id)
+	missed, _ := s.Missed(id)
+	count("a", func(x wire.Session) bool {
+		if x.Alone != 3 || x.Parent != boss {
+			t.Errorf("it may look at %+v", x)
+		}
+		return false
+	}, 0)
+	look("it may not", 3)
+	time.Sleep(3 * time.Millisecond) // else Updated could not differ
+	count("a", yes, 1)
+	now, _ := s.Session(id)
+	if now.Last != was.Last+1 {
+		t.Errorf("%d steps", now.Last-was.Last)
+	}
+	if now.Last, now.Alone, now.Keeps, was.Keeps = was.Last, was.Alone, nil, nil; !reflect.DeepEqual(now, was) {
+		t.Errorf("%+v\nnot\n%+v", now, was)
+	}
+	if m, _ := s.Missed(id); m.Since != missed.Since {
+		t.Errorf("it counts as written there: %d, not %d", m.Since, missed.Since)
+	}
+	look("it counts", 0)
+	add(id, from("four"))
+	count("a", yes, 0)
+	look("the same one twice", 1)
+	count("b", yes, 1)
+	look("one more", 0)
+
+	// Of those only what a person took back of the coordinator itself is given.
+	add(boss, wire.Event{Kind: wire.User, ID: "a", Text: "x", By: "me", Counts: true}, wire.Event{Kind: wire.User, ID: "b", Text: "x", By: "me", Counts: true}, wire.Event{Kind: wire.User, ID: "c", Text: "x", By: "me"})
+	if got := s.Uncounted(boss); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+	add(boss, wire.Event{Kind: wire.TakeBack, ID: "user:b", OK: true, By: "me"}, wire.Event{Kind: wire.TakeBack, ID: "user:c", OK: true, By: "me"})
+	for range 2 {
+		if got := s.Uncounted(boss); !reflect.DeepEqual(got, map[string]bool{"b": true}) {
+			t.Errorf("%v", got)
+		}
+		s = open(t, dir)
+	}
+	for _, steps := range []int{1, 0} {
+		if evs, err := s.Uncount(id, s.Uncounted(boss)); err != nil || len(evs) != steps {
+			t.Errorf("%+v %v", evs, err)
+		}
+		look("taken back", 1)
+	}
+	if _, err := s.Uncount(id, map[string]bool{"a": true, "": true}); err != nil {
+		t.Error(err)
+	}
+	look("all of it taken back", 4)
+}
