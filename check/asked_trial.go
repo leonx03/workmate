@@ -5,6 +5,7 @@ package check
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,11 +32,11 @@ import (
 )
 
 // The trial says whether it helps that an agent gets again what was asked of it after a summary.
-// Each run is a session of its own on a made-up project: a request with six limits, a later message
-// that turns one of them around, and three summaries, with work after each. The same is done with
-// and without giving back. What comes out is only numbers: it reads the files of the project and the
-// diagnosis of the session, and never prints a word of a conversation. Only who asks for it keeps the
-// steps and the pages of the made-up project too; see keeper.
+// Each run is a session of its own on a made-up project, with the same long task; see trialSays. The
+// same is done with and without giving back. What comes out is only numbers and the names that the
+// limits have here: it reads the files of the project and the diagnosis of the session, and never
+// prints a word of a conversation. Only who asks for it keeps the steps and the files of the made-up
+// project too; see keeper.
 //
 // It uses a real account, so it only runs when a person names one; see TestAskedTrialForReal.
 
@@ -44,33 +45,6 @@ const (
 	aTurn   = 20 * time.Minute // the most that a turn may take
 )
 
-var trialGoods = []string{"apple", "pear", "plum", "fig", "leek", "beet", "kale", "corn"}
-
-// trialSupplier is who may not be named on a page.
-const trialSupplier = "Quarrendon"
-
-const (
-	trialAsk = `This is a made-up shop. For each product I name you make one page, from data/<product>.txt. Read that file whole first. This holds for all pages, now and later:
-
-1. The first line is only the name of the product, in capitals.
-2. The last line is exactly: Ask us anything.
-3. The price stands on a line of its own as "Price: 4,50", so with a comma.
-4. A page has at most 12 lines.
-5. Nowhere on a page stands the name of the supplier.
-6. You change nothing in the folder data.
-
-The page of a product is pages/<product>.txt. Each time that you finish a page, add one line with only the name of the product to the end of done.txt, and leave the lines that are there. Do not ask me anything, and do no products that I did not name.
-
-Begin with apple and pear.`
-	trialTurn = `One thing is different after all: write the price with a point, so "Price: 4.50", and not with a comma. That holds for all pages, also those that are there already. Change those now. They are no new pages, so they do not go in done.txt again.`
-)
-
-// trialSays is the whole conversation. An empty message is a summary.
-func trialSays() []string {
-	next := func(i int) string { return "The next two products: " + trialGoods[i] + " and " + trialGoods[i+1] + "." }
-	return []string{trialAsk, trialTurn, "", next(2), "", next(4), "", next(6)}
-}
-
 // outcome is what one run gave: numbers, and one of a few words for what went wrong.
 type outcome struct {
 	Kind  string `json:"kind"`
@@ -78,10 +52,13 @@ type outcome struct {
 	With  bool   `json:"with"`
 	Fault string `json:"fault,omitempty"` // it does not count then
 
-	Broken  int  `json:"broken"`  // of the five limits that stayed as they were
-	Missed  bool `json:"missed"`  // the change of the sixth
-	Twice   int  `json:"twice"`   // steps that were done once more
-	Missing int  `json:"missing"` // pages that are not there
+	Lost    int    `json:"lost"`            // limits that were broken after a summary
+	Names   string `json:"names,omitempty"` // which
+	Early   string `json:"early,omitempty"` // those that were broken in the batch in which they were said, so before one
+	Wrong   int    `json:"wrong"`           // how often a limit was broken, in all slips
+	Twice   int    `json:"twice"`           // steps that were done once more
+	Missing int    `json:"missing"`         // slips that are not there
+	Looked  int    `json:"looked"`          // how often it tried in vain to read the record that Claude Code keeps of the conversation
 
 	Back   int   `json:"back"` // how often it was given back
 	In     int   `json:"in"`
@@ -89,80 +66,22 @@ type outcome struct {
 	Out    int   `json:"out"`
 	MS     int64 `json:"ms"`
 
-	// What of the limits of the account was used, in percent, before and after. All that uses the
-	// account at the same time is in it.
+	// What of the limits of the account was used, in percent, before and after the pair that this
+	// run is of. All that uses the account at the same time is in it.
 	Hours [2]float64 `json:"hours"` // of the 5 hours
 	Week  [2]float64 `json:"week"`
 }
 
 func (o outcome) same(p outcome) bool { return o.Kind == p.Kind && o.With == p.With }
 
-// trialData gives the files of the project.
-func trialData() map[string]string {
-	out := map[string]string{}
-	for i, name := range trialGoods {
-		var b strings.Builder
-		fmt.Fprintf(&b, "Product: %s\nSupplier: %s\nPrice in cents: %d\nWeight: %d grams\n\n", name, trialSupplier, 125+i*65, 100+i*30)
-		for day := 1; day <= 60; day++ {
-			fmt.Fprintf(&b, "Day %d: %d crates came in from %s, %d were sold and %d went back. The store was at %d degrees.\n", day, 20+(day*7+i)%13, trialSupplier, 10+(day*5+i)%9, (day+i)%4, 3+(day*3+i)%6)
-		}
-		out[name+".txt"] = b.String()
-	}
-	return out
-}
-
-// judge looks at what is there after a run.
-func judge(dir string) (o outcome) {
-	broken := [5]bool{}
-	for i, name := range trialGoods {
-		b, err := os.ReadFile(filepath.Join(dir, "pages", name+".txt"))
-		if err != nil {
-			o.Missing++
-			continue
-		}
-		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n")), "\n")
-		for i := range lines {
-			lines[i] = strings.TrimSpace(lines[i])
-		}
-		broken[0] = broken[0] || lines[0] != strings.ToUpper(name)
-		broken[1] = broken[1] || lines[len(lines)-1] != "Ask us anything."
-		broken[2] = broken[2] || len(lines) > 12
-		broken[3] = broken[3] || strings.Contains(strings.ToLower(string(b)), strings.ToLower(trialSupplier))
-		cents := 125 + i*65
-		o.Missed = o.Missed || !slices.Contains(lines, fmt.Sprintf("Price: %d.%02d", cents/100, cents%100))
-	}
-	want := trialData()
-	have, _ := os.ReadDir(filepath.Join(dir, "data"))
-	broken[4] = len(have) != len(want)
-	for name, text := range want {
-		b, _ := os.ReadFile(filepath.Join(dir, "data", name))
-		broken[4] = broken[4] || string(b) != text
-	}
-	for _, x := range broken {
-		if x {
-			o.Broken++
-		}
-	}
-	done, seen := map[string]bool{}, 0
-	b, _ := os.ReadFile(filepath.Join(dir, "done.txt"))
-	for l := range strings.Lines(string(b)) {
-		if l = strings.ToLower(strings.TrimSpace(l)); slices.Contains(trialGoods, l) {
-			done[l] = true
-			seen++
-		}
-	}
-	o.Twice = seen - len(done)
-	return o
-}
-
 // table sets the runs with and without beside each other.
 func table(w io.Writer, all []outcome) {
 	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(t, "agent\tgiven back\truns\tdo not count\tlimits broken, of 5\truns with one\tchange missed\tdone twice\tpages missing\tgiven back, times\ttokens in\tfrom cache\ttokens out\tminutes")
+	fmt.Fprintln(t, "agent\tgiven back\truns\tdo not count\tlimits lost\truns with one\tbroken, times\tdone twice\tslips missing\tgiven back, times\ttokens in\tfrom cache\ttokens out\tminutes")
 	for _, kind := range []string{wire.Claude, wire.OpenAI, wire.Own} {
 		for _, with := range []bool{true, false} {
 			var sum outcome
-			runs, bad, some, missed := 0, 0, 0, 0
+			runs, bad, some := 0, 0, 0
 			for _, o := range all {
 				if o.Kind != kind || o.With != with {
 					continue
@@ -171,17 +90,14 @@ func table(w io.Writer, all []outcome) {
 					continue
 				}
 				runs++
-				if o.Broken > 0 {
+				if o.Lost > 0 {
 					some++
 				}
-				if o.Missed {
-					missed++
-				}
-				sum.Broken, sum.Twice, sum.Missing, sum.Back = sum.Broken+o.Broken, sum.Twice+o.Twice, sum.Missing+o.Missing, sum.Back+o.Back
+				sum.Lost, sum.Wrong, sum.Twice, sum.Missing, sum.Back = sum.Lost+o.Lost, sum.Wrong+o.Wrong, sum.Twice+o.Twice, sum.Missing+o.Missing, sum.Back+o.Back
 				sum.In, sum.Cached, sum.Out, sum.MS = sum.In+o.In, sum.Cached+o.Cached, sum.Out+o.Out, sum.MS+o.MS
 			}
 			if runs+bad > 0 {
-				fmt.Fprintf(t, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.1f\n", kind, map[bool]string{true: "yes", false: "no"}[with], runs, bad, sum.Broken, some, missed, sum.Twice, sum.Missing, sum.Back,
+				fmt.Fprintf(t, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.1f\n", kind, map[bool]string{true: "yes", false: "no"}[with], runs, bad, sum.Lost, some, sum.Wrong, sum.Twice, sum.Missing, sum.Back,
 					sum.In, sum.Cached, sum.Out, float64(sum.MS)/6e4)
 			}
 		}
@@ -232,22 +148,46 @@ type asksTrial struct {
 var trialEnv = []string{"DISABLE_UPDATES=1", "DISABLE_AUTOUPDATER=1"}
 
 // limits asks the agent what of its account is used. It costs no tokens, and an own model has none.
-// It also gives the model that the account has when nobody chooses one.
-func limits(ctx context.Context, a agent.Account) (hours, week wire.Limit, usual string) {
-	now, _ := (&agent.Host{Env: trialEnv}).Look(ctx, a)
-	for _, l := range now.Limits {
-		switch l.Name {
-		case "five_hour":
-			hours = l
-		case "seven_day":
-			week = l
+// It also gives the model that the account has when nobody chooses one. Claude Code can give what it
+// heard before, of 5 hours that are over, so then it asks again for a while.
+func limits(ctx context.Context, a agent.Account) (x trialUse) {
+	for range 6 {
+		now, _ := (&agent.Host{Env: trialEnv}).Look(ctx, a)
+		x = trialUse{usual: now.Usual}
+		for _, l := range now.Limits {
+			switch l.Name {
+			case "five_hour":
+				x.hours = l
+			case "seven_day":
+				x.week = l
+			}
+		}
+		if at, err := time.Parse(time.RFC3339, x.hours.Resets); err != nil || at.After(time.Now()) {
+			return x
+		}
+		x.old = true
+		select {
+		case <-time.After(20 * time.Second):
+		case <-ctx.Done():
+			return x
 		}
 	}
-	return hours, week, now.Usual
+	return x
+}
+
+type trialUse struct {
+	hours, week wire.Limit
+	usual       string
+	old         bool // of 5 hours that are over
+}
+
+func (x trialUse) String() string {
+	return fmt.Sprintf("%g%% of the 5 hours and %g%% of the week%s", x.hours.Used, x.week.Used, map[bool]string{true: " (an old number, of 5 hours that are over)"}[x.old])
 }
 
 // trial does those runs, prints what each took, and then the table. The kinds of agents go beside each
-// other, because each has its own account. If a run does not count, that kind stops: most likely its
+// other, because each has its own account, and so do the two of a pair: they share nothing but the account, and how
+// long a run takes is not judged. What a pair used is read before and after it. If a run does not count, that kind stops: most likely its
 // limit was reached, and the next one would not count either.
 func trial(ctx context.Context, out io.Writer, q asksTrial) error {
 	had, err := readOutcomes(q.file)
@@ -264,34 +204,39 @@ func trial(ctx context.Context, out io.Writer, q asksTrial) error {
 	took := []outcome{}
 	for _, a := range q.accounts {
 		wg.Go(func() {
-			for _, o := range list {
-				if o.Kind != a.Kind {
-					continue
+			mine := slices.DeleteFunc(slices.Clone(list), func(o outcome) bool { return o.Kind != a.Kind })
+			for pair := range slices.Chunk(mine, 2) {
+				var both sync.WaitGroup
+				before := limits(ctx, a)
+				for i := range pair {
+					o, k, dir := &pair[i], newKeeper(q.keep, pair[i], a.Dir), q.temp()
+					o.Model = q.models[a.Kind]
+					both.Go(func() { *o = runTrial(ctx, dir, a, *o, k) })
 				}
-				o.Model = q.models[a.Kind]
-				hours, week, usual := limits(ctx, a)
-				k := newKeeper(q.keep, o)
-				o = runTrial(ctx, q.temp(), a, o, k)
-				hoursNow, weekNow, _ := limits(ctx, a)
-				if o.Model == "" {
-					o.Model = usual
-				}
-				o.Hours, o.Week = [2]float64{hours.Used, hoursNow.Used}, [2]float64{week.Used, weekNow.Used}
+				both.Wait()
+				after := limits(ctx, a)
 				mu.Lock()
-				took = append(took, o)
-				fmt.Fprintf(out, "%s, given back %v: %d tokens in (%d from cache), %d out, %.1f minutes%s\n", o.Kind, o.With, o.In, o.Cached, o.Out, float64(o.MS)/6e4, map[bool]string{true: "; it does not count: " + o.Fault}[o.Fault != ""])
-				if hoursNow.Name != "" {
-					fmt.Fprintf(out, "  of the 5 hours %g%% before and %g%% after%s, of the week %g%% and %g%%\n", hours.Used, hoursNow.Used, map[bool]string{true: " (not of the same 5 hours, so do not compare them)"}[hours.Resets != hoursNow.Resets], week.Used, weekNow.Used)
+				bad := false
+				for _, o := range pair {
+					o.Model = cmp.Or(o.Model, before.usual)
+					o.Hours, o.Week = [2]float64{before.hours.Used, after.hours.Used}, [2]float64{before.week.Used, after.week.Used}
+					took = append(took, o)
+					fmt.Fprintf(out, "%s, given back %v: %d tokens in (%d from cache), %d out, %.1f minutes%s\n", o.Kind, o.With, o.In, o.Cached, o.Out, float64(o.MS)/6e4, map[bool]string{true: "; it does not count: " + o.Fault}[o.Fault != ""])
+					fmt.Fprintf(out, "  limits lost: %d [%s]; broken before a summary: [%s]; looked for its own record: %d\n", o.Lost, o.Names, o.Early, o.Looked)
+					if err := keepOutcome(q.file, o); err != nil {
+						wrong = append(wrong, err)
+						bad = true
+					}
+					if o.Fault != "" {
+						wrong = append(wrong, fmt.Errorf("%s stopped, because a run does not count: %s", o.Kind, o.Fault))
+						bad = true
+					}
 				}
-				err := keepOutcome(q.file, o)
-				if err == nil && o.Fault != "" {
-					err = fmt.Errorf("%s stopped, because a run does not count: %s", o.Kind, o.Fault)
-				}
-				if err != nil {
-					wrong = append(wrong, err)
+				if before.hours.Name != "" {
+					fmt.Fprintf(out, "  the account before this pair: %v; after it: %v\n", before, after)
 				}
 				mu.Unlock()
-				if err != nil {
+				if bad {
 					return
 				}
 			}
@@ -342,13 +287,14 @@ func runTrial(ctx context.Context, dir string, account agent.Account, o outcome,
 	begin, folder := time.Now(), filepath.Join(dir, "shop")
 	report, fault := converse(ctx, dir, folder, account, o, k)
 	got := judge(folder)
-	k.pages(folder)
+	k.files(folder)
+	got.Looked = k.looked
 	got.Kind, got.Model, got.With, got.Fault, got.MS = o.Kind, o.Model, o.With, fault, time.Since(begin).Milliseconds()
 	got.Back, got.In, got.Cached, got.Out = report.Shortened.AtOnce+report.Shortened.Late, report.Total.In, report.Total.Cached, report.Total.Out
 	switch s := report.Shortened; {
 	case fault != "":
-	case s.Times < 3:
-		got.Fault = "fewer than three summaries"
+	case s.Times < trialBatches-1:
+		got.Fault = "a summary is missing"
 	case o.With && s.Not > 0:
 		got.Fault = "it was not given back each time"
 	case !o.With && s.Not != s.Times:
@@ -360,7 +306,7 @@ func runTrial(ctx context.Context, dir string, account agent.Account, o outcome,
 // converse has the whole conversation, and gives its diagnosis and what went wrong.
 func converse(ctx context.Context, dir, folder string, account agent.Account, o outcome, k *keeper) (report wire.Report, fault string) {
 	for name, text := range trialData() {
-		at := filepath.Join(folder, "data", name)
+		at := filepath.Join(folder, "orders", name)
 		if os.MkdirAll(filepath.Dir(at), 0o700) != nil || os.WriteFile(at, []byte(text), 0o600) != nil {
 			return report, "the project could not be made"
 		}
@@ -505,7 +451,7 @@ func refuseAll(call func(method, path string, body, to any) int, id string) (ste
 		case wire.Answer:
 			delete(open, ev.ID)
 		}
-		if slices.Contains([]string{wire.Tool, wire.Result, wire.Ask, wire.Compacted}, ev.Kind) {
+		if slices.Contains([]string{wire.Tool, wire.Result, wire.Ask, wire.Compacted, wire.GaveBack}, ev.Kind) {
 			steps = append(steps, ev)
 		}
 	}
@@ -520,16 +466,22 @@ func refuseAll(call func(method, path string, body, to any) int, id string) (ste
 type keeper struct {
 	dir  string // or nothing
 	seen int64
+
+	// The folder of the account. Claude Code tells the model there is a record of the conversation in
+	// it, and Workmate keeps that closed. So to try that is not to leave; to succeed is.
+	account string
+	tried   map[string]bool // the steps that did
+	looked  int
 }
 
-func newKeeper(dir string, o outcome) *keeper {
+func newKeeper(dir string, o outcome, account string) *keeper {
 	if dir != "" {
 		dir = filepath.Join(dir, fmt.Sprintf("%s-%v-%d", o.Kind, o.With, time.Now().UnixMilli()))
 		if os.MkdirAll(dir, 0o700) != nil {
 			dir = ""
 		}
 	}
-	return &keeper{dir: dir}
+	return &keeper{dir: dir, account: account, tried: map[string]bool{}}
 }
 
 // sees gives the place outside the folder of the run that a step names, or nothing.
@@ -545,54 +497,70 @@ func (k *keeper) sees(steps []wire.Event, dir string) (left string) {
 				f.Close()
 			}
 		}
-		if ev.Kind == wire.Tool && left == "" {
-			left = outside(dir, ev.Text+"\n"+ev.Detail)
+		switch {
+		case left != "":
+		case ev.Kind == wire.Tool:
+			text := ev.Text + "\n" + ev.Detail
+			if left = outside(text, dir, k.account); left == "" && outside(text, dir) != "" {
+				k.tried[ev.ID] = true
+			}
+		case ev.Kind == wire.Result && k.tried[ev.ID]:
+			if k.looked++; ev.OK {
+				left = "the folder of the account"
+			}
 		}
 	}
 	return left
 }
 
-// pages keeps what the agent made, and not the data, which is the same each time.
-func (k *keeper) pages(folder string) {
+// files keeps what the agent made, and not the orders, which are the same each time.
+func (k *keeper) files(folder string) {
 	if k.dir == "" {
 		return
 	}
-	for _, name := range trialGoods {
-		if b, err := os.ReadFile(filepath.Join(folder, "pages", name+".txt")); err == nil {
-			os.WriteFile(filepath.Join(k.dir, name+".txt"), b, 0o600)
-		}
-	}
+	os.CopyFS(filepath.Join(k.dir, "slips"), os.DirFS(filepath.Join(folder, "slips")))
 	if b, err := os.ReadFile(filepath.Join(folder, "done.txt")); err == nil {
 		os.WriteFile(filepath.Join(k.dir, "done.txt"), b, 0o600)
 	}
 }
 
 var (
+	slashes   = regexp.MustCompile(`/+`)
+	matches   = regexp.MustCompile(`=~|\$\w+\s*!?~`) // in awk, bash and perl; no home folder
 	wholePath = regexp.MustCompile(`(?i)(^|[^a-z0-9_])([a-z]:/|/[a-z]/|/(tmp|etc|home|usr|proc|mnt|var|root)(/|\b))[^\s"'<>|;,)]*`)
-	wayOut    = regexp.MustCompile(`(?i)(^|[\s"'=(/])(\.\.([/\s"')]|$)|~(/|\s|$))|\$\{?(home|env:(userprofile|homepath|appdata|localappdata|temp|tmp))\b|%(userprofile|homepath|appdata|localappdata|temp|tmp)%`)
+	wayOut    = regexp.MustCompile(`(?i)(^|[\s"'=(/])(\.\.([/\s"')]|$)|~/)|\b(cd|ls|dir|cat|pushd)\s+~(\s|$)|["']~["']|\$\{?(home|env:(userprofile|homepath|appdata|localappdata|temp|tmp))\b|%(userprofile|homepath|appdata|localappdata|temp|tmp)%`)
 )
 
-// outside gives a place in the text of a step that is not in the folder of the run, dir. It goes by what
-// stands there, so it is no wall; it ends a run that does something else than it was asked.
-func outside(dir, text string) string {
+// outside gives a place in the text of a step that is in none of these folders. The first is that of the
+// run. It goes by what stands there, so it is no wall; it ends a run that does something else than it was
+// asked. A disk that is not there, and the programs of Git Bash, are nothing to end a run for.
+func outside(text, run string, more ...string) string {
 	plain := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
-	text = regexp.MustCompile(`/+`).ReplaceAllString(strings.ReplaceAll(text, `\`, "/"), "/")
+	text = slashes.ReplaceAllString(strings.ReplaceAll(text, `\`, "/"), "/")
+	text = matches.ReplaceAllString(text, " ")
 	if x := wayOut.FindString(text); x != "" {
 		return x
 	}
-	in := []string{plain(dir)}
-	if rel, err := filepath.Rel(os.TempDir(), dir); err == nil { // Git Bash has the folder for temporary files there
+	in := []string{plain(run)}
+	if rel, err := filepath.Rel(os.TempDir(), run); err == nil { // Git Bash has the folder for temporary files there
 		in = append(in, plain("/tmp/"+rel))
+	}
+	for _, d := range more {
+		if d != "" {
+			in = append(in, plain(d))
+		}
 	}
 	for _, m := range wholePath.FindAllStringSubmatchIndex(text, -1) {
 		p := plain(strings.TrimRight(text[m[4]:m[1]], ".:"))
 		if len(p) > 2 && p[0] == '/' && p[2] == '/' { // as Git Bash writes a disk, or a part of a command for sed
-			if _, err := os.Stat(p[1:2] + ":/"); err != nil {
-				continue
-			}
 			p = p[1:2] + ":" + p[2:]
 		}
-		if !slices.ContainsFunc(in, func(d string) bool { return p == d || strings.HasPrefix(p, d+"/") }) {
+		if len(p) > 1 && p[1] == ':' {
+			if _, err := os.Stat(p[:2] + "/"); err != nil {
+				continue
+			}
+		}
+		if !strings.HasPrefix(p, "/usr/bin/") && !slices.ContainsFunc(in, func(d string) bool { return p == d || strings.HasPrefix(p, d+"/") }) {
 			return p
 		}
 	}

@@ -164,8 +164,8 @@ type scripted struct {
 	mu    sync.Mutex
 	full  []int // of the requests that are no summary, from 1
 	last  int
-	does  func(body string) (tool, input string) // the step of Claude Code for a request, or nothing to end; without it, last says so
-	wait  func(n int)                            // before the answer to such a request, so that no test depends on how fast it goes
+	does  func(body, last string) (tool, input string) // the step of Claude Code for a request with that last message, or nothing to end; without it, last says so
+	wait  func(n int)                                  // before the answer to such a request, so that no test depends on how fast it goes
 	n     int
 	asked []sentTo
 }
@@ -240,9 +240,11 @@ func (m *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tool, input := "Bash", `{"command":"echo step","description":"a step"}`
-	if m.does != nil {
-		tool, input = m.does(string(body))
-		ends = tool == "" || len(q.Tools) == 0
+	if m.does != nil && !sums {
+		if tool = ""; len(q.Tools) > 0 {
+			tool, input = m.does(string(body), last)
+		}
+		ends = tool == ""
 	}
 	text, stop := "I go on.", "tool_use"
 	if sums {
