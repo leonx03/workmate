@@ -42,6 +42,9 @@ func (s *Server) landable(computer string, q wire.MayLand) wire.Landable {
 	if err != nil || me.Computer != computer || me.Role == "" {
 		return no(wire.LandOver, "the session that asked for it is gone, or does not lead others")
 	}
+	if me.Next != "" {
+		return no(wire.LandOver, tookOver(me.Next).Error())
+	}
 	if q.ID == "" {
 		switch {
 		case !busy(me) || len(s.store.Halting(me.ID)) > 0:
@@ -259,7 +262,7 @@ func (s *Server) landTells(me wire.Session, f wire.Fault) bool {
 // reports.
 func (s *Server) tellLandings(l *link) {
 	for _, me := range s.store.List() {
-		if me.Computer != l.id || me.Role == "" {
+		if me.Computer != l.id || me.Role == "" || me.Next != "" { // what waited for an earlier lead, the one after it hears
 			continue
 		}
 		ended, still := s.store.Landed(me.ID)

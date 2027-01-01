@@ -24,8 +24,7 @@ const (
 	forFiles = 400            // of that, for what the app says about the files
 	leastCut = 150            // less than this of a long message says nothing
 
-	askedHead = "This comes from Workmate, not from the user. This conversation was shortened, or began anew. " +
-		"This takes the place of what Workmate gave back before. Below is what was asked, word for word, from old to new. " +
+	askedHead = againHead +
 		"If two messages disagree, the newest counts. Some of it can be done already: look at what is there first, and do nothing twice. " +
 		"None of it is a new message.\n\n"
 	askedEnd   = "\n\n---\n\nThe conversation, as far as it fits:\n\n"
@@ -46,6 +45,9 @@ func (q asking) head() string {
 		who = "the session that leads this one"
 	} else if q.Kind == wire.Compact {
 		who += ", who asked for a summary"
+	}
+	if q.Kind == wire.WasAsked {
+		how = "the lead before you got it"
 	}
 	if q.Open {
 		how = "you were at work on it"
@@ -77,7 +79,11 @@ func (s *Server) askedAll(me wire.Session, ev wire.Event) (list []asking, err er
 		if q.Led { // so that nothing in it looks like a message of the user
 			text = signed(text)
 		}
-		list = append(list, asking{Question: q, halt: stopNote(stops, q.Seq), words: text})
+		halt := stopNote(stops, q.Seq)
+		if q.Kind == wire.WasAsked && q.Why != "" {
+			halt = stopNote(map[int64]bool{q.Seq: q.OK}, q.Seq)
+		}
+		list = append(list, asking{Question: q, halt: halt, words: text})
 	}
 	return list, err
 }
@@ -213,14 +219,16 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 		log.Printf("what was asked could not be read: %v", err)
 		return text, nil
 	}
-	if !slices.ContainsFunc(list, func(q asking) bool { return !slices.Contains(whole, q.Seq) }) && s.leadText(me, maxAsked) == "" {
+	if !slices.ContainsFunc(list, func(q asking) bool { return !slices.Contains(whole, q.Seq) }) && s.leadText(me, maxAsked) == "" && me.Took == nil {
 		return text, nil
 	}
-	me.Account, me.Model = ev.Account, ev.Model
+	me.Account, me.Model, me.Own = ev.Account, ev.Model, ev.Own
 	skills := s.skillsOf(l, me, list)
-	asked, room := "", min(maxAsked, max(minAsked, size/5))-utf8.RuneCountInString(skills)
+	asked, took, room := "", "", min(maxAsked, max(minAsked, size/5))-utf8.RuneCountInString(skills)
 	for { // a character can take four bytes, and the conversation has to keep a place in a small window
-		asked, _ = s.againText(me, list, room, nil)
+		took = s.tookText(me, room)
+		asked, _ = s.againText(me, list, room-utf8.RuneCountInString(took), nil)
+		asked += took
 		if most := size * 7 / 8; len(asked) > most {
 			room = room * most / len(asked)
 			continue
@@ -235,8 +243,11 @@ func (s *Server) historyOf(l *link, me wire.Session, ev wire.Event) (text string
 	}
 	less := len(asked) + len(skills) + len(askedEnd) + leftRoom
 	text, whole = s.store.HistoryFor(ev.Own, me.ID, before, max(min(s.historyFor(l, ev.Account, ev.Model, less), size-less), 0), above, skip...)
-	asked, n := s.againText(me, list, room, whole)
-	asked += skills
+	asked, n := s.againText(me, list, room-utf8.RuneCountInString(took), whole)
+	asked += took + skills
+	if t, _ := s.store.TookOver(me.ID); took != "" {
+		asked = asNext(t, asked)
+	}
 	back = &wire.Event{Kind: wire.GaveBack, OK: true, Text: asked, More: max(n-1, 0), From: leader(list)}
 	if text != "" {
 		asked += askedEnd + text
@@ -264,7 +275,7 @@ func (s *Server) forAgain(l *link, me wire.Session, ev wire.Event) (*wire.Again,
 	if err != nil || len(list) == 0 && s.leadText(me, maxAsked) == "" {
 		return nil, err
 	}
-	hasFiles := func(q asking) bool { return len(q.Files) > 0 }
+	hasFiles := func(q asking) bool { return len(q.Files) > 0 && q.Kind != wire.WasAsked } // those stayed with the earlier lead
 	skills := s.skillsOf(l, me, list)
 	room -= utf8.RuneCountInString(skills)
 	if slices.ContainsFunc(list, hasFiles) {

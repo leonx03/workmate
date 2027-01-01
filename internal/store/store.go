@@ -123,6 +123,10 @@ type session struct {
 	lead    *leading       // of a lead; see LeadState
 	pressed map[int64]bool // by place: what a person pressed in that state
 
+	took     *wire.Takeover // of a lead that took over; set before others see this session, and never changed
+	tookBy   string         // who let it
+	passedTo string         // the lead that took over from this one, as its own file says; see Store.row
+
 	presses // on messages that wait
 	mixed   // whether another session has a part in what the agent does
 }
@@ -141,6 +145,10 @@ type Store struct {
 	all map[string]*session
 
 	creating sync.Mutex // held while a session is made
+
+	passing sync.RWMutex // for passed, and taken last
+	passed  passedOn
+	halfway string // where a test ends a takeover
 
 	old map[string]int64 // where the work had ended when reports were not kept yet
 
@@ -162,7 +170,10 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, all: map[string]*session{}, gone: map[string]string{}}
+	s := &Store{dir: dir, all: map[string]*session{}, gone: map[string]string{}, passed: passedOn{}}
+	if err := dropTaking(dir); err != nil {
+		return nil, err
+	}
 	deleted, err := filepath.Glob(filepath.Join(dir, "*"+goneExt))
 	if err != nil {
 		return nil, err
@@ -211,6 +222,7 @@ func Open(dir string) (*Store, error) {
 	if firstErr != nil {
 		return s, firstErr
 	}
+	s.settlePassed()
 	return s, s.sinceWhen()
 }
 
@@ -313,7 +325,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet && ev.Kind != wire.Showed {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet && ev.Kind != wire.Showed && ev.Kind != wire.Passed {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -570,6 +582,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Tasks:
 		s.keepsList(ev)
+	case wire.Took:
+		s.tookBy = ev.By
+		s.takes(ev)
+	case wire.Passed:
+		s.passedTo = ev.From
+		s.landNone("another lead took over")
 	case wire.Stands:
 		s.sum.Work = ev.Work
 	case wire.KeptState:
@@ -972,7 +990,7 @@ func (s *Store) Unheard(id string) int64 {
 		return 0
 	}
 	ses.mu.Lock()
-	asker, asked := ses.sum.Asker, ses.asked
+	asker, asked := s.LeadNow(ses.sum.Asker), ses.asked
 	ses.mu.Unlock()
 	supervisor, err := s.get(asker)
 	if err != nil {
@@ -1095,7 +1113,7 @@ func (s *Store) Move(id string, to func(wire.Session) *wire.Event) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	ev := to(ses.sum)
+	ev := to(s.row(ses))
 	if ev == nil {
 		return nil, nil
 	}
@@ -1113,6 +1131,11 @@ func (s *Store) Delete(id string) error {
 	ses := s.all[id]
 	if ses == nil {
 		return ErrUnknown
+	}
+	if ses.took != nil && s.all[ses.took.From] != nil { // or that one would lead again after the next start
+		if _, err := s.all[ses.took.From].passes(ses); err != nil {
+			return err
+		}
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
@@ -1520,7 +1543,7 @@ func (s *Store) Session(id string) (wire.Session, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return ses.sum, nil
+	return s.row(ses), nil
 }
 
 // Kept is what a coordinator keeps outside its conversation. It is not in the row,
@@ -2041,7 +2064,7 @@ func (s *Store) List() []wire.Session {
 	out := make([]wire.Session, 0, len(s.all))
 	for _, ses := range s.all {
 		ses.mu.Lock()
-		out = append(out, ses.sum)
+		out = append(out, s.row(ses))
 		ses.mu.Unlock()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Updated > out[j].Updated })
