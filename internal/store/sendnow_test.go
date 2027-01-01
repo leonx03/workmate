@@ -45,8 +45,8 @@ func waiting(t *testing.T, s *Store, id string) (names []string) {
 }
 
 // asBefore is the log as a server from before Read takes it: it does not know the newer steps,
-// nor that a step says nothing any more.
-func asBefore(t *testing.T, dir, id string) *Store {
+// nor that a step says nothing any more. Also names more steps that it does not know.
+func asBefore(t *testing.T, dir, id string, also ...string) *Store {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, id+".jsonl"))
 	if err != nil {
@@ -58,7 +58,7 @@ func asBefore(t *testing.T, dir, id string) *Store {
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
 			t.Fatal(err)
 		}
-		if slices.Contains([]any{wire.Given, wire.Read, wire.TakeBack, wire.SendNow}, ev["kind"]) {
+		if kind, _ := ev["kind"].(string); slices.Contains(append(also, wire.Given, wire.Read, wire.TakeBack, wire.SendNow), kind) {
 			ev = map[string]any{"kind": "of a later version", "at": ev["at"]}
 		}
 		delete(ev, "past")
