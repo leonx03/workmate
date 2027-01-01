@@ -1,15 +1,18 @@
-# Makes a draft of a release each night, if main is green and something changed for people.
-# See "The draft of a release" in docs/plan.md. It never makes a release, and an app takes
-# nothing of a draft: the owner signs it first, with a key that is not on GitHub.
+# Makes a release, signs it and publishes it: when a person starts it, and at night if something
+# changed for people. See "How a release is made" in docs/plan.md.
 #
-# - Only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files
-#   on and to attest them. Each action by its full commit, and nothing from npm.
-# - Only the last job may write, and it runs no code of this repository.
+# - Only main, and only if its checks are green. Never for a pull request.
+# - Each job has one power. The one with the key may not write, installs nothing and runs
+#   nothing of a build. The one that may write has no key and runs no code of this repository.
+# - What is signed is built here, with fixed versions: each action by its full commit, Go and
+#   its modules by go.mod and go.sum, images by their hash, and packages of Ubuntu of one
+#   day. Nothing from npm, and no file or cache of another workflow.
 # - The titles and texts of pull requests are written by others. They are only in files.
+# A test holds it to all of this: internal/release/make/workflow_test.go.
 name: release
 on:
   schedule:
-    # A few times, because main can still be busy. After a draft the others do nothing.
+    # A few times, because main can still be busy. After a release the others do nothing.
     - cron: "17 1-5 * * *"
   workflow_dispatch:
 permissions: {}
@@ -23,60 +26,76 @@ jobs:
     outputs:
       version: ${{ steps.new.outputs.version }}
     steps:
-      - name: Is main green
-        id: green
+      - name: May it begin
+        id: may
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows"
+          repo="repos/$GITHUB_REPOSITORY"
+          # At night it is no failure that there is no release. Who asked for one has to see it.
+          stop() {
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              echo "::notice::No release: $1"
+              exit 0
+            fi
+            echo "::error::No release: $1"
+            exit 1
+          }
           # The checks of a push can be left out for files that were green before, so the full
           # ones of the night count too, once there are any for this commit.
           for event in push schedule; do
-            state=$(gh api "$runs/build.yml/runs?branch=main&event=$event&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not started"')
+            state=$(gh api "$repo/actions/workflows/build.yml/runs?branch=main&event=$event&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not started"')
             if [ "$state" != success ] && [ "$event, $state" != "schedule, not started" ]; then
-              echo "::notice::No draft, because the checks of main are not green: $state"
-              exit 0
+              stop "the checks of this commit of main are not green: $state"
             fi
           done
-          # With the button a person asks for it, also if there is a draft already.
+          # Only what this workflow published counts, so no draft and no tag by itself.
+          releases=$(gh api "$repo/releases?per_page=100" --paginate --jq '.[] | select((.draft or .prerelease | not) and .author.login == "github-actions[bot]" and (.tag_name | test("^20[0-9]{2}([.][0-9]{2}){2}([.][0-9]+)?$")) and any(.assets[]; .name == "release.signed")) | .tag_name')
+          last=$(echo "$releases" | sort -V | tail -n 1)
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            # Not in the line of the loop: there a failure would count as "no draft yet".
-            before=$(gh api "$runs/release.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
-            for run in $before; do
-              made=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "draft" and .conclusion == "success") | .id')
-              if [ -n "$made" ]; then
-                echo "::notice::There is a draft of this commit already"
-                exit 0
-              fi
-            done
+            [ -n "$last" ] || stop "the nights begin after a first release that a person started"
+            # By the name, because that is the day on which it began.
+            case $last. in "$(date -u +%Y.%m.%d)".*) stop "there is one of today already, $last" ;; esac
           fi
+          # A run of before can be started again, and has the commit of then.
+          if [ -n "$last" ]; then
+            order=$(gh api "$repo/compare/$last...$GITHUB_SHA" --jq .status)
+            case $order in ahead | identical) ;; *) stop "this commit is older than that of the last release, $last" ;; esac
+          fi
+          echo "last=$last" >> "$GITHUB_OUTPUT"
           echo "go=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        if: steps.green.outputs.go == 'yes'
+        if: steps.may.outputs.go == 'yes'
         with: {fetch-depth: 0, persist-credentials: false}
       # Without the kept files of other runs: those also ran programs from npm.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        if: steps.green.outputs.go == 'yes'
+        if: steps.may.outputs.go == 'yes'
         with: {go-version-file: go.mod, cache: false}
       - name: What is new
         id: new
-        if: steps.green.outputs.go == 'yes'
+        if: steps.may.outputs.go == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
+          LAST: ${{ steps.may.outputs.last }}
         run: |
           at="$RUNNER_TEMP/new"
           mkdir "$at"
           go build -o "$at/make" ./internal/release/make
+          "$at/make" key
           git tag > "$at/tags"
-          last=$("$at/make" last "$at/tags")
-          set -- -last "$last"
-          if [ -n "$last" ]; then
-            gh release download "$last" --repo "$GITHUB_REPOSITORY" --pattern release.signed --dir "$at"
+          set -- -last "$LAST" -tags "$at/tags"
+          if [ -n "$LAST" ]; then
+            gh release download "$LAST" --repo "$GITHUB_REPOSITORY" --pattern release.signed --dir "$at"
             set -- "$@" -before "$at/release.signed"
           fi
-          git rev-list "${last:+$last..}$GITHUB_SHA" > "$at/commits"
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            set -- "$@" -asked
+          fi
+          git rev-list "${LAST:+$LAST..}$GITHUB_SHA" > "$at/commits"
           gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --limit 1000 --json number,title,body,mergeCommit > "$at/pulls.json"
-          "$at/make" start "$@" -pulls "$at/pulls.json" -commits "$at/commits" -commit "$GITHUB_SHA" -time "$(git show -s --format=%cI "$GITHUB_SHA")" -out start >> "$GITHUB_OUTPUT"
+          "$at/make" start "$@" -pulls "$at/pulls.json" -commits "$at/commits" -commit "$GITHUB_SHA" -time "$(git show -s --format=%cI "$GITHUB_SHA")" -out start > "$at/said"
+          cat "$at/said" >> "$GITHUB_OUTPUT"
+          [ -s "$at/said" ] || echo "::notice::No release: nothing changed for people since $LAST"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.new.outputs.version != ''
         with: {name: start, path: start/, if-no-files-found: error, retention-days: 7}
@@ -84,14 +103,29 @@ jobs:
     needs: look
     if: needs.look.outputs.version != ''
     runs-on: ubuntu-24.04
+    # The compiler and the libraries of Ubuntu of one day, and not those of the runner. For
+    # newer ones: docker buildx imagetools inspect ubuntu:24.04, and a later day below.
+    container:
+      image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+      # That image has no certificates, and the archive below needs them once.
+      volumes: ["/etc/ssl/certs/ca-certificates.crt:/certificates.crt:ro"]
     timeout-minutes: 30
     permissions: {contents: read}
     steps:
+      - name: Packages of one day
+        env:
+          DAY: 20270101T000000Z
+        run: |
+          printf '%s\n' "Types: deb" "URIs: https://snapshot.ubuntu.com/ubuntu/$DAY" "Suites: noble noble-updates noble-security" "Components: main universe" "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" > /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update -qq -o Acquire::https::CAInfo=/certificates.crt -o APT::Update::Error-Mode=any
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -o Acquire::https::CAInfo=/certificates.crt ca-certificates git gcc libc6-dev pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: {persist-credentials: false}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with: {go-version-file: go.mod, cache: false}
-      - run: sh check/build.sh packages
+      # The folder is of the user of the runner, and Git asks about that. Go needs Git to
+      # write the commit in a program.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: sh check/build.sh linux
         env:
           RELEASE: ${{ needs.look.outputs.version }}
@@ -100,7 +134,7 @@ jobs:
   windows:
     needs: look
     if: needs.look.outputs.version != ''
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     permissions: {contents: read}
     steps:
@@ -146,12 +180,63 @@ jobs:
         with: {name: start, path: start}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {pattern: built-*, path: built, merge-multiple: true}
-      - run: go run ./internal/release/make list -start start -built built -out files
+      - run: go run ./internal/release/make list -start start -built built -out files -unsigned unsigned
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: files, path: files/, if-no-files-found: error, retention-days: 7}
-  draft:
-    name: draft
-    needs: [look, list]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: unsigned, path: unsigned, if-no-files-found: error, retention-days: 7}
+  # The only job with the key. So there is no checkout, nothing is installed, and the list is
+  # only read: the openssl of the computer signs it.
+  sign:
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {contents: read}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: unsigned, path: unsigned}
+      - name: Sign
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          key=$KEY
+          unset KEY
+          stop() {
+            echo "::error::$1. Nothing is released"
+            exit 1
+          }
+          [ -n "$key" ] || stop "The environment release has no secret RELEASE_SIGNING_KEY"
+          [ "$(head -n 1 unsigned/unsigned)" = "workmate release 1" ] || stop "What has to be signed is not the list of a release"
+          # Through a pipe, so that the key is in no file and on no command line: printf is a
+          # part of the shell. What openssl says about a wrong key is not shown.
+          signature=$(printf -- '-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n' "$key" | openssl pkeyutl -sign -rawin -inkey /dev/stdin -in unsigned/unsigned 2> /dev/null | base64 -w 0)
+          [ ${#signature} = 88 ] || stop "The secret RELEASE_SIGNING_KEY is not a key that can sign"
+          mkdir signed
+          printf 'workmate release 1 github %s\n' "$signature" > signed/release.signed
+          tail -n +2 unsigned/unsigned >> signed/release.signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: signed, path: signed/, if-no-files-found: error, retention-days: 7}
+  # As an app does it, with the keys that are in this commit.
+  prove:
+    needs: [look, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version-file: go.mod, cache: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: files, path: files}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: signed, path: signed}
+      - run: go run ./internal/release/make prove -signed signed/release.signed -files files -version "$VERSION" -commit "$GITHUB_SHA"
+        env:
+          VERSION: ${{ needs.look.outputs.version }}
+  publish:
+    needs: [look, prove]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: {contents: write, id-token: write, attestations: write}
@@ -159,41 +244,67 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: files, path: files}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: signed, path: files}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: start, path: start}
       # Says that this workflow made these files, from this commit of main.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with: {subject-path: files/*}
-      - name: Replace the draft
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.look.outputs.version }}
         run: |
           all="repos/$GITHUB_REPOSITORY/releases"
-          # The owner can have released the draft of today since the first job.
-          if gh api "$all/tags/$VERSION" --silent 2> error.txt; then
-            echo "::error::$VERSION is a release already. The next draft gets another name"
+          stop() {
+            echo "::error::$1"
             exit 1
+          }
+          # Only those that this workflow made.
+          mine() {
+            gh api "$all?per_page=100" --paginate --jq '.[] | select(.author.login == "github-actions[bot]" and (.tag_name | test("^20[0-9]{2}([.][0-9]{2}){2}([.][0-9]+)?$"))) | select('"$1"
+          }
+          # Looked at once more just before, so that it never removes a release.
+          remove_drafts() {
+            ids=$(mine '.draft) | .id') || return 1
+            for id in $ids; do
+              draft=$(gh api "$all/$id" --jq .draft) || return 1
+              if [ "$draft" = true ]; then
+                gh api "$all/$id" --method DELETE || return 1
+              fi
+            done
+          }
+          # Only this job can have been started again, long after the others.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --silent 2> error.txt; then
+            stop "$VERSION is there already. Start this workflow anew for another name"
           fi
           grep -q 'HTTP 404' error.txt || { cat error.txt; exit 1; }
-          # Only drafts that this workflow made.
-          drafts() {
-            gh api "$all?per_page=100" --paginate --jq '.[] | select(.draft and .author.login == "github-actions[bot]" and (.tag_name | test("^20[0-9]{2}([.][0-9]{2}){2}([.][0-9]+)?$"))) | .id'
-          }
-          # Looked at once more just before, because a draft can have become a release. One
-          # with release.signed is the owner's: that one is about to be released.
-          remove() {
-            if [ "$(gh api "$all/$1" --jq '.draft and all(.assets[]; .name != "release.signed")')" = true ]; then
-              gh api "$all/$1" --method DELETE
-            fi
-          }
-          # The new one comes first, so that a failure leaves the old one. What a failure
-          # leaves of the new one goes away again.
-          old=$(drafts)
-          if ! gh release create "$VERSION" files/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file start/notes.md; then
-            half=$(drafts)
-            for id in $half; do
-              case " $(echo $old) " in *" $id "*) ;; *) remove "$id" ;; esac
-            done
-            exit 1
+          before=$(mine '.draft | not) | .tag_name')
+          last=$(echo "$before" | sort -V | tail -n 1)
+          if [ -n "$last" ]; then
+            [ "$(printf '%s\n' "$last" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ] || stop "$last was released meanwhile, and is higher than $VERSION"
+            order=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$GITHUB_SHA" --jq .status)
+            case $order in ahead | identical) ;; *) stop "$last was released meanwhile, of a later commit" ;; esac
           fi
-          for id in $old; do remove "$id"; done
+          # A run that was cut off can have left one.
+          remove_drafts
+          trap 'remove_drafts || echo "::warning::A draft can be left. The next run removes it"' EXIT
+          gh release create "$VERSION" files/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file start/notes.md
+          new=$(mine '.draft) | .id')
+          case $new in '' | *[!0-9]*) stop "There is not one draft, but: $new" ;; esac
+          # Each file has to be there as a whole, by what GitHub itself says of it.
+          gh api "$all/$new" --jq '"\(.draft) \(.tag_name) \(.target_commitish)", (.assets[] | "\(.digest) \(.state) \(.name)")' > there.txt
+          echo "true $VERSION $GITHUB_SHA" > wanted.txt
+          for file in files/*; do
+            sum=$(sha256sum < "$file")
+            echo "sha256:${sum%% *} uploaded ${file#files/}" >> wanted.txt
+          done
+          LC_ALL=C sort -o there.txt there.txt
+          LC_ALL=C sort -o wanted.txt wanted.txt
+          cmp -s there.txt wanted.txt || stop "The draft is not complete, so it is not released"
+          # No answer can also mean that it was done, so what counts is how it is afterwards.
+          gh api "$all/$new" --method PATCH -F draft=false -F prerelease=false -f make_latest=true --silent || echo "::warning::GitHub did not say that it is released"
+          draft=$(gh api "$all/$new" --jq .draft)
+          [ "$draft" = false ] || stop "GitHub did not release it"
+          trap - EXIT
+          echo "::notice::$VERSION is released"
