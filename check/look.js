@@ -8197,6 +8197,7 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
         await p.addInitScript(stand, d);
         await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
         await p.goto('http://workmate.example/#' + (s.at || ''));
+        if (!(window && d.lost)) await p.waitForFunction(() => me.id || firstPage()); // until the server says who this is the page offers less to press, and what comes then moves under a press. A new app, or one that reaches no server, does not hear it
       };
       await opens(p);
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost || s.note ? 'visible' : 'hidden'});
