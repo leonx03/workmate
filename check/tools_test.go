@@ -402,7 +402,7 @@ func (r *room) addsTool(m *made.Service, first *laptop) (models map[string]strin
 				rules.Who = append(rules.Who, toolbox.Who{Kind: a.Kind, Name: a.Name, Models: []string{cmp.Or(x.Real, x.ID)}})
 			}
 		}
-		return len(rules.Who) == 3
+		return len(rules.Who) == len(r.core.Config().Accounts)
 	})
 	for _, a := range page.Tools[0].Actions {
 		rules.Actions[a.Sum] = map[string]toolbox.Choice{"search_notes": toolbox.Once, "make_note": toolbox.Each, "drop_note": toolbox.Off}[a.Name]

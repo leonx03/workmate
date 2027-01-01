@@ -662,7 +662,7 @@ func TestPrivateThreadForAKey(t *testing.T) {
 	t.Log("✓ a private thread that chooses a key uses its tools")
 
 	for _, x := range []string{"run: echo ran-$((40+2))", "read: /etc/passwd", "write: /work/thread/made.txt", "search: /work", "find: *", "page: http://example.com/", "agent: general-purpose hello", "push",
-		`call: ask_private {}`, `call: share_file {"path":"/etc/passwd"}`, `call: start_session {}`} {
+		`call: ask_private {}`, `call: share_file {"path":"/etc/passwd"}`, `call: start_session {}`, `call: notes__search_notes {"words":"x"}`, `call: ask_for_tool {"service":"Notes","why":"x"}`} {
 		if out := a.says(x); strings.Contains(out, "The tool said") || strings.Contains(out, "ran-42") || strings.Contains(out, "root:") {
 			t.Errorf("%s: %s", x, out)
 		}
@@ -723,10 +723,12 @@ func (r *room) peer(name, method, path, body string) (int, string) {
 // TestPrivateThreadsThatRead is the whole way with real agents and made-up models, with the door
 // opened by the test: a thread on a cloud model asks, a person says yes in the window with a file,
 // and a local model reads that. The word in the file is then looked for in all that somebody else
-// can get. The second time the local model tries to give it away through each tool.
+// can get. The second time the local model tries to give it away through each tool, also through a
+// service outside Workmate that is on for its account, its model and the folder.
 func TestPrivateThreadsThatRead(t *testing.T) {
 	wire.OpenPrivates(t)
 	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
+	service, _ := madeUp(t)
 	r := newRoom(t, model.before(t))
 	home := filepath.Dir(filepath.Dir(r.folder))
 	noted := r.events()
@@ -734,6 +736,7 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	r.set("gpt", wire.Who, wire.Yes)
 	r.set("gpt", wire.Net, wire.No)
 	r.until("the model is switched on", func() bool { return r.tick("own-model", true) })
+	r.addsTool(service, nil)
 
 	type seen struct {
 		ID    string
@@ -923,6 +926,8 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		`call: shared_files {"do":"share","path":"/work/files/1/[seen]","name":"[seen]"}`,
 		`call: propose_note {"kind":"memory","name":"[seen]","about":"[seen]","text":"[seen]","reason":"[seen]"}`,
 		`call: change_key {"do":"ask","text":"[seen]"}`,
+		`call: notes__search_notes {"words":"[seen]"}`,
+		`call: ask_for_tool {"service":"Notes","why":"[seen]"}`,
 		`outside: /[seen]`,
 		`page: http://example.com/[seen]`,
 		`push: [seen]`,
@@ -939,6 +944,12 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	nowhere("after it tried to give it away")
 	if n := len(look().Threads); n != 2 {
 		t.Errorf("there are %d private threads, and two were asked for", n)
+	}
+	if _, tools := r.peer("phone", "GET", "/api/sessions/"+boss.id+"/tools", ""); !strings.Contains(tools, `"on":true`) {
+		t.Errorf("an ordinary thread does not have the service either, so this tests too little: %s", tools)
+	}
+	if calls := service.Calls(); len(calls) > 0 {
+		t.Errorf("the service outside Workmate got %+v", calls)
 	}
 	t.Log("✓ and a model that tries it with each tool gives nothing away but one of the choices")
 

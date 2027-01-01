@@ -187,6 +187,11 @@ func answersAsAgent() {
 			fmt.Println(`{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":9000}}`)
 			fmt.Println(`{"type":"user","isSynthetic":true,"message":{"role":"user","content":"This session is being continued from a previous conversation.\n\nSummary:\nA file."}}`)
 		}
+		if _, names, is := strings.Cut(text, "calls: "); is { // tools of Workmate, whether it has them or not
+			callsTools(in, file, names)
+			fmt.Println(`{"type":"result"}`)
+			continue
+		}
 		switch {
 		case strings.HasPrefix(text, "/compact"):
 			packs()
