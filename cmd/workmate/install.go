@@ -201,7 +201,7 @@ func (p *place) install(self string) (err error) {
 		if moved {
 			left = errors.Join(left, gone(at))
 			if _, err := os.Stat(at + beforeExt); err == nil {
-				left = errors.Join(left, os.Rename(at+beforeExt, at))
+				left = errors.Join(left, store.Replace(at+beforeExt, at))
 			}
 		}
 		left = errors.Join(left, gone(at+freshExt))
@@ -216,11 +216,11 @@ func (p *place) install(self string) (err error) {
 	if err := gone(at + beforeExt); err != nil { // of a try that was cut off
 		return err
 	}
-	if err := os.Rename(at, at+beforeExt); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := store.Replace(at, at+beforeExt); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	moved = true
-	if err := os.Rename(at+freshExt, at); err != nil {
+	if err := store.Replace(at+freshExt, at); err != nil {
 		return err
 	}
 	entered = true
