@@ -1,8 +1,12 @@
 package toolbox
 
 import (
+	"context"
 	"errors"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +30,14 @@ func TestSignIn(t *testing.T) {
 	if len(names) != 1 || !strings.Contains(names[0], `"client_name":"Workmate"`) || strings.Contains(names[0], "Desk") || strings.Contains(names[0], "pc") {
 		t.Error(names)
 	}
-	// Again with the same return address: Workmate is known there.
+	// Again with the same return address, once the service refused it: Workmate is known there.
+	k.s.Forget()
+	k.b.signedOut(v.ID)
 	k.signIn(v.ID)
 	if len(k.s.Names()) != 1 {
 		t.Error("it registers each time")
 	}
+	k.b.signedOut(v.ID)
 	k.agree(v.ID, back) // and never finishes, so the next one begins anew
 	k.agree(v.ID, "http://127.0.0.1:34568/tools/back")
 	if len(k.s.Names()) != 2 {
@@ -315,5 +322,379 @@ func TestAwayForAWhile(t *testing.T) {
 	k.s.Set(func(s *made.Service) { s.Meddle = nil })
 	if _, err := k.b.ready(t.Context(), v.ID); err != nil || k.state(v.ID) != Works {
 		t.Error(err, k.state(v.ID))
+	}
+}
+
+// old gives the sign-in that a tool has now, as the service gave it.
+func (k *kit) old(id string) (access, renewal string) {
+	k.Helper()
+	k.b.mu.Lock()
+	defer k.b.mu.Unlock()
+	in, err := k.b.unlock(k.b.tool(id))
+	if err != nil {
+		k.Fatal(err)
+	}
+	return in.access.show(), in.renewal.show()
+}
+
+func (k *kit) view(id string) View {
+	k.Helper()
+	v, err := k.b.View(id)
+	if err != nil {
+		k.Fatal(err)
+	}
+	return v
+}
+
+// answers has the made-up service do something else at one path. What says whether that is the whole answer.
+func (k *kit) answers(path string, what func(w http.ResponseWriter) bool) {
+	k.s.Set(func(s *made.Service) {
+		s.Meddle = func(w http.ResponseWriter, r *http.Request, method string) bool {
+			return (r.URL.Path == path || method == path) && what(w)
+		}
+	})
+}
+
+func (k *kit) works(why, id string) {
+	k.Helper()
+	if _, err := k.b.ready(k.Context(), id); err != nil {
+		k.Errorf("%s: %v", why, err)
+	}
+}
+
+// As soon as a new sign-in works, the old one is out at the service.
+func TestTheOldSignInIsSignedOut(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		k := newKit(t)
+		v := k.ready("Notes")
+		access, renewal := k.old(v.ID)
+		now := k.signIn(v.ID)
+		if k.s.Takes(access) || k.s.Takes(renewal) || k.s.Good() != 1 || now.Old || now.Ended || now.State != Same {
+			t.Fatalf("%d good ones, %+v", k.s.Good(), now)
+		}
+		if len(k.s.Names()) != 2 {
+			t.Error("the two are of one client, and a service can end all of that")
+		}
+		if now, err := k.b.SameAccount(v.ID, pc, now.Seq, same); err != nil || now.Old || (now.State == Works) != same {
+			t.Errorf("%+v %v", now, err)
+		}
+		k.works("the new one", v.ID)
+		k.again()
+		if k.works("after a start", v.ID); k.view(v.ID).Old {
+			t.Error("the mark came back")
+		}
+	}
+}
+
+// Until the new one is there, the old one goes on working, and nothing warns of it.
+func TestTheOldSignInStaysUntilTheNewOneWorks(t *testing.T) {
+	refuses := func(code int) func(http.ResponseWriter) bool {
+		return func(w http.ResponseWriter) bool { w.WriteHeader(code); return true }
+	}
+	for name, try := range map[string]func(k *kit, id string) error{
+		"nobody finishes it": func(k *kit, id string) error { k.agree(id, back); return ErrTry },
+		"a wrong code": func(k *kit, id string) error {
+			a := k.agree(id, back)
+			a.Code = Code{secret("made-up-code")}
+			_, err := k.b.Finish(k.Context(), pc, a)
+			return err
+		},
+		"the service refuses it": func(k *kit, id string) error {
+			a := k.agree(id, back)
+			k.answers("/token", refuses(400))
+			_, err := k.b.Finish(k.Context(), pc, a)
+			return err
+		},
+		"the list cannot be read": func(k *kit, id string) error {
+			a := k.agree(id, back)
+			k.answers("tools/list", refuses(500))
+			_, err := k.b.Finish(k.Context(), pc, a)
+			return err
+		},
+		"the person stops it": func(k *kit, id string) error {
+			a := k.agree(id, back)
+			ctx, stop := context.WithCancel(k.Context())
+			k.answers("tools/list", func(http.ResponseWriter) bool { stop(); return true })
+			_, err := k.b.Finish(ctx, pc, a)
+			return err
+		},
+		"the disk is full": func(k *kit, id string) error {
+			a := k.agree(id, back)
+			if err := os.Rename(k.file(lockedName), k.file("aside")); err != nil {
+				k.Fatal(err)
+			}
+			os.MkdirAll(filepath.Join(k.file(lockedName), "x"), 0o700) // nothing can take its place
+			_, err := k.b.Finish(k.Context(), pc, a)
+			os.RemoveAll(k.file(lockedName))
+			os.Rename(k.file("aside"), k.file(lockedName))
+			return err
+		},
+	} {
+		k := newKit(t)
+		v := k.ready("Notes")
+		access, renewal := k.old(v.ID)
+		if err := try(k, v.ID); err == nil {
+			t.Errorf("%s: it went well", name)
+		}
+		k.s.Set(func(s *made.Service) { s.Meddle = nil })
+		for _, when := range []string{"", " after a start"} {
+			if now := k.view(v.ID); now.State != Works || now.Old || now.Round != v.Round || !k.s.Takes(access) || !k.s.Takes(renewal) {
+				t.Errorf("%s%s: %+v", name, when, now)
+			}
+			k.works(name+when, v.ID)
+			k.again()
+		}
+	}
+}
+
+// Where the service does not say that the old one is out, the tool says so until a person ended it.
+func TestTheOldAccessMayBeOpen(t *testing.T) {
+	for name, x := range map[string]func(k *kit){
+		"no way for it": func(k *kit) { k.s.Set(func(s *made.Service) { s.NoRevoke = true }) },
+		"a refusal": func(k *kit) {
+			k.answers("/revoke", func(w http.ResponseWriter) bool { w.WriteHeader(403); return true })
+		},
+		"no answer": func(k *kit) { k.answers("/revoke", func(http.ResponseWriter) bool { panic(http.ErrAbortHandler) }) },
+		"a sign-in that cannot be opened": func(k *kit) {
+			k.b.mu.Lock()
+			defer k.b.mu.Unlock()
+			k.b.locked.Locked[k.b.rules.Tools[0].ID] = []byte("of another key")
+		},
+		"a renewal without an answer before it": func(k *kit) {
+			k.at.goes(time.Hour)
+			k.answers("/token", func(w http.ResponseWriter) bool { w.WriteHeader(502); return true })
+			k.b.token(k.Context(), k.b.Views()[0].ID)
+			k.s.Set(func(s *made.Service) { s.Meddle = nil })
+		},
+	} {
+		k := newKit(t)
+		k.s.Set(func(s *made.Service) { s.NoRevoke = name == "no way for it" })
+		v := k.ready("Notes")
+		x(k)
+		var said strings.Builder
+		log.SetOutput(&said)
+		now := k.signIn(v.ID)
+		log.SetOutput(os.Stderr)
+		if k.leaks("the log", said.String()); !now.Old || now.State != Same {
+			t.Errorf("%s: %+v", name, now)
+		}
+		now, err := k.b.SameAccount(v.ID, pc, now.Seq, true)
+		if err != nil || !now.Old || now.State != Works {
+			t.Errorf("%s: %+v %v", name, now, err)
+		}
+		k.works(name, v.ID)
+		k.again()
+		rules, _ := os.ReadFile(k.file(rulesName))
+		changes, _ := os.ReadFile(k.file(changesName))
+		k.leaks("the mark", string(rules)+string(changes))
+		if !k.view(v.ID).Old {
+			t.Errorf("%s: the mark is gone after a start", name)
+		}
+		// The next one signs its own old one out, and that says nothing of the one before it.
+		k.s.Set(func(s *made.Service) { s.NoRevoke, s.Meddle = false, nil })
+		if k.signIn(v.ID); !k.view(v.ID).Old {
+			t.Errorf("%s: another sign-in takes the mark away", name)
+		}
+		if _, err := k.b.OldEnded(v.ID, pc, now.Round); err != ErrOld || !k.view(v.ID).Old {
+			t.Errorf("%s: a word about the sign-in before counts for this one: %v", name, err)
+		}
+		if now, err := k.b.OldEnded(v.ID, pc, k.view(v.ID).Round); err != nil || now.Old || now.Last[0].What != "ended the old access at the service" {
+			t.Errorf("%s: %+v %v", name, now, err)
+		}
+	}
+}
+
+// A stop between each two steps: one of the two sign-ins works after the next start, never one that the
+// rules are not of, and the mark says that the other one may be open.
+func TestAStopWhileTheSignInChanges(t *testing.T) {
+	for step, isNew := range map[string]bool{"marked": false, "locked": true, "taken": true, "out": true, "told": true} {
+		k := newKit(t)
+		v := k.ready("Notes")
+		access, _ := k.old(v.ID)
+		a := k.agree(v.ID, back)
+		stop := errors.New("the power is gone")
+		k.b.step = func(at string) error {
+			if at == step {
+				return stop
+			}
+			return nil
+		}
+		if _, err := k.b.Finish(t.Context(), pc, a); err != stop {
+			t.Fatal(step, err)
+		}
+		if got, _ := k.b.For(k.session()); step == "locked" && len(got) != 0 {
+			t.Error("a session has the new sign-in with the rules of the old one")
+		}
+		k.again()
+		now := k.view(v.ID)
+		if got, _ := k.old(v.ID); (got != access) != isNew {
+			t.Errorf("after %q the new one is there: %v", step, got != access)
+		}
+		if want := map[bool]string{true: Same, false: Works}[isNew]; now.State != want || now.Round != v.Round+map[bool]int{true: 1}[isNew] {
+			t.Errorf("after %q: %+v", step, now)
+		}
+		if now.Old != (step != "told") {
+			t.Errorf("after %q the mark is %v", step, now.Old)
+		}
+		k.works("after "+step, v.ID)
+		// And the next one goes as ever.
+		k.signIn(v.ID)
+		if k.works("the next one after "+step, v.ID); k.view(v.ID).Old != (step != "told") {
+			t.Errorf("after %q and another sign-in the mark is %v", step, k.view(v.ID).Old)
+		}
+	}
+}
+
+// What the service refused is over there. Nothing is signed out, and nothing warns.
+func TestAnOldSignInThatIsOver(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	k.s.Forget()
+	if _, err := k.b.ready(t.Context(), v.ID); err != ErrSignIn || k.state(v.ID) != SignedOut {
+		t.Fatal(err, k.state(v.ID))
+	}
+	k.answers("/revoke", func(http.ResponseWriter) bool { t.Error("it is signed out once more"); return false })
+	if now := k.signIn(v.ID); now.Old || now.State != Same {
+		t.Errorf("%+v", now)
+	}
+	if len(k.s.Names()) != 1 {
+		t.Error("Workmate registers again, and it was known there")
+	}
+	k.works("the new one", v.ID)
+}
+
+// A service that only knows one client for Workmate still gets a new sign-in.
+func TestSigningInAgainWithoutRegistering(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	access, _ := k.old(v.ID)
+	k.s.Set(func(s *made.Service) { s.NoRegister = true })
+	if now := k.signIn(v.ID); now.State != Same || now.Old || k.s.Takes(access) || len(k.s.Names()) != 1 {
+		t.Errorf("%+v", now)
+	}
+	k.works("with the client of before", v.ID)
+}
+
+// Some services end the new sign-in with the old one. Then the person signs in once more, and hears why.
+func TestTheNewSignInEndsToo(t *testing.T) {
+	for name, x := range map[string]func(*made.Service){
+		"all of Workmate":    func(s *made.Service) { s.Ends = "all" },
+		"all of that client": func(s *made.Service) { s.Ends, s.NoRegister = "client", true },
+	} {
+		k := newKit(t)
+		v := k.ready("Notes")
+		k.s.Set(x)
+		now := k.signIn(v.ID)
+		if now.State != SignedOut || !now.Ended || now.Old {
+			t.Errorf("%s: %+v", name, now)
+		}
+		if k.again(); !k.view(v.ID).Ended {
+			t.Errorf("%s: nothing says why after a start", name)
+		}
+		if now = k.signIn(v.ID); now.State != Same || now.Ended || now.Old {
+			t.Errorf("%s, once more: %+v", name, now)
+		}
+		k.works(name, v.ID)
+	}
+	// With a client of its own the new one stays.
+	k := newKit(t)
+	k.s.Set(func(s *made.Service) { s.Ends = "client" })
+	if now := k.signIn(k.ready("Notes").ID); now.State != Same || now.Ended {
+		t.Errorf("%+v", now)
+	}
+}
+
+// A renewal at the same moment gives another old one, and that one goes out.
+func TestARenewalWhileSomebodySignsInAgain(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	a := k.agree(v.ID, back)
+	in, free := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	k.s.Set(func(s *made.Service) {
+		s.Meddle = func(_ http.ResponseWriter, r *http.Request, _ string) bool {
+			if r.URL.Path == "/token" && once.CompareAndSwap(false, true) {
+				close(in)
+				<-free
+			}
+			return false
+		}
+	})
+	k.b.mu.Lock()
+	k.b.desks[v.ID].stale = true
+	k.b.mu.Unlock()
+	go k.b.token(t.Context(), v.ID)
+	<-in
+	done := make(chan error)
+	go func() { _, err := k.b.Finish(context.Background(), pc, a); done <- err }()
+	select {
+	case <-done:
+		t.Fatal("it does not wait for the renewal")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(free)
+	if err := <-done; err != nil || k.s.Good() != 1 || k.s.Renewals() != 1 || k.view(v.ID).Old {
+		t.Errorf("%v, %d good ones, %+v", err, k.s.Good(), k.view(v.ID))
+	}
+	k.works("the new one", v.ID)
+}
+
+// A call that is under way is cut off before the old one is signed out, and that also goes to its end if
+// the window closes. Until then a server that closes waits for it.
+func TestACallWhileTheSignInChanges(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	a := k.agree(v.ID, back)
+	in, cut := make(chan struct{}), make(chan struct{})
+	ctx, closes := context.WithCancel(context.Background())
+	var ends atomic.Bool
+	k.s.Set(func(s *made.Service) {
+		s.Meddle = func(_ http.ResponseWriter, r *http.Request, method string) bool {
+			switch {
+			case method == "tools/call":
+				close(in)
+				<-r.Context().Done()
+				close(cut)
+			case r.URL.Path == "/revoke" && ends.CompareAndSwap(false, true):
+				select {
+				case <-cut:
+				case <-time.After(5 * time.Second):
+					t.Error("the call goes on while the old one is signed out")
+				}
+				closes()
+				go k.b.Close()
+				time.Sleep(100 * time.Millisecond)
+			}
+			return false
+		}
+	})
+	ask := Ask{Tool: v.ID, Action: "search_notes", Sum: v.Actions[0].Sum, Session: k.session().ID, Input: []byte(`{"words":"x"}`)}
+	out := make(chan Result)
+	go func() { out <- k.b.Call(context.Background(), k.permit(ask), ask, still(k.session())) }()
+	<-in
+	_, err := k.b.Finish(ctx, pc, a)
+	if r := <-out; r.End != Unsure || !strings.Contains(r.Text, nobodyKnows) {
+		t.Errorf("%+v", r)
+	}
+	if err != nil || k.s.Good() != 1 {
+		t.Errorf("%v, %d good ones", err, k.s.Good())
+	}
+	k.again()
+	if now := k.view(v.ID); now.Old || now.State != Same {
+		t.Errorf("%+v", now)
+	}
+	k.s.Set(func(s *made.Service) { s.Meddle = nil })
+	k.works("the new one", v.ID)
+}
+
+// With the mark nobody says that all is out.
+func TestRemovingAToolWithAnOldAccess(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	k.answers("/revoke", func(w http.ResponseWriter) bool { w.WriteHeader(403); return true })
+	k.signIn(v.ID)
+	k.s.Set(func(s *made.Service) { s.Meddle = nil })
+	if out, err := k.b.Remove(t.Context(), v.ID, pc); err != nil || out != GoneHere {
+		t.Error(out, err)
 	}
 }

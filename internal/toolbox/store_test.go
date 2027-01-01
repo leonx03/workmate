@@ -156,7 +156,7 @@ func TestASecretIsNeverShown(t *testing.T) {
 		F any
 	}
 	x := inside{s, s, &s, []Secret{s}, map[string]Secret{"a": s}, s}
-	for _, y := range []any{s, &s, in, &in, x, &x, []any{s, in}, Code{s}, Answer{"state", Code{s}, ""}, fmt.Errorf("wrong: %v", s), try{secret: s, in: in}, &desk{unsaved: &in}} {
+	for _, y := range []any{s, &s, in, &in, x, &x, []any{s, in}, Code{s}, Answer{"state", Code{s}, ""}, fmt.Errorf("wrong: %v", s), try{secret: s, in: in}, &desk{unsaved: &in}, before{in: in}} {
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%T", "%10v"} {
 			if out := fmt.Sprintf(verb, y); strings.Contains(out, v) || strings.Contains(strings.ToLower(out), fmt.Sprintf("%x", v)) {
 				t.Errorf("%s of %T: %s", verb, y, out)

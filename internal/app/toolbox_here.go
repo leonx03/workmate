@@ -128,17 +128,17 @@ func (a *App) toolLink() toolLink {
 
 // toolHalf is what this computer allows now.
 func (a *App) toolHalf() toolbox.Half {
-	cfg, f := a.Config(), a.yesHere.of(a.toolLink())
+	return a.toolHalfOf(a.Config())
+}
+
+func (a *App) toolHalfOf(cfg Config) toolbox.Half {
+	f := a.yesHere.of(a.toolLink())
 	h := toolbox.Half{All: f.All, Tools: f.Tools, Sessions: f.Sessions, Made: map[string]map[string]int{}}
 	h.Names, h.Accounts = toolNames(cfg.Folders), toolWho(cfg.Accounts)
 	for path, ids := range cfg.ByPhone {
 		name := rights.Name(cfg.Folders, path)
 		if was, both := h.Made[name]; both { // two folders with one name: both have to have the yes
-			ids = maps.Clone(ids)
-			maps.DeleteFunc(ids, func(id string, _ int) bool { _, is := was[id]; return !is })
-			for id := range ids {
-				ids[id] = min(ids[id], was[id])
-			}
+			ids = toolbox.Both(was, ids)
 		}
 		if h.Made[name] = ids; ids == nil {
 			h.Made[name] = map[string]int{}
@@ -172,8 +172,11 @@ func (a *App) toolsStay(folders []wire.Folder, accounts []agent.Account) error {
 
 // saysYes writes what this computer allows after something that a person did, or after another name for
 // a folder. What that is, toolbox.Half.Next says, and nothing else writes a yes.
-func (a *App) saysYes(l toolLink, x toolbox.Act) error {
-	h := a.toolHalf()
+func (a *App) saysYes(l toolLink, x toolbox.Act) error { return a.saysYesIn(a.Config(), l, x) }
+
+// saysYesIn is that with the folders as they were when the person said it.
+func (a *App) saysYesIn(cfg Config, l toolLink, x toolbox.Act) error {
+	h := a.toolHalfOf(cfg)
 	was := h.Made
 	if err := a.yesHere.change(l, func(f *toolFile) bool {
 		h.All, h.Tools, h.Sessions = f.All, f.Tools, f.Sessions
@@ -190,10 +193,17 @@ func (a *App) saysYes(l toolLink, x toolbox.Act) error {
 	}
 	return a.keep(func(c *Config) {
 		next := maps.Clone(c.ByPhone)
-		for path := range next {
-			if ids, is := h.Made[rights.Name(c.Folders, path)]; is {
-				next[path] = ids
+		for path, ids := range next {
+			// One that changed since was not in what the person said yes to, so that goes on waiting.
+			name := rights.Name(c.Folders, path)
+			if now, is := h.Made[name]; is && name == rights.Name(cfg.Folders, path) && maps.Equal(ids, cfg.ByPhone[path]) {
+				if next[path] = now; toolbox.NoneWait(now) {
+					delete(next, path)
+				}
 			}
+		}
+		if len(next) == 0 {
+			next = nil
 		}
 		c.ByPhone = next
 	})
@@ -272,28 +282,56 @@ func (a *App) anewTools(ctx context.Context) {
 // ---- Folders with another name ----
 
 // toolsFollow gives the yeses another name for a folder. If a phone gave that, only what was off
-// keeps up: see madeByPhone. Done twice it is the same as once.
+// keeps up: see madeByPhone. Done twice it is the same as once. An app that starts does this before it knows
+// its server, so it goes by the link that the file is of.
 func (a *App) toolsFollow(x shift) error {
-	list := a.Config().Folders
-	from, to := rights.Name(list, x.From), rights.Name(list, x.To)
+	cfg := a.Config()
+	from, to := rights.Name(cfg.Folders, x.From), rights.Name(cfg.Folders, x.To)
 	if from == to {
 		return nil
 	}
-	return a.saysYes(a.toolLink(), toolbox.Act{From: from, To: to, Phone: x.Phone})
+	return a.saysYes(a.yesHere.link(), toolbox.Act{From: from, To: to, Phone: x.Phone, Move: x.At, Back: cfg.wentBy(x.Back).At, Waits: x.Tools})
 }
 
 // madeByPhone notes that a folder got its name or its place on a phone, or not any more. Then no
-// tool that was chosen for that name works in it until the window of this computer says so.
-func (c *Config) madeByPhone(path string, phone bool) {
+// tool that was chosen for that name works in it until the window of this computer says so. What waits in it
+// because of its name goes on waiting.
+func (c *Config) madeByPhone(path string, phone bool) { c.waitsIn(path, phone, nil, nil) }
+
+func (c *Config) waitsIn(path string, phone bool, tools, ends []string) {
 	next := maps.Clone(c.ByPhone)
-	if delete(next, path); phone {
+	now := toolbox.Named(next[path], phone, tools, ends)
+	if delete(next, path); phone || len(now) > 0 {
 		if next == nil {
 			next = map[string]map[string]int{}
 		}
-		next[path] = map[string]int{}
+		next[path] = now
 	}
 	if len(next) == 0 {
 		next = nil
 	}
 	c.ByPhone = next
+}
+
+// toolsWait is for a folder that came to its new name: the tools that had a choice for that wait in it. One
+// that is put back no longer waits for what began with the move that it undoes. Done twice it is the same.
+func (c *Config) toolsWait(x shift) {
+	was := c.ByPhone[x.To]
+	c.waitsIn(x.To, x.Phone, x.Tools, c.wentBy(x.Back).Tools)
+	c.Went = each(c.Went, func(w Went) Went {
+		for _, id := range x.Tools {
+			if w.At == x.At && was[id] >= 0 && !slices.Contains(w.Tools, id) {
+				w.Tools = append(slices.Clone(w.Tools), id)
+			}
+		}
+		return w
+	})
+}
+
+// wentBy gives the one with this ID, or nothing.
+func (c Config) wentBy(id string) Went {
+	if i := slices.IndexFunc(c.Went, func(w Went) bool { return w.ID == id }); i >= 0 && id != "" {
+		return c.Went[i]
+	}
+	return Went{}
 }

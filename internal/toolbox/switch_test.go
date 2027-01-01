@@ -134,7 +134,7 @@ func TestOnlyThisSessionEnds(t *testing.T) {
 		"the model went on and off":  {func(s *Session) { s.Model = "claude-haiku" }, NotWho, func(r *Rules) { r.Who = []Who{{"claude", "Work", []string{"claude-opus", "claude-haiku"}}} }, nil, false},
 		"the place went on and off":  {func(s *Session) { s.Sandbox = false }, NotPlace, func(r *Rules) { r.Direct = []string{"pc"} }, nil, false},
 		"the folder got another name": {func(s *Session) { s.Folder = "bank" }, NotFolder, nil, func(k *kit, _ View) error {
-			return k.b.Renamed("bank", "bench", func(FolderChoice) bool { return false })
+			return k.b.Renamed(Renaming{From: "bank", To: "bench", Stays: func(FolderChoice) bool { return false }})
 		}, true},
 		"the computer was unlinked": {func(s *Session) { s.Computer = "laptop" }, NotComputer, nil, func(k *kit, _ View) error { return k.b.Unlinked("laptop") }, false},
 		"another one was":           {func(s *Session) { s.Computer = "laptop" }, NotComputer, nil, func(k *kit, _ View) error { return k.b.Unlinked("phone") }, true},

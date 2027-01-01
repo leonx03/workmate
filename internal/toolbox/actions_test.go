@@ -2,6 +2,7 @@ package toolbox
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -200,12 +201,12 @@ func TestAFolderWithAnotherName(t *testing.T) {
 	r := once(v, "shop", v.Actions[0].Sum)
 	r.Folders, r.Not = []string{"shop", "shop/web/new", "shopping"}, []string{"shop/web"}
 	v, _ = k.b.Set(v.ID, pc, r)
-	if all := k.b.Folders(); len(all) != 4 || all[3] != (FolderChoice{v.ID, "Notes", "shop/web"}) {
+	if all := k.b.Folders(); len(all) != 4 || all[3] != (FolderChoice{v.ID, "Notes", "shop/web", false}) {
 		t.Error(all)
 	}
 	nothing := func(FolderChoice) bool { return false }
 	for range 2 { // done twice, as a server that stopped in between does
-		if err := k.b.Renamed("shop", "store", nothing); err != nil {
+		if err := k.b.Renamed(Renaming{From: "shop", To: "store", Stays: nothing}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -223,7 +224,7 @@ func TestAFolderWithAnotherName(t *testing.T) {
 			t.Error(why)
 		}
 	}
-	if err := k.b.Renamed("store", "shop", func(x FolderChoice) bool { return x.Folder == "store" }); err != nil {
+	if err := k.b.Renamed(Renaming{From: "store", To: "shop", Stays: func(x FolderChoice) bool { return x.Folder == "store" }}); err != nil {
 		t.Fatal(err)
 	}
 	if now, _ := k.b.View(v.ID); !slices.Equal(now.Folders, []string{"store", "shop/web/new", "shopping"}) || !slices.Equal(now.Not, []string{"shop/web"}) {
@@ -296,7 +297,7 @@ func TestFilesOfVersion1(t *testing.T) {
 	if now, err = k.b.Set(v.ID, pc, once(now, "shop", now.Actions[0].Sum)); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ = os.ReadFile(k.file(rulesName)); !strings.Contains(string(b), `"version":3`) {
+	if b, _ = os.ReadFile(k.file(rulesName)); !strings.Contains(string(b), fmt.Sprintf(`"version":%d`, Version)) {
 		t.Errorf("%s", b)
 	}
 	// With a rule that an app of before does not know, it is off there.
@@ -338,5 +339,108 @@ func TestTheLastChanges(t *testing.T) {
 	look()
 	if now, _ := k.b.Set(v.ID, pc, once(v, "d", v.Actions[0].Sum)); now.Last[0].What != "changed folders" {
 		t.Error("a save that changes nothing is a change")
+	}
+}
+
+// A folder that comes to a name with a choice for a tool takes nothing away there and adds nothing, and its
+// own choice is there again when its name is put back.
+func TestAFolderWithANameThatHasATool(t *testing.T) {
+	stays := func(...string) func(FolderChoice) bool { return func(FolderChoice) bool { return false } }
+	for name, x := range map[string]struct {
+		on, not           []string // before it
+		others            bool     // another computer has the old name too
+		thenOn, thenNot   []string
+		turns             func(r *Rules) // what somebody does after it
+		backOn, backNot   []string
+		lost              int
+		onThere, offThere bool // of the new name, for the session
+	}{
+		"on, and off there":              {[]string{"shop"}, []string{"store"}, false, nil, []string{"store"}, nil, []string{"shop"}, []string{"store"}, 1, false, true},
+		"off, and on there":              {[]string{"store"}, []string{"shop"}, false, []string{"store"}, nil, nil, []string{"store"}, []string{"shop"}, 1, true, false},
+		"on, and on there":               {[]string{"shop", "store"}, nil, false, []string{"store"}, nil, nil, []string{"store", "shop"}, nil, 1, true, false},
+		"the other computer has it too":  {[]string{"shop"}, []string{"store"}, true, []string{"shop"}, []string{"store"}, nil, []string{"shop"}, []string{"store"}, 1, false, true},
+		"one in it":                      {[]string{"shop", "shop/web"}, []string{"store/web"}, false, []string{"store"}, []string{"store/web"}, nil, []string{"shop", "shop/web"}, []string{"store/web"}, 1, true, false},
+		"somebody turned it off since":   {[]string{"shop", "store"}, nil, false, []string{"store"}, nil, func(r *Rules) { r.Folders, r.Not = nil, []string{"store"} }, nil, []string{"store", "shop"}, 1, true, false},
+		"only the folder has one at all": {[]string{"shop"}, nil, false, []string{"store"}, nil, nil, []string{"shop"}, nil, 0, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKit(t)
+			v := k.ready("Notes")
+			r := once(v, "shop", v.Actions[0].Sum)
+			r.Folders, r.Not = x.on, x.not
+			v, err := k.b.Set(v.ID, pc, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			same := func(when string, on, not []string) {
+				t.Helper()
+				now, _ := k.b.View(v.ID)
+				a, b := slices.Sorted(slices.Values(now.Folders)), slices.Sorted(slices.Values(now.Not))
+				if !slices.Equal(a, slices.Sorted(slices.Values(on))) || !slices.Equal(b, slices.Sorted(slices.Values(not))) {
+					t.Errorf("%s: on %q, off %q", when, now.Folders, now.Not)
+				}
+			}
+			had := map[string]bool{} // what is under the new name already stays there when the folder goes
+			for _, c := range k.b.Folders() {
+				had[c.Folder] = true
+			}
+			lost := k.b.Loses("shop", "store", x.others)
+			if len(lost) != x.lost {
+				t.Fatalf("%+v", lost)
+			}
+			for range 2 {
+				if err := k.b.Renamed(Renaming{From: "shop", To: "store", Others: x.others, Stays: stays()}); err != nil {
+					t.Fatal(err)
+				}
+				same("there", x.thenOn, x.thenNot)
+			}
+			s := k.session()
+			s.Folder = "store"
+			if _, _, why := k.b.May(k.ask(v), s); (len(why) == 0) != x.onThere {
+				t.Error("in the folder:", why)
+			}
+			if x.turns != nil {
+				now, _ := k.b.View(v.ID)
+				r := once(now, "", now.Actions[0].Sum)
+				x.turns(&r)
+				if _, err := k.b.Set(v.ID, pc, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := k.b.Renamed(Renaming{From: "store", To: "shop", Back: lost, Stays: func(c FolderChoice) bool { return had[c.Folder] }}); err != nil {
+					t.Fatal(err)
+				}
+				same("back", x.backOn, x.backNot)
+			}
+		})
+	}
+}
+
+// A yes for one session at the server was for the folder by its old name. That is also so for one under a
+// coordinator or lead that got the tool.
+func TestAYesForOneSessionAndANameThatHasATool(t *testing.T) {
+	for _, led := range []bool{false, true} {
+		for _, waits := range []bool{true, false} {
+			k := newKit(t)
+			v, s, over := k.ready("Notes"), k.session(), NotFolder
+			if s.Folder = "bank"; led {
+				s.Folder, s.Led, over = "shop", true, NotGiven
+			}
+			if err := k.b.Switch(v.ID, pc, s, true, []Reason{over}); err != nil {
+				t.Fatal(err)
+			}
+			r := Renaming{From: s.Folder, To: "bench", Computer: s.Computer, Stays: func(FolderChoice) bool { return false }}
+			if waits {
+				r.Waits = []string{v.ID}
+			}
+			if err := k.b.Renamed(r); err != nil {
+				t.Fatal(err)
+			}
+			s.Folder = "bench"
+			if _, _, why := k.b.May(k.ask(v), s); (len(why) == 0) == waits {
+				t.Errorf("led %v, waits %v: %v", led, waits, why)
+			}
+		}
 	}
 }

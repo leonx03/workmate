@@ -59,6 +59,8 @@ type move struct {
 
 	Had  *had `json:"had,omitempty"`  // of what was under the new name before it, if there was anything
 	Stay *had `json:"stay,omitempty"` // of one that puts another one back: the Had of that one
+
+	Waits []string `json:"waits,omitempty"` // the tools that wait in it from then on, by ID
 }
 
 // had is what a folder elsewhere kept under the new name of a move already. It counted for both from
@@ -66,6 +68,7 @@ type move struct {
 type had struct {
 	Keys  map[string]bool   `json:"keys"`            // see noteKey and the others; yes if the old name had the same, so that both get it
 	Names map[string]string `json:"names,omitempty"` // of the files that went along by their ID, as they were called: one can get a number
+	Lost  []toolbox.Lost    `json:"lost,omitempty"`  // the choices of tools that the folder brought, and that did not go along
 }
 
 func noteKey(n wire.Note, rest string) string { return n.Kind + "\n" + rest + "\n" + n.Name }
@@ -353,7 +356,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x), Before: s.before(x)}
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x), Before: s.before(x), Tools: s.toolsThere(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
@@ -449,6 +452,7 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		}
 		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x), Before: s.before(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
+		out.Tools = s.toolsThere(x)
 		return out, nil
 	case wire.MoveLetGo:
 		if known && x.Going {
@@ -474,7 +478,13 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		if q.Folders == nil {
 			return none, refusal{http.StatusBadRequest, "say which folders are linked now"}
 		}
+		if there := s.toolsThere(x); !x.Going && len(there) > 0 && !s.letsToolsWait(c.id) { // it was held by a newer one
+			return none, refusal{http.StatusConflict, "Workmate on " + c.name + " is older than the one that began this, and does not know that " + there[0].Name + " has to wait in this folder. Update it there"}
+		}
 		if !x.Going {
+			for _, t := range s.toolsThere(x) {
+				x.Waits = append(x.Waits, t.ID)
+			}
 			x.Going, x.At, x.Along, x.Others, x.Had = true, time.Now().UnixMilli(), s.along(x), s.others(x), s.hadThere(x)
 		}
 		x.Linked, x.Missing, x.Left = []string{}, q.Missing, q.Left
@@ -557,6 +567,7 @@ func (s *Server) hadThere(x move) *had {
 			out.Keys[toolKey(c.Tool, rest)] = there
 		}
 	}
+	out.Lost = s.tools.Loses(x.Name, x.As, len(s.others(x)) > 0)
 	if len(out.Keys) == 0 {
 		return nil
 	}
@@ -606,7 +617,7 @@ func (s *Server) along(x move) (out wire.Along) {
 // is among them.
 func (s *Server) toolGoes(name string, stay *had, tool, rest string) (n int, is bool) {
 	for _, c := range s.tools.Folders() {
-		if at, in := inName(name, c.Folder); in && !toolStays(stay, c.Tool, at) {
+		if at, in := inName(name, c.Folder); in && !stay.tool(c.Tool, at) {
 			n++
 			is = is || c.Tool == tool && at == rest
 		}
@@ -614,9 +625,40 @@ func (s *Server) toolGoes(name string, stay *had, tool, rest string) (n int, is 
 	return n, is
 }
 
-func toolStays(stay *had, tool, rest string) bool {
-	is, both := stay.has(toolKey(tool, rest))
-	return is && !both
+// tool reports whether a choice was under the name of a move before the folder came there. Then it stays
+// there for who has that name too, also if the folder brought one: see toolbox.Lost.
+func (h *had) tool(tool, rest string) bool {
+	is, _ := h.has(toolKey(tool, rest))
+	return is
+}
+
+// toolsThere gives the tools that have a choice under the new name already, for that folder or one in it.
+// The one that the folder itself left there for another computer is no reason to wait, if it is as it was.
+func (s *Server) toolsThere(x move) (out []wire.ToolThere) {
+	if !x.renames() {
+		return nil
+	}
+	for _, c := range s.tools.Folders() {
+		rest, in := inName(x.As, c.Folder)
+		own := x.Stay != nil && slices.ContainsFunc(x.Stay.Lost, func(l toolbox.Lost) bool {
+			return l.Kept && l.Tool == c.Tool && l.Rest == rest && l.On == c.On
+		})
+		if in && !own && !slices.ContainsFunc(out, func(t wire.ToolThere) bool { return t.ID == c.Tool }) {
+			out = append(out, wire.ToolThere{ID: c.Tool, Name: c.Name})
+		}
+	}
+	return out
+}
+
+// letsToolsWait reports whether the app of a computer knows that a tool has to wait then.
+func (s *Server) letsToolsWait(computer string) bool {
+	l := s.linkOf(computer)
+	if l == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return l.hello.Tools >= 4
 }
 
 // stays lists what does not go back with a folder that gets its old name again: it was under the other
@@ -643,8 +685,8 @@ func (s *Server) stays(x move) (out []wire.Stays) {
 		}
 	}
 	for _, c := range s.tools.Folders() {
-		if rest, in := inName(x.Name, c.Folder); in {
-			add("tool", c.Name, c.Folder, toolKey(c.Tool, rest))
+		if rest, in := inName(x.Name, c.Folder); in && x.Stay.tool(c.Tool, rest) {
+			out = append(out, wire.Stays{Kind: "tool", Name: c.Name, Folder: c.Folder})
 		}
 	}
 	return out
@@ -747,7 +789,7 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 		out = append(out, wire.InWay{What: wire.WayName, Folder: x.As})
 	default:
 		out = append(append(out, s.notes.clash(x.Name, x.As, x.Stay)...), s.starts.clash(x.Name, x.As, x.Stay)...)
-		if there, _ := s.toolGoes(x.As, nil, "", ""); there > 0 { // the folder would get those tools
+		if len(s.toolsThere(x)) > 0 && !s.letsToolsWait(x.Computer) { // the folder would get those tools
 			out = append(out, wire.InWay{What: wire.WayTool, Folder: x.As})
 		}
 	}
@@ -770,10 +812,17 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		{"starts", func() error { return s.starts.move(x.Name, x.As, x.Stay) }},
 		{"files", func() error { return s.files.move(x.Name, x.As, x.Stay) }},
 		{"tools", func() error {
-			err := s.tools.Renamed(x.Name, x.As, func(c toolbox.FolderChoice) bool {
+			r := toolbox.Renaming{From: x.Name, To: x.As, Computer: x.Computer, Waits: x.Waits, Stays: func(c toolbox.FolderChoice) bool {
 				rest, _ := inName(x.Name, c.Folder)
-				return toolStays(x.Stay, c.Tool, rest)
-			})
+				return x.Stay.tool(c.Tool, rest)
+			}}
+			if x.Had != nil { // as it was before the first step, because this can be done twice
+				r.Others = slices.ContainsFunc(x.Had.Lost, func(l toolbox.Lost) bool { return l.Kept })
+			}
+			if x.Stay != nil {
+				r.Back = x.Stay.Lost
+			}
+			err := s.tools.Renamed(r)
 			if errors.Is(err, toolbox.ErrBroken) { // then there are none, and the folder does not wait for that
 				err = nil
 			}

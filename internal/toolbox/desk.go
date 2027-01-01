@@ -29,6 +29,7 @@ type desk struct {
 	over    bool      // it is being taken away
 	anew    bool      // the next sign-in registers Workmate again
 	stale   bool      // the service refused the token, whatever its time says
+	doubt   bool      // the last renewal had no answer, so the service can have given a sign-in that nobody here knows
 	unsaved *signIn
 	cuts    map[int]func()
 	last    int

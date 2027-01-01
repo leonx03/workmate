@@ -40,6 +40,7 @@ const (
 	HereWho    Reason = "here-who"     // not for this account and model
 	HerePlace  Reason = "here-place"   // not outside the sandbox
 	HereOn     Reason = "here-actions" // for none of the actions that are on
+	HereName   Reason = "here-name"    // the folder got a name for which the tool was set already, and only Use here ends that
 )
 
 // Passable says whether a person can take a reason away for one session, with a card. All else they do on

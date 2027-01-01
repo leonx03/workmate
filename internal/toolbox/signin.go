@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -124,12 +125,20 @@ func (b *Box) Begin(ctx context.Context, id string, by By, back string) (page st
 		b.mu.Unlock()
 		return "", ErrNoTool
 	}
-	again := err == nil && old.issuer == in.issuer && old.back == back && old.client != "" && !b.desks[id].anew
+	known := err == nil && old.issuer == in.issuer && old.back == back && old.client != ""
+	works, anew := !t.SignedOut, b.desks[id].anew
 	b.mu.Unlock()
-	if again {
+	// As long as the old sign-in works Workmate registers once more: some services end all access of one
+	// client at once, and the old one is signed out later.
+	use := known && !works && !anew
+	if !use {
+		err := b.register(ctx, &in, about)
+		if use = known && works && errors.Is(err, ErrOwnApp); err != nil && !use {
+			return "", err
+		}
+	}
+	if use {
 		in.client, in.key, in.how = old.client, old.key, old.how
-	} else if err := b.register(ctx, &in, about); err != nil {
-		return "", err
 	}
 	state, proof := random(), random()
 	sum := sha256.Sum256([]byte(proof))
@@ -325,36 +334,155 @@ func (b *Box) Finish(ctx context.Context, by By, a Answer) (View, error) {
 		return View{}, err
 	}
 	defer d.let()
+	if !b.work() { // from here on it goes to its end, also if the window closes
+		return View{}, ErrAway
+	}
+	defer b.works.Done()
+	old, err := b.replace(x.tool, d, in, actions, by)
+	if err == nil && old.left {
+		err = b.signOutOld(ctx, x.tool, old, in)
+	}
+	if err != nil {
+		return View{}, err
+	}
+	return b.View(x.tool)
+}
+
+// before is the sign-in that a new one took the place of. It is only in memory.
+type before struct {
+	in     signIn
+	left   bool // the service can still take it
+	marked bool // the tool had the mark of an earlier one already
+	doubt  bool // see desk
+}
+
+// replace puts a new sign-in, that was proven, in the place of the one before. What is locked decides which
+// of the two it is: a stop before that leaves the old one at work, and after it the next start goes on with
+// the new one. In between no call goes with a sign-in that the rules are not of.
+func (b *Box) replace(id string, d *desk, in signIn, actions []Action, by By) (old before, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	t := b.tool(x.tool)
-	if t == nil {
-		return View{}, ErrNoTool
+	t := b.tool(id)
+	if t == nil || d.over {
+		return old, ErrNoTool
 	}
-	// First the rules, that then ask to sign in, and then the sign-in: whatever stops this in
-	// between, no call goes with the sign-in of another account.
-	port, _ := strconv.Atoi(backTo.FindStringSubmatch(x.in.back)[1])
-	t = t.clone()
-	t.Issuer, t.Port, t.Open, t.SignedOut = in.issuer, port, false, true
-	t.Round++
-	t.Again = t.Looked
-	t.merge(actions)
-	if err := b.put(t.ID, t); err != nil {
-		return View{}, err
+	// One that the service refused is over there already. One that cannot be opened here may not be.
+	old.left, old.marked, old.doubt = !t.Open && !t.SignedOut, t.Old, d.doubt
+	if old.in, err = b.unlock(t); d.unsaved != nil {
+		old.in = *d.unsaved
 	}
+	was := t
+	if old.left && !t.Old {
+		t = t.clone()
+		t.Old = true
+		if err := b.put(id, t); err != nil {
+			return old, err
+		}
+	}
+	if err := b.after("marked"); err != nil {
+		return old, err
+	}
+	in.signed = t.Signed + 1
 	if err := b.lock(in); err != nil {
-		return View{}, err
+		if t != was { // nothing changed, so there is nothing to warn of
+			b.put(id, was)
+		}
+		return old, err
+	}
+	if err := b.after("locked"); err != nil {
+		return old, err
 	}
 	t = t.clone()
-	t.SignedOut = false
-	if err := b.put(t.ID, t); err != nil {
-		return View{}, err
+	t.takes(in)
+	t.merge(actions)
+	if err := b.put(id, t); err != nil {
+		return old, err
 	}
-	d.anew, d.stale, d.unsaved, d.fails, d.rounds, d.away = false, false, nil, 0, 0, time.Time{}
+	d.anew, d.stale, d.doubt, d.unsaved, d.fails, d.rounds, d.away = false, false, false, nil, 0, 0, time.Time{}
 	d.cutAll()
 	d.drop()
 	b.tell(by, t, "signed in")
-	return b.view(t), nil
+	return old, b.after("taken")
+}
+
+func (b *Box) after(step string) error {
+	if b.step == nil {
+		return nil
+	}
+	return b.step(step)
+}
+
+// takes is what the rules of a tool are with a new sign-in. A person first says which account it is.
+func (t *Tool) takes(in signIn) {
+	port := 0
+	if m := backTo.FindStringSubmatch(in.back); m != nil {
+		port, _ = strconv.Atoi(m[1])
+	}
+	t.Issuer, t.Port, t.Open, t.SignedOut, t.Ended, t.Signed = in.issuer, port, false, false, false, in.signed
+	t.Round++
+	t.Again = t.Looked
+}
+
+// takesOver goes on with a new sign-in that was locked just before the server stopped.
+func (b *Box) takesOver(t *Tool) {
+	in, err := b.locks(t)
+	if err != nil || in.signed != t.Signed+1 {
+		return
+	}
+	t = t.clone()
+	if t.takes(in); b.put(t.ID, t) != nil {
+		log.Printf("tools: a new sign-in cannot be taken over yet")
+	}
+}
+
+// signOutOld signs the sign-in of before out at the service, now that the new one works. Until the service
+// says that it is out, the tool keeps the mark that replace gave it. Only the end of this can be a stop: what
+// does not go well at the service is what the mark is for.
+func (b *Box) signOutOld(ctx context.Context, id string, old before, in signIn) error {
+	if old.in.revoke == "" {
+		return nil
+	}
+	out, cancel := context.WithTimeout(context.WithoutCancel(ctx), signOutTakes)
+	defer cancel()
+	gone := b.revoked(out, old.in) && !old.doubt
+	if err := b.after("out"); err != nil {
+		return err
+	}
+	if gone && !old.marked {
+		if err := b.change(id, -1, func(t *Tool) error { t.Old = false; return nil }); err != nil {
+			log.Printf("tools: the old sign-in is out, and that cannot be written down")
+		}
+	}
+	if err := b.after("told"); err != nil {
+		return err
+	}
+	// A service can have ended all access of Workmate by that.
+	again, stop := context.WithTimeout(b.life, connectTakes)
+	defer stop()
+	l, err := connect(again, b.client, in.address, func(context.Context) (Secret, error) { return in.access, nil })
+	if err == nil {
+		defer l.close()
+		_, err = l.actions(again, in.values())
+	}
+	if errors.Is(err, ErrSignIn) {
+		b.change(id, -1, func(t *Tool) error { t.SignedOut, t.Ended = true, true; return nil })
+	}
+	return nil
+}
+
+// OldEnded is what a person says who ended the old access at the service. Round is that of the sign-in that
+// they saw: after another one it can be about another access.
+func (b *Box) OldEnded(id string, by By, round int) (View, error) {
+	return b.changedBy(id, by, -1, func(t *Tool) (string, error) {
+		if t.Round != round {
+			return "", ErrOld
+		}
+		if !t.Old {
+			return "", nil
+		}
+		t.Old = false
+		return "ended the old access at the service", nil
+	})
 }
 
 // fetch asks a sign-in server for tokens. Its answer is in no error.
@@ -503,15 +631,16 @@ func (b *Box) renew(id string, d *desk, in signIn) (Secret, error) {
 	if errors.Is(err, ErrSignIn) {
 		b.signedOut(id)
 	}
-	if err != nil { // without an answer it stays signed in
-		return Secret{}, err
-	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err != nil { // without an answer it stays signed in
+		d.doubt = true
+		return Secret{}, err
+	}
 	if b.tool(id) == nil {
 		return Secret{}, ErrNoTool
 	}
-	d.stale = false
+	d.stale, d.doubt = false, false
 	if err := b.lock(next); err != nil {
 		d.unsaved = &next
 		return Secret{}, ErrAway
@@ -586,7 +715,7 @@ func (b *Box) Remove(ctx context.Context, id string, by By) (Gone, error) {
 	if !t.Open {
 		out = GoneHere
 	}
-	if err == nil && in.revoke != "" && b.revoked(ctx, in) {
+	if err == nil && in.revoke != "" && b.revoked(ctx, in) && !t.Old && !d.doubt {
 		out = GoneThere
 	}
 	b.mu.Lock()

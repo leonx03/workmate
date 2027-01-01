@@ -20,6 +20,17 @@ type Yes struct {
 	Uses    map[string]Choice `json:"uses,omitempty"`   // by the sum of the action
 	Direct  bool              `json:"direct,omitempty"` // also outside the sandbox
 	Sums    []string          `json:"sums,omitempty"`   // of version 1: these once per session
+
+	// Left is what this said of folders before they got a name that waits, by the move. Who puts such a name
+	// back gets it again. After any other word of a person about the tool it is gone.
+	Left map[int64]Left `json:"left,omitempty"`
+}
+
+// Left are names of folders, as they were.
+type Left struct {
+	Folders []string `json:"folders,omitempty"`
+	Not     []string `json:"not,omitempty"`
+	Over    bool     `json:"over,omitempty"` // that name is back
 }
 
 // Only is what a person chose on one computer for a tool in one session: that it is off there, or a yes
@@ -54,14 +65,17 @@ type Act struct {
 	Tool    View
 	Chose   Rules
 	UseHere bool
+	Named   []string // with UseHere: the folders of which it stood there that the tool waits in them because of their name
 
 	// The switch for what is added or changed on another computer, with the tools that there are.
 	Switch *bool
 	Tools  []View
 
 	// A folder got another name or place. Nobody says yes for this computer on a phone.
-	From, To string
-	Phone    bool
+	From, To   string
+	Phone      bool
+	Move, Back int64    // which one it is, and which one it puts back
+	Waits      []string // the tools that had a choice under that name already, by ID
 
 	// Folders were unlinked or an account was removed there. This is what stays.
 	Stays    bool
@@ -118,7 +132,7 @@ func (h Half) Next(a Act) Half {
 	case a.Only != "":
 		h.nextOnly(a)
 	case a.To != "":
-		h.renamed(a.From, a.To, a.Phone)
+		h.renamed(a)
 	case a.Stays:
 		h.stays(a.Names, a.Accounts)
 	case a.Switch != nil:
@@ -142,6 +156,9 @@ func (h Half) nextOnly(a Act) {
 	v, s := a.Tool, *a.Asker
 	x := Only{Off: true}
 	if a.Only == OnHere {
+		if _, waits := h.named(s.Folder, v.ID); waits { // only Use here ends that
+			return
+		}
 		x = Only{At: v.At, Round: v.Round, For: s.here(), Uses: map[string]Choice{}}
 		y, has := h.Of(v.ID, v.At, v.Since)
 		for sum, c := range v.rules().Actions {
@@ -227,6 +244,9 @@ func (h Half) nextTool(a Act) {
 	if !here {
 		chosen = Rules{}
 	}
+	if a.UseHere {
+		h.nextNamed(v, a.Named)
+	}
 	h.nextMade(v, slices.DeleteFunc(slices.Clone(seen.Folders), func(f string) bool { return f == named.Folder }), chosen.Folders)
 	y, has := h.Of(v.ID, v.At, v.Since)
 	if delete(h.Tools, v.ID); !has {
@@ -295,6 +315,9 @@ func (h Half) nextFolders(y Yes, seen, chosen Rules, named string) (on, not []st
 func (h Half) nextMade(v View, seen, chosen []string) {
 	for name, ids := range h.Made {
 		round, yes := ids[v.ID]
+		if _, named := ids[ByName]; named || yes && round < 0 {
+			continue
+		}
 		yes = yes && round >= v.Since
 		in := slices.DeleteFunc(slices.Clone(chosen), func(f string) bool { return !AnyIn(name, f) })
 		if len(in) == 0 || slices.ContainsFunc(in, func(f string) bool { return !nextOn(yes, slices.Contains(seen, f), true) }) {
@@ -305,11 +328,95 @@ func (h Half) nextMade(v View, seen, chosen []string) {
 	}
 }
 
+// ByName stands among the tools of a folder in Made if no phone gave it its name. Then only those wait in it
+// that are named there with a number below 0, because that name had a choice for them already. An app of
+// before that finds no yes in it, so there every tool waits.
+const ByName = "*"
+
+// Named gives what a folder has in Made once its name has a choice for these tools already, and is what
+// waited in it by its name before that, without those that end. Phone is that a phone gave the name. With
+// nothing in it nothing waits.
+func Named(was map[string]int, phone bool, waits, ends []string) map[string]int {
+	out := map[string]int{}
+	for id, round := range was {
+		if round < 0 && !slices.Contains(ends, id) {
+			out[id] = round
+		}
+	}
+	for _, id := range waits {
+		out[id] = -1
+	}
+	if !phone && len(out) > 0 {
+		out[ByName] = 1
+	}
+	return out
+}
+
+// NoneWait reports whether what a folder has in Made says nothing any more.
+func NoneWait(ids map[string]int) bool {
+	_, named := ids[ByName]
+	return named && len(ids) == 1
+}
+
+// Both is for two folders with one name: what waits in one of them, waits.
+func Both(a, b map[string]int) map[string]int {
+	out := map[string]int{}
+	_, one := a[ByName]
+	_, two := b[ByName]
+	for _, x := range []struct {
+		ids, other map[string]int
+		named      bool
+	}{{a, b, two}, {b, a, one}} {
+		for id, round := range x.ids {
+			if its, is := x.other[id]; is {
+				out[id] = min(round, its)
+			} else if round < 0 || x.named {
+				out[id] = round
+			}
+		}
+	}
+	if delete(out, ByName); one && two {
+		out[ByName] = 1
+	}
+	return out
+}
+
+// named gives the folder with a name that had a choice for a tool before it came there, if that waits for
+// Use here. All in that folder waits, whatever says yes.
+func (h Half) named(folder, tool string) (name string, waits bool) {
+	for _, name := range slices.Sorted(maps.Keys(h.Made)) {
+		if h.Made[name][tool] < 0 && AnyIn(name, folder) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// nextNamed is Use here for the folders of this computer whose name had a choice for the tool, as far as the
+// person saw them.
+func (h Half) nextNamed(v View, saw []string) {
+	for name, ids := range h.Made {
+		if ids[v.ID] >= 0 || !h.has(name) || !slices.Contains(saw, name) {
+			continue
+		}
+		delete(ids, v.ID)
+		for id, list := range h.Sessions { // a yes of before, for one session
+			if x, is := list[v.ID]; is && !x.Off && AnyIn(name, x.For.Folder) {
+				delete(h.Sessions[id], v.ID)
+			}
+		}
+	}
+}
+
 // stays takes what is not on this computer any more out of each yes. Another folder or account that
 // gets the same name later waits for a yes of its own.
 func (h Half) stays(names []string, accounts []Who) {
 	now := Half{Names: names, Accounts: accounts}
+	fewer := slices.ContainsFunc(h.Names, func(n string) bool { return !slices.Contains(names, n) })
 	for id, y := range h.Tools {
+		if fewer {
+			y.Left = nil
+		}
 		y.Folders = slices.DeleteFunc(slices.Clone(y.Folders), func(f string) bool { return h.has(f) && !now.has(f) })
 		y.Who = slices.DeleteFunc(slices.Clone(y.Who), func(w Who) bool { return h.knows(w) && !now.knows(w) })
 		h.Tools[id] = y
@@ -349,7 +456,7 @@ type Half struct {
 	Tools map[string]Yes `json:"tools"`         // by the ID of the tool
 	// Made are the folders that a person made or renamed on a phone, by name, with the tools for
 	// which the window said yes since, and the number of their sign-in then. What is chosen for such a
-	// folder itself waits for that.
+	// folder itself waits for that. Also folders with a name that had a choice for a tool: see ByName.
 	Made     map[string]map[string]int `json:"made,omitempty"`
 	Names    []string                  `json:"names"`    // of the linked folders
 	Accounts []Who                     `json:"accounts"` // without models
@@ -366,6 +473,9 @@ func (h Half) Of(tool, at string, since int) (y Yes, ok bool) {
 // made reports whether the choice at this place waits, because a phone gave the folder its name.
 func (h Half) made(at, tool string, since int) (name string, waits bool) {
 	for _, name := range slices.Sorted(maps.Keys(h.Made)) {
+		if _, named := h.Made[name][ByName]; named {
+			continue
+		}
 		if round, yes := h.Made[name][tool]; AnyIn(name, at) && !(yes && round >= since) {
 			return name, true
 		}
@@ -405,7 +515,7 @@ func (h Half) holds(tool, at string, since int, folders, not []string, s Session
 func (h Half) Lets(o Offer, s Session) Choice {
 	c := Off
 	just := h.Sessions[s.ID][o.Tool]
-	if just.Off {
+	if _, waits := h.named(s.Folder, o.Tool); waits || just.Off {
 		return Off
 	}
 	uses, all, why := h.holds(o.Tool, o.At, o.Since, o.Folder, o.Not, s)
@@ -426,9 +536,15 @@ func (h Half) Lets(o Offer, s Session) Choice {
 // Stops is why this computer lets a session use nothing of a tool, for a card: with nothing in it, it does,
 // as far as the server does.
 func (h Half) Stops(v View, s Session) []Reason {
-	just := h.Sessions[s.ID][v.ID]
+	just, no := h.Sessions[s.ID][v.ID], []Reason{}
 	if just.Off {
-		return []Reason{NotNow}
+		no = append(no, NotNow)
+	}
+	if _, waits := h.named(s.Folder, v.ID); waits {
+		no = append(no, HereName)
+	}
+	if len(no) > 0 {
+		return no
 	}
 	any := func(uses map[string]Choice, all bool) bool {
 		return slices.ContainsFunc(v.Actions, func(a Rule) bool {
@@ -465,6 +581,7 @@ type On struct {
 	Who     []Who    `json:"who,omitempty"`
 	Actions []string `json:"actions,omitempty"` // by name
 	Made    []string `json:"made,omitempty"`    // folders that a phone made or renamed
+	Named   []string `json:"named,omitempty"`   // folders that got a name for which the tool was set already; all in them waits
 }
 
 // On compares the rules of a tool with what a person said yes to on the computer with this ID. What
@@ -479,9 +596,14 @@ func (h Half) On(v View, computer string) (on On) {
 			on.Made = append(on.Made, name)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(h.Made)) {
+		if h.Made[name][v.ID] < 0 && h.has(name) {
+			on.Named = append(on.Named, name)
+		}
+	}
 	if !has {
 		if on.Is = IsWaits; h.All {
-			if on.Is = IsOn; len(on.Made) > 0 {
+			if on.Is = IsOn; len(on.Made)+len(on.Named) > 0 {
 				on.Is = IsMore
 			}
 		}
@@ -509,19 +631,29 @@ func (h Half) On(v View, computer string) (on On) {
 			on.Actions = append(on.Actions, r.Name)
 		}
 	}
+	on.Folders = slices.DeleteFunc(on.Folders, func(f string) bool { return slices.ContainsFunc(on.Named, func(n string) bool { return AnyIn(n, f) }) })
 	wider := len(on.Folders)+len(on.Who)+len(on.Actions) > 0
 	if h.All && !on.Direct { // the switch covers all of that
 		on.Folders, on.Who, on.Actions, wider = nil, nil, nil, false
 	}
-	if on.Is = IsOn; wider || len(on.Made) > 0 {
-		on.Is, on.Only = IsMore, h.All && len(on.Made) == 0
+	if on.Is = IsOn; wider || len(on.Made)+len(on.Named) > 0 {
+		on.Is, on.Only = IsMore, h.All && len(on.Made)+len(on.Named) == 0
 	}
 	return on
 }
 
 // renamed gives the yeses another name for a folder and what is in it. From a phone only what was off
-// keeps up, and the new name waits.
-func (h Half) renamed(from, to string, phone bool) {
+// keeps up, and the new name waits. What was said of a tool that waits by that name does not go along: it is
+// kept apart, for who puts the name back.
+func (h Half) renamed(a Act) {
+	from, to, phone := a.From, a.To, a.Phone
+	here := func(name string) bool { _, in := inName(from, name); return in }
+	keep := func(y *Yes, move int64, x Left) {
+		if y.Left == nil {
+			y.Left = map[int64]Left{}
+		}
+		y.Left[move] = x
+	}
 	all := func(names []string) (out []string) {
 		for _, f := range names {
 			if rest, in := inName(from, f); in {
@@ -535,7 +667,9 @@ func (h Half) renamed(from, to string, phone bool) {
 	}
 	for id, list := range h.Sessions {
 		for tool, x := range list {
-			if rest, in := inName(from, x.For.Folder); in {
+			if rest, in := inName(from, x.For.Folder); in && !x.Off && slices.Contains(a.Waits, tool) {
+				delete(list, tool)
+			} else if in {
 				x.For.Folder = to + rest
 				list[tool] = x
 			}
@@ -543,12 +677,37 @@ func (h Half) renamed(from, to string, phone bool) {
 		h.Sessions[id] = list
 	}
 	for id, y := range h.Tools {
+		y.Left = maps.Clone(y.Left)
+		if slices.Contains(a.Waits, id) {
+			if _, is := y.Left[a.Move]; !is {
+				keep(&y, a.Move, Left{Folders: only(y.Folders, here), Not: only(y.Not, here)})
+			}
+			y.Folders, y.Not = slices.DeleteFunc(slices.Clone(y.Folders), here), slices.DeleteFunc(slices.Clone(y.Not), here)
+			h.Tools[id] = y
+			continue
+		}
+		x, is := y.Left[a.Back]
+		if _, waits := h.named(from, id); a.Back != 0 && (is || waits) {
+			if phone {
+				x.Folders = nil
+			}
+			if !x.Over { // what it says of the name that goes, was never about this folder
+				y.Folders, y.Not = slices.Concat(y.Folders, x.Folders), slices.Concat(y.Not, x.Not)
+			}
+			keep(&y, a.Back, Left{Over: true})
+			h.Tools[id] = y
+			continue
+		}
 		if y.Not = all(y.Not); !phone {
 			y.Folders = all(y.Folders)
 		}
 		y.Folders = slices.DeleteFunc(slices.Clone(y.Folders), func(f string) bool { return slices.Contains(y.Not, f) })
 		h.Tools[id] = y
 	}
+}
+
+func only(names []string, is func(string) bool) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !is(n) })
 }
 
 // AnyIn reports whether any of these names is that of this folder, or of one in it.

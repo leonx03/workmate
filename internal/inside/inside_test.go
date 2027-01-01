@@ -255,7 +255,7 @@ func TestOnlyTheWindowSetsTools(t *testing.T) {
 	}
 	routes := map[string][3]string{
 		"addTool": {"POST", "/api/tools", `{"address":"https://127.0.0.1/mcp","name":"Home"}`}, "finishTool": {"POST", "/api/tools/finish", `{}`},
-		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`},
+		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`}, "oldEnded": {"POST", "/api/tools/x/ended", `{}`},
 		"tryTool": {"POST", "/api/tools/x/try", ""}, "removeTool": {"DELETE", "/api/tools/x", ""},
 	}
 	for name, x := range routes {
