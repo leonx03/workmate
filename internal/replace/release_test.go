@@ -526,6 +526,12 @@ func TestRealCutOffEndsByItself(t *testing.T) {
 				os.WriteFile(filepath.Join(o.dir, "notes", "go-a"), nil, 0o600) // it is cut off before anything is held
 			}
 			o.update(99, cutAt+"="+at, goes)
+			steps := []string{"slow a", "quick b", "quick c"}
+			if at == "wrote waiting" || at == "wrote over" {
+				// An app is at work here. Ended in the middle of a turn, that turn waits for a
+				// person, as after any power cut, and nobody is here to let it go on.
+				o.once(steps...)
+			}
 			for list, _ := runsFrom(o.app); len(list) > 0; list, _ = runsFrom(o.app) {
 				end(list[0])
 				time.Sleep(20 * time.Millisecond)
@@ -558,7 +564,7 @@ func TestRealCutOffEndsByItself(t *testing.T) {
 				}
 				o.is(x.app, x.outcome)
 			}
-			o.once("quick b", "quick c")
+			o.once(steps...)
 			// The words of the app for the release after this one.
 			list := newDraft(t, filepath.Join(o.dir, "the next"), "2026.12.29", dayOf.Add(time.Hour), programOf(t, "real-alone-next"), programOf(t, "updater")).signs()
 			args := []string{"-ready", "-release", list, "-app", o.app, "-settings", o.set, "-running", releaseOf[x.app]}
