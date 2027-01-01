@@ -2539,7 +2539,7 @@ Lists of large values, such as sessions and events, are sorted with `internal/in
 
 The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
-`check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
+`check/build.sh` also packs the page in the app, which saves 0.4 MB, and in the server, which saves 0.7 MB. The `Dockerfile` does that for the image. A browser gets the same page with the same headers, packed or not as it asks. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
 
 Two options of the compiler and the linker in that script make the app smaller too. Another build does not have them, and works the same.
 
