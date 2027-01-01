@@ -297,7 +297,7 @@ func (s *Store) Strike(id string, ev wire.Event, is bool, press func(wire.Sessio
 			evs = append(evs, ev)
 		}
 	}
-	if AtWork(ses.sum) && !ses.stoppedLead() {
+	if AtWork(ses.sum) && ses.sum.Halter == "" {
 		evs = append(evs, press(ses.sum))
 	}
 	return ses.addLocked(evs)
@@ -318,7 +318,7 @@ func (s *Store) PressKeep(id string, press func(wire.Session) wire.Event) ([]wir
 	switch {
 	case ses.gone:
 		return nil, ErrUnknown
-	case ses.lead == nil || !AtWork(ses.sum) || ses.stoppedLead():
+	case ses.lead == nil || !AtWork(ses.sum) || ses.sum.Halter != "":
 		return nil, ErrRests
 	case slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return p.OfState() && p.Pressed == wire.PressedKeep }):
 		return nil, nil

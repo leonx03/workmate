@@ -68,6 +68,7 @@ func (s *session) counts(seq int64, person bool) {
 func (s *session) uncounts(seq int64) {
 	s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.seq == seq })
 	s.inARow()
+	s.unlifts(seq)
 }
 
 func (s *session) inARow() {
@@ -357,7 +358,7 @@ func (s *session) rests() bool {
 	if s.sum.State != wire.Running || s.turns > 0 || s.alone != nil || s.sum.Parked || s.atWork() {
 		return false
 	}
-	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && !s.stoppedLead() { // the message waited behind it
+	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && s.sum.Halter == "" { // the message waited behind it
 		s.wait = s.cut.at
 	}
 	if s.sum.State = wire.Idle; s.fell || s.wait != nil {

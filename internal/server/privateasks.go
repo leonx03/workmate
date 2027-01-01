@@ -593,7 +593,7 @@ func (s *Server) tellAsker(x privateAsk, text string) bool {
 	defer s.pushHeard()
 	me, err := s.store.Session(x.Session)
 	l := s.linkOf(x.Computer)
-	if err != nil || l == nil || me.Next != "" || me.Alone >= maxAlone || stoppedLead(me) { // the last one until a person wrote something there
+	if err != nil || l == nil || me.Next != "" || me.Alone >= maxAlone || me.Halter != "" { // the last one until a person wrote something there
 		return false
 	}
 	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{Text: "The private task that you asked for: " + text} })

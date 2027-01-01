@@ -113,6 +113,9 @@ type session struct {
 	ending        *Ended    // the turn that ended with the last step, if all of it is certain
 	halt          int64     // the last time that somebody stopped it
 
+	lifted lifted       // the Stop that somebody lifted
+	retell []wire.Event // see Retell
+
 	replies []*Reply                    // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64           // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
 	wrote   []Writer                    // everybody who gave work here, each with the first message
@@ -408,7 +411,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Parked = false
 		}
 		s.wait = nil
-		s.sum.Halter, s.still = "", false
+		s.lifts(ev.Seq, wakes(ev))
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -483,6 +486,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.anew = ev.Seq
 				s.deals(ask, ev)
 				s.counts(ev.Seq, true)
+				s.lifts(ev.Seq, true)
 			}
 		} else if ev.By == "cancelled" && ev.Src != "" {
 			s.withdrawn(ev.ID)
@@ -490,6 +494,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			// Or a person was first in the window of the computer, and the refusal came too late there.
 			if !ev.Unanswered() && slices.ContainsFunc(s.left, func(x LeftOut) bool { return x.ID == ev.ID }) {
 				s.counts(ev.Seq, true)
+				s.lifts(ev.Seq, true)
 			}
 			if delete(s.heardYet, ev.ID); ev.OK {
 				s.ranAfterAll(ev)
@@ -543,8 +548,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 						s.reopens(p.Seq, ev.Seq)
 					}
 				}
-				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() && !p.OfState() {
-					s.sum.Halter = "" // somebody wrote this before it was stopped, and it goes on with it
+				if ev.OK && !s.halts[ev.ID] {
+					s.goesWith(p)
 				}
 				if p.Anew && ev.OK && s.agent == s.old.waits { // from here on nobody goes back to that conversation
 					s.old.left = s.agent
@@ -659,12 +664,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Halt:
 		if ev.ID != "" && s.alone != nil {
-			s.alone.stop, s.alone.ends = ev.ID, true
+			s.alone.stop, s.alone.ends = ev.ID, s.alone.main // what it does once its subagent ends is not stopped yet
 		}
 		if ev.Alone {
 			break
 		}
-		s.sum.Halter, s.halt, s.shows.well = ev.By, ev.Seq, false
+		s.sum.Halter, s.halt, s.shows.well, s.lifted = ev.By, ev.Seq, false, lifted{}
 		if s.wait != nil {
 			s.stopped(s.cut)
 			s.ends = s.cut
@@ -1204,6 +1209,23 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 		return nil, err
 	}
 	return ses.add(evs)
+}
+
+// ErrStopped says that a session hears nothing that Workmate writes by itself, because it was stopped.
+var ErrStopped = errors.New("this session was stopped, and nobody wrote in it since")
+
+// Tell stores a message that Workmate writes by itself, but not in a session that was stopped.
+func (s *Store) Tell(id string, ev wire.Event) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.sum.Halter != "" {
+		return nil, ErrStopped
+	}
+	return ses.addLocked([]wire.Event{ev})
 }
 
 // AskedBy says which computer put a question in a session, if that is not the

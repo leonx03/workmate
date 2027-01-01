@@ -1204,9 +1204,6 @@ func TestAStopOfWhatWaits(t *testing.T) {
 	s := open(t, dir)
 	id, evs, _ := s.Create(wire.Session{Role: wire.Coordinator}, "hi", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Done})
-	if evs, err := s.Halt(id, "me"); err != nil || len(evs) != 0 {
-		t.Fatalf("a stop of nothing: %+v %v", evs, err)
-	}
 	was, _ := s.Session(id)
 	at := land("x", wire.LandWaits)
 	at.At = was.Updated + 1000
@@ -2322,15 +2319,12 @@ func TestAStopOfATurnOfItsOwnIsKept(t *testing.T) {
 			t.Fatal(got, err)
 		}
 		s = open(t, dir)
-		if x, _ := s.Session(id); x.Halter != "" || len(s.Halting(id)) != 0 {
+		if x, _ := s.Session(id); x.Halter != "me" || len(s.Halting(id)) != 0 {
 			t.Errorf("stopped by %q, %q", x.Halter, s.Halting(id))
 		}
 		return s.HaltsOwn(id)
 	}
 	add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, done)
-	if halt(0) != "" {
-		t.Error("a Stop at rest is kept")
-	}
 	add(said)
 	first := halt(1)
 	if first == "" || halt(0) != first {

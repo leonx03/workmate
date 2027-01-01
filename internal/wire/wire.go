@@ -613,7 +613,7 @@ type Event struct {
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
-	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
+	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again, or that Workmate tells again after a Stop took it back: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
 	Pressed  string   `json:"pressed,omitempty"` // of a message of a person: they pressed this, and the text is of Workmate
 	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right

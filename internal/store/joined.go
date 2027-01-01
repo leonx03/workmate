@@ -89,6 +89,9 @@ func (s *session) isRead(ev wire.Event) {
 	s.drops(ev.ID)
 	s.hearsStruck(msg)
 	b := s.now
+	if !s.halts[ev.ID] && (b == nil || !b.halt) {
+		s.goesWith(msg)
+	}
 	if b == nil && s.sum.Parked {
 		b = s.cut
 	}

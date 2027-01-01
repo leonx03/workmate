@@ -625,7 +625,7 @@ func TestALateStopSaysNothingOfTheNextOne(t *testing.T) {
 
 // TestAStopOfATurnOfItsOwnIsToldAgain: a turn that the agent began by itself has no message that
 // a Stop can name. It is told again all the same, before all else on the next line, until the
-// app has it or that turn is over.
+// app has it or that turn is over. The next one has a Stop of its own.
 func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
 	itself := func(t *testing.T, h wire.Hello) (*pressing, func() wire.Command, wire.Hello, wire.Command) {
 		p, next, h := newPressing(t).begins(h)
@@ -661,14 +661,18 @@ func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
 		marks(t, p.line(h))
 	})
 	t.Run("until that turn is over", func(t *testing.T) {
-		p, _, h, _ := itself(t, wire.Hello{Presses: true})
+		p, _, h, first := itself(t, wire.Hello{Presses: true})
 		p.soon("the page says it", func() bool { return p.row().Unheard })
 		p.posts(wire.Event{Kind: wire.Done})
 		p.posts(wire.Event{Kind: wire.Text, Text: "And once more."})
 		if p.row().Unheard {
 			t.Error("the page says it of the next turn")
 		}
-		marks(t, p.line(h))
+		next := p.line(h)
+		if c := next(); c.Type != "stop" || c.ID == "" || c.ID == first.ID || len(c.Only) != 0 {
+			t.Errorf("the next turn: %+v", c)
+		}
+		marks(t, next)
 	})
 	t.Run("not once the app started again", func(t *testing.T) {
 		p, _, h, _ := itself(t, wire.Hello{Presses: true})
@@ -683,7 +687,7 @@ func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
 		h.Live = []string{p.id} // that message is made ready
 		marks(t, p.line(h))
 	})
-	t.Run("also if the server ended before it stopped what a stopped lead began", func(t *testing.T) {
+	t.Run("also if the server ended before it stopped what a stopped session began", func(t *testing.T) {
 		p := newPressing(t)
 		var err error
 		if p.id, _, err = p.srv.store.Create(wire.Session{Title: "t", Role: wire.Lead, Computer: p.pc, Folder: "/shop"}, "hi", "me"); err != nil {
