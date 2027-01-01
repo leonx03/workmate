@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -32,7 +34,8 @@ import (
 // Each run is a session of its own on a made-up project: a request with six limits, a later message
 // that turns one of them around, and three summaries, with work after each. The same is done with
 // and without giving back. What comes out is only numbers: it reads the files of the project and the
-// diagnosis of the session, and never prints a word of a conversation.
+// diagnosis of the session, and never prints a word of a conversation. Only who asks for it keeps the
+// steps and the pages of the made-up project too; see keeper.
 //
 // It uses a real account, so it only runs when a person names one; see TestAskedTrialForReal.
 
@@ -85,6 +88,11 @@ type outcome struct {
 	Cached int   `json:"cached"`
 	Out    int   `json:"out"`
 	MS     int64 `json:"ms"`
+
+	// What of the limits of the account was used, in percent, before and after. All that uses the
+	// account at the same time is in it.
+	Hours [2]float64 `json:"hours"` // of the 5 hours
+	Week  [2]float64 `json:"week"`
 }
 
 func (o outcome) same(p outcome) bool { return o.Kind == p.Kind && o.With == p.With }
@@ -181,12 +189,12 @@ func table(w io.Writer, all []outcome) {
 	t.Flush()
 }
 
-// trialPlan says which runs come now: the first of each, or the rest of all. A run that does not
+// trialPlan says which runs come now: the first of each, the second of each, or the rest of all. A run that does not
 // count is done again another time, by a person who starts it again.
 func trialPlan(which string, had []outcome, accounts []agent.Account) (list []outcome, err error) {
-	most := map[string]int{"first": 1, "rest": eachWay}[which]
+	most := map[string]int{"first": 1, "second": 2, "rest": eachWay}[which]
 	if most == 0 {
-		return nil, errors.New(`say which runs: "first" or "rest"`)
+		return nil, errors.New(`say which runs: "first", "second" or "rest"`)
 	}
 	for n := range most {
 		for _, a := range accounts {
@@ -197,7 +205,7 @@ func trialPlan(which string, had []outcome, accounts []agent.Account) (list []ou
 						has++
 					}
 				}
-				if which == "rest" && has == 0 {
+				if which != "first" && has == 0 {
 					return nil, errors.New(`the first runs are not all there; begin with "first"`)
 				}
 				if has <= n {
@@ -211,11 +219,31 @@ func trialPlan(which string, had []outcome, accounts []agent.Account) (list []ou
 
 // asksTrial is what a person says to begin.
 type asksTrial struct {
-	which    string // first or rest
+	which    string // first, second or rest
 	file     string // where the numbers of each run are kept, for the table over all of them
 	accounts []agent.Account
 	models   map[string]string // by kind; empty is the usual one
 	temp     func() string     // makes a folder that goes afterwards
+	keep     string            // a folder for the steps and pages of each run, or nothing
+}
+
+// trialEnv keeps the agents from updating themselves: they are the programs that a Workmate on this
+// computer uses too. The app does not do it either then; see agent.Host.Update.
+var trialEnv = []string{"DISABLE_UPDATES=1", "DISABLE_AUTOUPDATER=1"}
+
+// limits asks the agent what of its account is used. It costs no tokens, and an own model has none.
+// It also gives the model that the account has when nobody chooses one.
+func limits(ctx context.Context, a agent.Account) (hours, week wire.Limit, usual string) {
+	now, _ := (&agent.Host{Env: trialEnv}).Look(ctx, a)
+	for _, l := range now.Limits {
+		switch l.Name {
+		case "five_hour":
+			hours = l
+		case "seven_day":
+			week = l
+		}
+	}
+	return hours, week, now.Usual
 }
 
 // trial does those runs, prints what each took, and then the table. The kinds of agents go beside each
@@ -241,10 +269,20 @@ func trial(ctx context.Context, out io.Writer, q asksTrial) error {
 					continue
 				}
 				o.Model = q.models[a.Kind]
-				o = runTrial(ctx, q.temp(), a, o)
+				hours, week, usual := limits(ctx, a)
+				k := newKeeper(q.keep, o)
+				o = runTrial(ctx, q.temp(), a, o, k)
+				hoursNow, weekNow, _ := limits(ctx, a)
+				if o.Model == "" {
+					o.Model = usual
+				}
+				o.Hours, o.Week = [2]float64{hours.Used, hoursNow.Used}, [2]float64{week.Used, weekNow.Used}
 				mu.Lock()
 				took = append(took, o)
 				fmt.Fprintf(out, "%s, given back %v: %d tokens in (%d from cache), %d out, %.1f minutes%s\n", o.Kind, o.With, o.In, o.Cached, o.Out, float64(o.MS)/6e4, map[bool]string{true: "; it does not count: " + o.Fault}[o.Fault != ""])
+				if hoursNow.Name != "" {
+					fmt.Fprintf(out, "  of the 5 hours %g%% before and %g%% after%s, of the week %g%% and %g%%\n", hours.Used, hoursNow.Used, map[bool]string{true: " (others began meanwhile)"}[hours.Resets != hoursNow.Resets], week.Used, weekNow.Used)
+				}
 				err := keepOutcome(q.file, o)
 				if err == nil && o.Fault != "" {
 					err = fmt.Errorf("%s stopped, because a run does not count: %s", o.Kind, o.Fault)
@@ -300,10 +338,11 @@ func keepOutcome(file string, o outcome) error {
 }
 
 // runTrial does one run, in a folder of its own, with a server and an app of its own in this program.
-func runTrial(ctx context.Context, dir string, account agent.Account, o outcome) outcome {
+func runTrial(ctx context.Context, dir string, account agent.Account, o outcome, k *keeper) outcome {
 	begin, folder := time.Now(), filepath.Join(dir, "shop")
-	report, fault := converse(ctx, dir, folder, account, o)
+	report, fault := converse(ctx, dir, folder, account, o, k)
 	got := judge(folder)
+	k.pages(folder)
 	got.Kind, got.Model, got.With, got.Fault, got.MS = o.Kind, o.Model, o.With, fault, time.Since(begin).Milliseconds()
 	got.Back, got.In, got.Cached, got.Out = report.Shortened.AtOnce+report.Shortened.Late, report.Total.In, report.Total.Cached, report.Total.Out
 	switch s := report.Shortened; {
@@ -319,7 +358,7 @@ func runTrial(ctx context.Context, dir string, account agent.Account, o outcome)
 }
 
 // converse has the whole conversation, and gives its diagnosis and what went wrong.
-func converse(ctx context.Context, dir, folder string, account agent.Account, o outcome) (report wire.Report, fault string) {
+func converse(ctx context.Context, dir, folder string, account agent.Account, o outcome, k *keeper) (report wire.Report, fault string) {
 	for name, text := range trialData() {
 		at := filepath.Join(folder, "data", name)
 		if os.MkdirAll(filepath.Dir(at), 0o700) != nil || os.WriteFile(at, []byte(text), 0o600) != nil {
@@ -348,11 +387,12 @@ func converse(ctx context.Context, dir, folder string, account agent.Account, o 
 	}
 	home := filepath.Join(dir, "app")
 	rule := wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.No, Push: wire.No}
-	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{account}, Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{account.ID: rule}}}})
+	cfg, _ := json.Marshal(app.Config{Mode: wire.ModeAuto, Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{account}, Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{account.ID: rule},
+		Always: map[string][]string{account.ID: {kinds.Auto}}}}}) // or each command asks, and refuseAll says no
 	if os.MkdirAll(home, 0o700) != nil || os.WriteFile(filepath.Join(home, "config.json"), cfg, 0o600) != nil {
 		return report, "the app did not start"
 	}
-	host := &agent.Host{}
+	host := &agent.Host{Env: trialEnv}
 	core, err := app.Open(app.Options{Dir: home, Version: "check", Client: as("pc"), Agent: host, Sandbox: &box.Engine{Name: "workmate-asked-trial"},
 		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
 	if err != nil {
@@ -426,13 +466,19 @@ func converse(ctx context.Context, dir, folder string, account agent.Account, o 
 			return report, fmt.Sprintf("step %d was refused with %d", i+1, code)
 		}
 		sent++
+		left := ""
 		if !wait(aTurn, func() bool {
-			refuseAll(call, id)
+			if left = k.sees(refuseAll(call, id), dir); left != "" {
+				return true
+			}
 			report = wire.Report{}
 			call("GET", "/api/sessions/"+id+"/diagnostics", nil, &report)
 			return report.Count >= sent && !slices.ContainsFunc(report.Turns, func(d wire.Diagnosis) bool { return d.End == wire.EndWorking })
 		}) {
 			return report, fmt.Sprintf("step %d did not end in time", i+1)
+		}
+		if left != "" { // what comes after this ends the agent
+			return report, fmt.Sprintf("step %d was ended: it named a place outside its folder", i+1)
 		}
 		if report.Bad > 0 {
 			return report, fmt.Sprintf("step %d went wrong: %s", i+1, report.Turns[slices.IndexFunc(report.Turns, func(d wire.Diagnosis) bool { return d.End == wire.EndBad })].Why)
@@ -447,11 +493,9 @@ func converse(ctx context.Context, dir, folder string, account agent.Account, o 
 	return report, ""
 }
 
-// refuseAll says no to each question, because nobody is there. It reads only their names.
-func refuseAll(call func(method, path string, body, to any) int, id string) {
-	var r struct {
-		Events []struct{ Kind, ID string }
-	}
+// refuseAll says no to each question, because nobody is there. It gives the steps so far.
+func refuseAll(call func(method, path string, body, to any) int, id string) (steps []wire.Event) {
+	var r struct{ Events []wire.Event }
 	call("GET", "/api/sessions/"+id+"/events", nil, &r)
 	open := map[string]bool{}
 	for _, ev := range r.Events {
@@ -461,10 +505,95 @@ func refuseAll(call func(method, path string, body, to any) int, id string) {
 		case wire.Answer:
 			delete(open, ev.ID)
 		}
+		if slices.Contains([]string{wire.Tool, wire.Result, wire.Ask, wire.Compacted}, ev.Kind) {
+			steps = append(steps, ev)
+		}
 	}
 	for ask := range open {
 		call("POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": false}, nil)
 	}
+	return steps
+}
+
+// keeper looks at each step of a run once. With a folder it also keeps them there, and the pages, so
+// that a person can follow the run and check the counting. All of it is about the made-up project.
+type keeper struct {
+	dir  string // or nothing
+	seen int64
+}
+
+func newKeeper(dir string, o outcome) *keeper {
+	if dir != "" {
+		dir = filepath.Join(dir, fmt.Sprintf("%s-%v-%d", o.Kind, o.With, time.Now().UnixMilli()))
+		if os.MkdirAll(dir, 0o700) != nil {
+			dir = ""
+		}
+	}
+	return &keeper{dir: dir}
+}
+
+// sees gives the place outside the folder of the run that a step names, or nothing.
+func (k *keeper) sees(steps []wire.Event, dir string) (left string) {
+	for _, ev := range steps {
+		if ev.Seq <= k.seen {
+			continue
+		}
+		k.seen = ev.Seq
+		if k.dir != "" {
+			if f, err := os.OpenFile(filepath.Join(k.dir, "steps.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				json.NewEncoder(f).Encode(ev)
+				f.Close()
+			}
+		}
+		if ev.Kind == wire.Tool && left == "" {
+			left = outside(dir, ev.Text+"\n"+ev.Detail)
+		}
+	}
+	return left
+}
+
+// pages keeps what the agent made, and not the data, which is the same each time.
+func (k *keeper) pages(folder string) {
+	if k.dir == "" {
+		return
+	}
+	for _, name := range trialGoods {
+		if b, err := os.ReadFile(filepath.Join(folder, "pages", name+".txt")); err == nil {
+			os.WriteFile(filepath.Join(k.dir, name+".txt"), b, 0o600)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(folder, "done.txt")); err == nil {
+		os.WriteFile(filepath.Join(k.dir, "done.txt"), b, 0o600)
+	}
+}
+
+var (
+	wholePath = regexp.MustCompile(`(?i)(^|[^a-z0-9_])([a-z]:/|/[a-z]/|/(tmp|etc|home|usr|proc|mnt|var|root)(/|\b))[^\s"'<>|;,)]*`)
+	wayOut    = regexp.MustCompile(`(?i)(^|[\s"'=(/])(\.\.([/\s"')]|$)|~(/|\s|$))|\$\{?(home|env:(userprofile|homepath|appdata|localappdata|temp|tmp))\b|%(userprofile|homepath|appdata|localappdata|temp|tmp)%`)
+)
+
+// outside gives a place in the text of a step that is not in the folder of the run, dir. It goes by what
+// stands there, so it is no wall; it ends a run that does something else than it was asked.
+func outside(dir, text string) string {
+	plain := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
+	text = regexp.MustCompile(`/+`).ReplaceAllString(strings.ReplaceAll(text, `\`, "/"), "/")
+	if x := wayOut.FindString(text); x != "" {
+		return x
+	}
+	in := []string{plain(dir)}
+	if rel, err := filepath.Rel(os.TempDir(), dir); err == nil { // Git Bash has the folder for temporary files there
+		in = append(in, plain("/tmp/"+rel))
+	}
+	for _, m := range wholePath.FindAllStringSubmatchIndex(text, -1) {
+		p := plain(strings.TrimRight(text[m[4]:m[1]], ".:"))
+		if len(p) > 2 && p[0] == '/' && p[2] == '/' { // as Git Bash writes a disk
+			p = p[1:2] + ":" + p[2:]
+		}
+		if !slices.ContainsFunc(in, func(d string) bool { return p == d || strings.HasPrefix(p, d+"/") }) {
+			return p
+		}
+	}
+	return ""
 }
 
 // knowsModel looks in what the server tells first to a page.
