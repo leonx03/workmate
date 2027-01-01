@@ -49,6 +49,57 @@ func TestAStopOfALeadInATurnOfItsOwn(t *testing.T) {
 	}
 }
 
+// What its agent begins by itself after the Stop gets a Stop of its own, once for each turn, and who
+// stopped the lead stays the same. A message that waits, and that nobody stopped, lets it go on.
+func TestAStopOfWhatAStoppedLeadBegins(t *testing.T) {
+	said, done := wire.Event{Kind: wire.Text, Text: "I go on."}, wire.Event{Kind: wire.Done}
+	for _, role := range []string{wire.Lead, wire.Coordinator, ""} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Role: role}, "one", "me")
+		begins := func(what string, want int, evs ...wire.Event) {
+			t.Helper()
+			add(t, s, id, evs...)
+			s = open(t, dir)
+			for i, n := range []int{want, 0} {
+				if got, err := s.HaltOwn(id); err != nil || len(got) != n || n > 0 && got[0].By != "phone" {
+					t.Errorf("%q, %s, look %d: %+v %v", role, what, i+1, got, err)
+				}
+				s = open(t, dir)
+			}
+		}
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		if _, err := s.Halt(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		one := 0
+		if role == wire.Lead {
+			one = 1
+		}
+		begins("the turn that was stopped", 0, said)
+		begins("at rest", 0, done)
+		begins("only a subagent", 0, wire.Event{Kind: wire.Tool, ID: "1", Parent: "task", Tool: "Read"})
+		begins("a turn of its own", one, said)
+		begins("the app has that Stop", 0, wire.Event{Kind: wire.Got, ID: "stop:" + s.HaltsOwn(id)}, said)
+		begins("the next one", one, done, said)
+		if x, _ := s.Session(id); x.Halter != "phone" {
+			t.Errorf("%q: stopped by %q", role, x.Halter)
+		}
+		begins("with a message", 0, done, wrote("two"), said)
+	}
+	// Its coordinator stopped the turn, and what a person wrote before that still waits.
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Role: wire.Lead}, "one", "me")
+	add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wrote("two"))
+	if _, err := s.HaltTurn(id, wire.Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, id, done, said)
+	if got, err := s.HaltOwn(id); err != nil || len(got) != 0 {
+		t.Errorf("a message waits: %+v %v", got, err)
+	}
+}
+
 // What Workmate told a lead goes with a Stop too if no model read it yet, and then the lead did not
 // hear it. What it read, it heard.
 func TestAStopTakesBackWhatALeadWasTold(t *testing.T) {

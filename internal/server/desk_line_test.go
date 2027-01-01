@@ -683,6 +683,25 @@ func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
 		h.Live = []string{p.id} // that message is made ready
 		marks(t, p.line(h))
 	})
+	t.Run("also if the server ended before it stopped what a stopped lead began", func(t *testing.T) {
+		p := newPressing(t)
+		var err error
+		if p.id, _, err = p.srv.store.Create(wire.Session{Title: "t", Role: wire.Lead, Computer: p.pc, Folder: "/shop"}, "hi", "me"); err != nil {
+			t.Fatal(err)
+		}
+		p, _, h := p.begins(wire.Hello{Presses: true})
+		p.posts(wire.Event{Kind: wire.Done})
+		if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/stop", nil); got != 204 {
+			t.Fatal(got)
+		}
+		if _, err := p.srv.store.Append(p.id, wire.Event{Kind: wire.Text, Text: "My command has ended."}); err != nil {
+			t.Fatal(err)
+		}
+		p.again()
+		if c := p.line(h)(); c.Type != "stop" || c.Session != p.id || c.ID == "" || len(c.Only) != 0 {
+			t.Errorf("%+v", c)
+		}
+	})
 	t.Run("an older app hears it once", func(t *testing.T) {
 		p, _, h, _ := itself(t, wire.Hello{})
 		marks(t, p.line(h))
