@@ -116,6 +116,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		if me.Role != wire.Coordinator {
 			return wire.SupervisorAnswer{}, errors.New("only a coordinator works with pull requests")
 		}
+		if err := s.mayMerge(me.ID); err != nil {
+			return wire.SupervisorAnswer{}, err
+		}
 		x, _, err := s.pullOf(me, l, q)
 		if err != nil {
 			return wire.SupervisorAnswer{}, err
@@ -186,7 +189,16 @@ func hasPR(x wire.Session, q wire.SupervisorAsk) bool {
 // it asked. In a turn that its agent began by itself there is no message to stop.
 func (s *Server) wasStopped(id string) (bool, error) {
 	now, err := s.store.Session(id)
-	return err == nil && (stoppedLead(now) || len(s.store.Halting(id)) > 0), err
+	return err == nil && (now.Halter != "" || len(s.store.Halting(id)) > 0), err
+}
+
+// mayMerge refuses a merge of a session that was stopped.
+func (s *Server) mayMerge(id string) error {
+	stopped, err := s.wasStopped(id)
+	if err == nil && stopped {
+		return errors.New("this session was stopped, so nothing was merged; end your turn")
+	}
+	return err
 }
 
 // superviseMerge is pr for a lead. That has a word of its own, because an older app
@@ -195,10 +207,8 @@ func (s *Server) superviseMerge(me wire.Session, l *link, q wire.SupervisorAsk) 
 	if me.Role != wire.Lead {
 		return wire.SupervisorAnswer{}, errors.New("only a lead asks it this way")
 	}
-	if stopped, err := s.wasStopped(me.ID); err != nil {
+	if err := s.mayMerge(me.ID); err != nil {
 		return wire.SupervisorAnswer{}, err
-	} else if stopped {
-		return wire.SupervisorAnswer{}, errors.New("this session was stopped, so nothing was merged; end your turn")
 	}
 	x, over, err := s.pullOf(me, l, q)
 	if err != nil {
@@ -1438,21 +1448,27 @@ func (s *Server) tellMissed(id string) {
 // hearsAgain is for one that heard nothing any more until a person said something there. It is at work
 // with that now, and what it missed comes right behind it.
 func (s *Server) hearsAgain(x wire.Session) {
-	s.reports.Lock()
-	defer s.reports.Unlock()
-	defer s.pushHeard()
-	s.tellMissed(x.ID)
-	if l := s.linkOf(x.Computer); l != nil {
-		s.tellLandings(l)
+	if x.Role == "" {
+		return
 	}
+	func() {
+		s.reports.Lock()
+		defer s.reports.Unlock()
+		defer s.pushHeard()
+		s.tellMissed(x.ID)
+		if l := s.linkOf(x.Computer); l != nil {
+			s.tellLandings(l)
+		}
+	}()
+	s.tellHeld(x.Computer) // also what a Stop took back, and the end of a session that is deleted
 }
 
 // personAnswered looks whether an answer ended that. Was is the session just before it.
 func (s *Server) personAnswered(was wire.Session) {
-	if was.Role == "" || was.Alone < maxAlone {
+	if was.Alone < maxAlone && !stoppedByPerson(was) {
 		return
 	}
-	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone {
+	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone && now.Halter == "" {
 		s.hearsAgain(now)
 	}
 }
@@ -1669,7 +1685,7 @@ func (s *Server) tellOrHold(r ending) error {
 			return y.supervisor == r.supervisor && y.work.ID == r.work.ID && y.wait == 0 && y.about < r.about
 		})
 	}
-	if (err == errSpent || r.gone && err == errOff) && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == r.work.ID && y.about == r.about && y.wait == r.wait }) {
+	if (err == errSpent || r.gone && (err == errOff || err == errStopped)) && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == r.work.ID && y.about == r.about && y.wait == r.wait }) {
 		s.held = append(s.held, r)
 	}
 	return err
@@ -1698,6 +1714,8 @@ type ending struct {
 var (
 	errSpent = errors.New("every account of the one that leads is used up")
 	errOff   = errors.New("the computer is not linked now")
+
+	errStopped error = deaf("the user stopped it") // until somebody writes in it
 )
 
 // deaf says why a supervisor does not hear how work ended.
@@ -1718,8 +1736,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("the coordinator stopped that work") // else that would make the lead go on
 	case me.Role == wire.Lead && me.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped it") // until somebody writes in it
-	case stoppedLead(me):
-		return deaf("the user stopped it")
+	case me.Halter != "":
+		return errStopped
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
 	case l == nil:
@@ -1730,9 +1748,9 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	return nil
 }
 
-// stoppedLead reports whether somebody stopped a lead and nobody wrote in it since. It hears nothing
-// then, or it would go on by itself. What it missed comes after the next message.
-func stoppedLead(x wire.Session) bool { return x.Role == wire.Lead && x.Halter != "" }
+// stoppedByPerson reports whether a person stopped a session and nobody wrote in it since. It hears
+// nothing then, or it would go on by itself. What it missed comes after the next message.
+func stoppedByPerson(x wire.Session) bool { return x.Halter != "" && x.Halter != wire.Coordinator }
 
 // asksSupervisor is all that the app needs to ask a supervisor about work of a
 // session under it: who that is, and how its agent starts. The question shows what
@@ -1826,6 +1844,7 @@ func (s *Server) faults(computer string) {
 		return
 	}
 	s.tellLandings(l)
+	s.tellTaken(l)
 	list := s.store.List()
 	all, helps := map[string]wire.Session{}, map[string]bool{}
 	for _, x := range list {
@@ -1863,6 +1882,38 @@ func (s *Server) faults(computer string) {
 		}
 	}
 	s.tellChecks(l) // last, so that a coordinator hears of its lead what it did before
+}
+
+// tellTaken tells supervisors again what a Stop took back before a model read it, as far as nothing else
+// says it: a note, and the end of work in a session that is deleted. It needs reports.
+func (s *Server) tellTaken(l *link) {
+	for _, x := range s.store.List() {
+		if x.Computer != l.id || x.Role == "" {
+			continue
+		}
+		for _, old := range s.store.Retell(x.ID) {
+			if old.About > 0 {
+				if _, err := s.store.Session(old.From); err == nil {
+					continue // tellMissed does
+				}
+			}
+			if s.hears(x, l, x) != nil {
+				break
+			}
+			evs, err := s.write(x.ID, l, func(me wire.Session) wire.Event {
+				ev := wire.Event{From: old.From, Threads: old.Threads, About: old.About, Upto: old.Upto, Under: old.Under, Again: old.Seq}
+				if ev.Text = strings.TrimPrefix(strings.TrimPrefix(old.Text, store.FromWorkmate+" "), notSeen); old.Own && !me.Own {
+					ev.Text = "Something was told here on a local model, and a Stop took it back before the model read it. What it was does not go to an outside model. Tell the user."
+				}
+				return ev
+			})
+			if err != nil {
+				break // later, once an account has room
+			}
+			s.pushEvents(x.ID, evs)
+			s.deliver(x.ID, evs)
+		}
+	}
 }
 
 // reportWaits reports whether the end of the work of a session is still told later. If
@@ -1986,6 +2037,9 @@ func (s *Server) tell(r ending) error {
 	return nil
 }
 
+// notSeen is for a coordinator, of which the conversation does not show what Workmate tells it.
+const notSeen = "The user does not see this message. "
+
 // write chooses the account of a supervisor, and stores a message of
 // Workmate itself for it. One that is about no other session gets the name of the
 // supervisor: without a session it would pass for one of a person.
@@ -2014,12 +2068,16 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 	}
 	about := store.FromWorkmate + " "
 	if me.Role == wire.Coordinator {
-		about += "The user does not see this message. "
+		about += notSeen
 	}
 	ev := message(me)
 	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, store.NewID(), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
 	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
-	return s.store.Append(me.ID, ev)
+	evs, err := s.store.Tell(me.ID, ev)
+	if errors.Is(err, store.ErrStopped) { // just now
+		return nil, errStopped
+	}
+	return evs, err
 }
 
 // reportOf is the message to a supervisor about the end of work.

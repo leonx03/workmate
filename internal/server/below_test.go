@@ -240,7 +240,13 @@ func TestALeadThatAPersonStoppedHearsNothing(t *testing.T) {
 
 // A report that waits for the turn that is stopped does not begin the next one. The lead gets it anew
 // after a message.
-func TestAReportThatWaitedWhenALeadWasStopped(t *testing.T) {
+func TestAReportThatWaitedWhenItsSupervisorWasStopped(t *testing.T) {
+	for _, role := range []string{wire.Lead, wire.Coordinator} {
+		t.Run(role, func(t *testing.T) { reportWaitedAtAStop(t, role) })
+	}
+}
+
+func reportWaitedAtAStop(t *testing.T, role string) {
 	for what, x := range map[string]struct {
 		joins bool
 		ends  func(k *tide, lead, name string)
@@ -256,7 +262,7 @@ func TestAReportThatWaitedWhenALeadWasStopped(t *testing.T) {
 	} {
 		k := newTide(t)
 		k.lets(x.joins)
-		lead := k.gives("", wire.Lead, "d")
+		lead := k.gives("", role, "d")
 		kid := k.gives(lead, "", "d")
 		k.ends(kid)
 		name := store.CommandID(k.s.store.Pending(lead)[0])
@@ -484,7 +490,7 @@ func stoppedAtRest(t *testing.T) (p *tide, boss, lead, kid string) {
 func (p *tide) stays(what, lead, kid string) {
 	p.t.Helper()
 	for _, when := range []string{"at once", "after a new start"} {
-		if x := p.session(lead); busy(x) || x.Limit != nil || !stoppedLead(x) || len(p.reports(lead, kid)) != 0 {
+		if x := p.session(lead); busy(x) || x.Limit != nil || !stoppedByPerson(x) || len(p.reports(lead, kid)) != 0 {
 			p.t.Errorf("%s, %s: %s, waits %+v, stopped by %q, %d reports", what, when, x.State, x.Limit, x.Halter, len(p.reports(lead, kid)))
 		}
 		p.pier.again()
@@ -680,7 +686,7 @@ func TestWhatAStoppedLeadBeginsItselfIsStopped(t *testing.T) {
 			t.Errorf("%s: it is stopped again: %+v", what, list)
 		}
 		p.halted(lead)
-		if x := p.session(lead); x.State != wire.Idle || !stoppedLead(x) || x.Halter != "phone" {
+		if x := p.session(lead); x.State != wire.Idle || !stoppedByPerson(x) || x.Halter != "phone" {
 			t.Errorf("%s: %s, stopped by %q", what, x.State, x.Halter)
 		}
 	}
@@ -727,7 +733,7 @@ func TestWhatAStoppedLeadBeginsItselfIsStopped(t *testing.T) {
 	}
 }
 
-// Who was not stopped goes on by itself as before, and so does an ordinary session.
+// Who was not stopped goes on by itself as before.
 func TestWhoMayBeginATurnByItself(t *testing.T) {
 	own := wire.Event{Kind: wire.Text, Text: "My command has ended."}
 	p := newTide(t)
@@ -741,17 +747,6 @@ func TestWhoMayBeginATurnByItself(t *testing.T) {
 	p.ends(kid)
 	if n := len(p.reports(lead, kid)); n != 1 || !busy(p.session(lead)) {
 		t.Errorf("a lead that was not stopped heard %d times, %s", n, p.session(lead).State)
-	}
-	alone := p.gives("", "", "d")
-	p.must("phone", "POST", "/api/sessions/"+alone+"/stop", nil)
-	p.halted(alone)
-	if x := p.session(alone); x.Halter == "" {
-		t.Error("it was not stopped")
-	}
-	drain(p.l)
-	p.happen(alone, own)
-	if list := p.ownStops(); len(list) != 0 {
-		t.Errorf("an ordinary session: %+v", list)
 	}
 }
 

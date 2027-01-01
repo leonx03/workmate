@@ -1209,7 +1209,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && (sum.Role != "" && sum.Alone >= maxAlone || stoppedLead(sum) && sum.Halter != wire.Coordinator) {
+	if len(evs) > 0 && (sum.Alone >= maxAlone || stoppedByPerson(sum)) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1464,7 +1464,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 // stopOne is what Stop of a person does for one session.
 func (s *Server) stopOne(sum wire.Session, by string) error {
 	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
-	l, waits := s.linkOf(sum.Computer), sum.Role == wire.Lead && !busy(sum)
+	l, waits := s.linkOf(sum.Computer), !busy(sum)
 	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 && !waits {
 		return errAway
 	}
@@ -1498,29 +1498,40 @@ func (s *Server) stopOne(sum wire.Session, by string) error {
 	if err := s.halt(l, sum.ID, by); err != nil {
 		return err
 	}
-	if waits { // no end of a turn follows, and what waited for it does not come any more
+	if waits && sum.Role == wire.Lead { // no end of a turn follows, and what waited for it does not come any more
 		s.tellHeld(sum.Computer)
 		s.report(sum.ID)
 	}
 	return nil
 }
 
-// stopsOwn stops a turn that the agent of a stopped lead began by itself, for example because a command
-// in the background ended: only a message lets that lead go on. No message comes between the look and
-// the Stop, so the app never gets one before a Stop that is not about it.
+// stopsOwn stops what a stopped session does without a message, such as a turn that its agent began by
+// itself because a command in the background ended: only a message lets that session go on. No message
+// comes between the look and the Stop, so the app never gets one before a Stop that is not about it.
 func (s *Server) stopsOwn(l *link, id string) {
-	s.choosing.Lock()
-	defer s.choosing.Unlock()
-	evs, err := s.store.HaltOwn(id)
+	if x, err := s.store.Session(id); err != nil || x.Halter == "" {
+		return
+	}
+	ended, err := func() ([]wire.Event, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		evs, err := s.store.HaltOwn(id)
+		if len(evs) == 0 {
+			return nil, err
+		}
+		s.pushEvents(id, evs)
+		ended, err := s.store.SettleHere(id)
+		s.pushEvents(id, ended)
+		if l != nil && (evs[0].ID != "" || len(s.store.Halting(id)) > 0) { // else it hears of it once it is linked
+			s.stop(l, id)
+		}
+		return ended, err
+	}()
 	if err != nil {
 		log.Printf("storage: %v", err) // its next step tries again
 	}
-	if len(evs) == 0 {
-		return
-	}
-	s.pushEvents(id, evs)
-	if l != nil { // else it hears of it once it is linked
-		s.stop(l, id)
+	if len(ended) > 0 { // it takes reports, so not while choosing
+		s.report(id)
 	}
 }
 
@@ -2027,9 +2038,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
-		if live { // the server can have ended between that turn and the Stop for it
-			s.stopsOwn(l, sum.ID)
-		}
+		s.stopsOwn(l, sum.ID) // the server can have ended between what it did and the Stop for that
 		l.first.reaches(sum.ID)
 		s.deliverAgain(sum.ID)
 		s.passOrders(sum.ID)
@@ -2287,9 +2296,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
-		if x, err := s.store.Session(id); err == nil && stoppedLead(x) { // it can be stopped since the first look
-			s.stopsOwn(s.linkOf(c.id), id)
-		}
+		s.stopsOwn(s.linkOf(c.id), id)
 		if evs, err := s.store.SettleBare(id); err != nil {
 			log.Printf("storage: %v", err)
 		} else {
