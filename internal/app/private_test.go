@@ -249,11 +249,13 @@ func (p *privateTest) serve() {
 				return
 			}
 			var c wire.Command
-			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.DoPrivate {
+			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && (c.Type == wire.DoPrivate || c.Type == wire.LookPrivate) {
 				p.mu.Lock()
 				do := p.orders
 				p.mu.Unlock()
-				if do != nil {
+				if do != nil && c.Type == wire.LookPrivate { // a person deleted one
+					p.do(context.Background(), c)
+				} else if do != nil {
 					do(*c.Order)
 				}
 			}
