@@ -20,6 +20,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -466,35 +467,48 @@ func TestAnOrderWhateverStops(t *testing.T) {
 
 // A look at an account goes on until the app stops, and then its settings can still change. The
 // app has not stopped before that is on disk, or it writes in a folder that somebody else has by then.
+// Here such a look ends when the app has begun to end its agents, so after it first waited for
+// what is under way.
 func TestAnAppThatStoppedWritesNoSettings(t *testing.T) {
 	c := newChainOf(t, wire.Claude, otherAsks)
-	known := func() map[string][]string { return c.a.Config().Folders[0].Known }
-	if len(known()["c"]) > 0 {
+	a := c.a
+	known := func() []string { return a.Config().Folders[0].Known["c"] }
+	held, over := make(chan struct{}), make(chan struct{})
+	now, once := a.ends.now, sync.Once{}
+	a.ends.now = func() time.Time { // Run asks for the time between that wait and its agents
+		once.Do(func() {
+			a.setup.Lock()           // so the settings have to wait
+			a.keep(func(x *Config) { // the look of the app itself can have ended sooner
+				x.Folders = rights.Clone(x.Folders)
+				x.Folders[0].Known = nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			a.readUsage(ctx, a.Config().Accounts[0])
+			close(held)
+		})
+		return now()
+	}
+	go func() { c.stop(); close(over) }()
+	select {
+	case <-held:
+	case <-time.After(inTime):
+		t.Fatal("waited in vain: it ends its agents")
+	}
+	free := sync.OnceFunc(a.setup.Unlock)
+	defer free() // also if this fails, or the end of the test waits for the app without end
+	eventually(t, "its agents are gone", func() bool { return noAgents(a) })
+	select {
+	case <-over:
+		t.Error("it stopped, and its settings are still to be written")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if len(known()) > 0 {
 		t.Fatalf("it knows the models already: %v", known())
 	}
-	over := make(chan struct{})
-	ended := func() bool {
-		select {
-		case <-over:
-			return true
-		default:
-			return false
-		}
-	}
-	c.a.setup.Lock() // so the settings have to wait
-	go func() { c.stop(); close(over) }()
-	eventually(t, "it has settings to write", func() bool {
-		u := &c.a.works.pending
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		return ended() || noAgents(c.a) && u.n > 0
-	})
-	if ended() {
-		t.Error("it stopped, and its settings are still to be written")
-	}
-	c.a.setup.Unlock()
+	free()
 	<-over
-	if len(known()["c"]) == 0 {
+	if len(known()) == 0 {
 		t.Error("it stopped, and does not know the models yet")
 	}
 }

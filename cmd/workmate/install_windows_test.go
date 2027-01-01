@@ -115,9 +115,17 @@ func TestRemoveClearsItself(t *testing.T) {
 		t.Fatalf("it did not wait: %q", all(t, temp))
 	}
 	held[before].Close() // as Windows does when this program ends
-	for end := time.Now().Add(time.Minute); len(all(t, temp)) > 0; time.Sleep(50 * time.Millisecond) {
+	// By name: who opens it while it is being deleted gets an error, and can be in the way.
+	names := func() []os.DirEntry {
+		left, err := os.ReadDir(temp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	for end := time.Now().Add(time.Minute); len(names()) > 0; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatalf("there is still %q", all(t, temp))
+			t.Fatalf("there is still %q", names())
 		}
 	}
 }

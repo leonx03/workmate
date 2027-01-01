@@ -111,7 +111,8 @@ func TestAimIsKeptAndStaysHere(t *testing.T) {
 	c.a.aimAll() // the same ones again
 	eventually(t, "both are tested", func() bool {
 		x, _ := c.a.accountOf("o")
-		return len(x.Aims) == 2
+		busy := func(m map[string]any) bool { return m["busy"] == true } // for a moment more: who asks then gets that test
+		return len(x.Aims) == 2 && !slices.ContainsFunc(c.a.aimState(), busy)
 	})
 	if p.asked.Load() != 2 || p.most.Load() != 1 {
 		t.Errorf("%d questions, %d at once", p.asked.Load(), p.most.Load())
