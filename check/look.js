@@ -226,6 +226,19 @@ const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}],
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const CARDGONE = 'nobody clicked the card in time, so the step was not done';
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
+// A step that waits for a yes, and a text with all that has to be seen in it: many lines, a long one, and a sign that turns what follows.
+const cardOf = (more, id) => using('review', {wait: 41, asks: true, ...more}, id);
+const CARDTEXT = ['Dear baker,', '', ...Array.from({length: 36}, (_, i) => `${i + 1}. Two breads and one cake for day ${i + 1}`), 'a-line-without-a-single-space-that-does-not-fit-on-a-phone-and-goes-on-and-on', 'What \u202eturns, and <b>what</b> looks like a page', 'This is the last line'].join('\n');
+const cardKey = (p, name) => p.locator('.desk .ops').getByRole('button', {name, exact: true});
+const cardKeys = async p => { // all of them on the screen, with room for a thumb
+  const keys = await p.locator('.desk .ops:not(.big) button').allTextContents(); if (keys.filter(k => k !== 'Full screen').join() !== 'Approve this step,Skip this step') throw new Error('its buttons are ' + keys);
+  for (const [name, key] of [['Approve this step', cardKey(p, 'Approve this step')], ['Skip this step', cardKey(p, 'Skip this step')], ['Stop', p.getByRole('button', {name: 'Stop using the desktop'})]]) { const b = await key.evaluate(e => { const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return {in: r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && e.contains(at), h: r.height} }); if (!b.in || b.h < 44) throw new Error(`${name} cannot be reached: ${JSON.stringify(b)}`) }
+};
+const cardWhole = async p => { // the end of the text can be read with the buttons in sight
+  const t = p.locator('.desk pre'); await t.waitFor(); await cardKeys(p); if (await t.evaluate(e => e.scrollTop)) throw new Error('it begins halfway');
+  await t.evaluate(e => { e.scrollTop = e.scrollHeight }); const end = await t.evaluate(e => { const r = document.createRange(); r.selectNodeContents(e); const l = [...r.getClientRects()].at(-1), b = e.getBoundingClientRect(); return {in: l.bottom <= b.bottom + 1 && l.top >= b.top - 1 && b.bottom <= innerHeight, wide: e.scrollWidth <= e.clientWidth, high: b.height} });
+  if (!end.in || !end.wide || end.high < 50) throw new Error('its end cannot be read: ' + JSON.stringify(end)); await cardKeys(p); await t.evaluate(e => { e.scrollTop = 0 });
+};
 const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
 // The same question, with the rest of the session as a choice. An older app does not offer that.
 const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
@@ -2785,6 +2798,7 @@ const states = {
   }},
   'below-desk': {...below([], d => { using('review')(d) }), act: async p => {
     await saysBelow(p, 'Its desktop waits for you', 'DeskDive wants a click on desktop itself'); await keysIn(card(p), 'Open the thread'); await wantsSay(p, '1 waits for you | Look at the slow start page | Answer');
+    await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, press: 'Enter', wait: 5}})); await saysBelow(p, 'Press Enter in Text Editor?'); await keysIn(card(p), 'Open the thread');
     await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, state: 'live'}})); await saysBelow(p, '○ Its desktop does not wait any more'); await wantsSay(p, '');
     await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, state: 'stuck'}})); await saysBelow(p, 'It does not get further'); if (await p.locator('#log .askq').count() !== 1) throw new Error('the old one still stands there');
   }},
@@ -4160,7 +4174,7 @@ const states = {
   }},
   'stop-below-old-server': {...led(), act: async p => { await pressStop(p, {old: true}); await pressBox(p, 'All 3'); await asksThis(p, 'Only this thread was stopped', 'Close'); await says(p, 'dialog[open]', 'older', 'Look at the slow start page', 'Write a file hello.txt'); if (/not be reached/.test(await p.locator('dialog[open]').textContent())) throw new Error('it blames the computer') }},
   'stop-below-fails': {...led(), act: async p => {
-    await pressStop(p, {no: {stop: [409, 'this computer is not reachable']}}); await pressBox(p, 'All 3'); await says(p, 'dialog[open] [role=alert]', 'Nothing was stopped. This computer is not reachable.'); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
+    await pressStop(p, {no: {stop: [409, 'this computer is not reachable']}}); await pressBox(p, 'All 3'); await says_(p, 'Nothing was stopped. This computer is not reachable.'); await asksThis(p, 'Stop the 2 sessions below too?', 'All 3', 'Only this one', 'Cancel');
     await p.evaluate(() => { takes.no.stop = [500, 'the disk is full'] }); await pressBox(p, 'All 3'); await p.locator('dialog[open] [role=alert]', {hasText: 'It is not known whether all of them were stopped. The disk is full.'}).waitFor();
   }},
   'stop-below-many': {...led({}, {}, 14), act: async p => { await pressStop(p); await asksThis(p, 'Stop the 14 sessions below too?', 'All 15', 'Only this one', 'Cancel'); await says(p, 'dialog[open]', '11 more') }},
@@ -6690,7 +6704,37 @@ const states = {
   'desk-back-card': {at: 's/s3', both: true, data: using('paused', {itself: true, wait: 6, card: true, now: CARDGONE, back: 1, left: 9000}), talk: deskTalk, act: async p => { await says(p, '.desk', 'Goes on in', 'so it goes on without that step'); await byItself(p) }},
   'desk-full-back': {at: 's/s3', on: 'phone', data: using('paused', {itself: true, wait: 6, back: 1, left: 9000}), talk: deskTalk, act: async p => { await inFull(p); await says(p, '.desk', 'Goes on in') }},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
-  'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
+  'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk, act: p => says(p, '.desk', 'DeskDive wants a click on desktop itself')}, // where nothing notices a person, or with an older app
+  // A step that waits for a yes: the picture, the whole step and the buttons, on a phone and in the window there.
+  'desk-card-key': {at: 's/s3', both: true, data: cardOf({press: 'Enter'}), talk: deskTalk, act: async (p, on) => {
+    await says(p, '.desk', 'Press Enter in Text Editor?', 'A yes is for this one step. Nothing else happens until you answer.'); await says(p, '.now:not(.below)', 'Waits for you', 'Press Enter in Text Editor?'); await cardKeys(p);
+    if (on === 'phone') await seen(p); else if (await p.locator('.desk img').isVisible()) throw new Error('the window shows its own screen'); if (await p.locator('.desk pre').isVisible()) throw new Error('there is a text');
+    for (const [name, word] of [['Approve this step', 'approve'], ['Skip this step', 'skip']]) { const sent = await wideSends(p, cardKey(p, name)); if (!/^\/api\/sessions\/s3\/desk /.test(sent) || !sent.includes(`{"do":"${word}","wait":41}`)) throw new Error('sent: ' + sent) }
+  }},
+  'desk-card-text': {at: 's/s3', both: true, data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async (p, on) => { if (on === 'phone') await seen(p); await says(p, '.desk', 'Type this in Text Editor?', `This is all of it: ${[...CARDTEXT].length} characters on 41 lines.`, 'U+202E'); await cardWhole(p) }},
+  // A Tab goes to the next field, so it has a sign as a line break has. What shows nothing or turns text shows by its number.
+  'desk-card-tab': {at: 's/s3', both: true, data: cardOf({type: 'Mill Lane 4\t12 breads\t\tpaid\nNo\u00a0space, \u2800blank, \u2067turned and \u21e5 typed\n'}), talk: deskTalk, act: async (p, on) => {
+    if (on === 'phone') await seen(p); await says(p, '.desk', 'Type this in Text Editor?', 'characters on 3 lines.', 'No U+00A0 space', 'U+2800 blank', 'U+2067 turned', 'U+21E5 typed');
+    const signs = await p.locator('.desk pre i').allTextContents(); if (signs.join('') !== '⇥⇥⇥↵↵') throw new Error('the signs are ' + signs); await cardWhole(p);
+  }},
+  // One line without an end, of the longest that a step can have, and a name that does not fit either.
+  'desk-card-text-long': {at: 's/s3', both: true, data: cardOf({type: 'x'.repeat(1499) + '\n', program: 'A program with a really long name for a title of a window'}), talk: deskTalk, act: cardWhole},
+  'desk-card-full': {at: 's/s3', on: 'phone', data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async p => { await inFull(p); await onlyScreen(p); await cardWhole(p); if (await p.locator('.desk img').evaluate(i => i.offsetHeight < 120)) throw new Error('no picture is left') }},
+  'desk-card-full-small': {at: 's/s3', on: 'phone', width: 360, height: 560, data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async p => { await inFull(p); await cardWhole(p) }},
+  'desk-card-full-wide': {at: 's/s3', on: 'phone', width: 844, height: 390, data: cardOf({type: CARDTEXT}), talk: deskTalk, act: async p => { await inFull(p); await cardWhole(p) }},
+  // The hands are off the mouse meanwhile, so the window takes other answers too. That of another computer takes none.
+  'desk-card-window': {at: 's/s3', on: 'window', data: cardOf({press: 'Ctrl+W'}), talk: deskTalk, act: async p => { await says(p, '.desk', 'Press Ctrl+W in Text Editor?'); await cardKeys(p); if (await p.evaluate(() => deskHeld())) throw new Error('it says that a session uses the mouse') }},
+  'desk-card-window-ask': {at: 's/s1', on: 'window', data: cardOf({press: 'Enter'}), talk: asks(), act: async p => { await p.getByRole('button', {name: 'Approve', exact: true}).waitFor(); await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, state: 'live', press: undefined}})); await p.getByText('Approve it on your phone').waitFor(); if (await p.getByRole('button', {name: 'Approve', exact: true}).count()) throw new Error('the window approves while an agent has the mouse') }},
+  'desk-card-window-far': {at: 's/s7', on: 'window', data: cardOf({type: CARDTEXT}, 's7'), talk: deskTalk, act: async p => { await says(p, '.desk', 'Type this in Text Editor?', 'You can approve it on a phone, or in the Workmate window on laptop.'); if (await p.locator('.desk button').count()) throw new Error('a computer that runs agents approves it') }},
+  'desk-card-alone': {app: true, both: true, at: 's/s3', data: onlyHere(cardOf({press: 'Delete'})), talk: deskTalk, act: async p => { await says(p, '.desk', 'Press Delete in Text Editor?'); await cardKeys(p); await noServer(p) }},
+  // It got a yes and was not done, because the window was another one by then.
+  'desk-card-changed': {at: 's/s3', both: true, data: using('live', {missed: true, now: 'look at the screen again'}), talk: deskTalk, act: async (p, on) => { if (on === 'phone') await seen(p); await says(p, '.desk', 'The step with your yes was not done, because the window was not as you saw it any more. The agent looks again.'); if (await cardKey(p, 'Approve this step').count()) throw new Error('it can be approved') }},
+  // A yes is sent once. The next step has a number of its own, and if nothing comes of the yes the page says so.
+  'desk-card-silent': {at: 's/s3', both: true, data: cardOf({press: 'Enter'}), talk: deskTalk, act: async p => {
+    await p.evaluate(() => { const was = window.fetch; window.fetch = (at, o) => (o?.method || 'GET') === 'GET' ? was(at, o) : Promise.resolve(new Response(null, {status: 204})) });
+    await cardKey(p, 'Approve this step').click(); if (await cardKey(p, 'Approve this step').isEnabled()) throw new Error('it can be pressed twice'); await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, state: 'live', press: undefined}})); await p.locator('.desk > b', {hasText: 'Looks at the screen'}).waitFor();
+    await p.evaluate(() => on.desk({session: 's3', desk: {...state.desktops.s3, state: 'review', type: 'one\ntwo', wait: 42}})); await cardKey(p, 'Approve this step').click(); await p.locator('#note').getByText('did not answer, and this step still waits. Press it once more.').waitFor({timeout: 15000}); await cardKeys(p);
+  }},
   // What somebody pressed did not arrive yet. The line goes away as soon as it does.
   'desk-unheard': {at: 's/s3', both: true, data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => {
     const late = p.getByRole('status').filter({hasText: 'desktop does not answer. Stop did not arrive yet, and goes on trying.'}), now = unheard => p.evaluate(unheard => on.desk({session: 's3', desk: {...state.desktops.s3, unheard}}), unheard);

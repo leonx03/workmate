@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,11 @@ func (h *oneHands) Do(ctx context.Context, s desk.Step) error {
 	return h.DeskDriver.Do(ctx, s)
 }
 
+// Pixels gives a window in which nothing moves.
+func (h *oneHands) Pixels(_ context.Context, part desk.Rect, each func([]byte) error) error {
+	return each(make([]byte, part.Width*part.Height*4))
+}
+
 // nobody is at the computer.
 type nobody struct{ twice chan struct{} }
 
@@ -114,7 +120,8 @@ func (d *oneDriver) Do(ctx context.Context, s desk.Step) error {
 
 // TestDeskTurn lets the real agents work on a made-up desktop: one question,
 // then ten steps in one call without another one, and nothing in the next turn.
-// Then a person watches in a real browser, and stops it.
+// Then a person watches in a real browser, and stops it. In the next turn they approve a step that
+// waits for a yes there, and skip another one.
 func TestDeskTurn(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	r := &room{t: t, folder: filepath.Join(home, "work")}
@@ -201,6 +208,18 @@ func TestDeskTurn(t *testing.T) {
 		t.Error("nothing closed")
 	}
 
+	before := pc.did()
+	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"name"},{"do":"key","keys":["enter"]},{"do":"type","text":"one\ntwo"}]}`, "card").CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.mu.Lock()
+	if did := pc.steps[before:]; len(did) != 2 || did[0].Text != "name" || !slices.Equal(did[1].Keys, []string{"enter"}) {
+		t.Errorf("with one yes and one Skip it did %+v", did)
+	}
+	pc.mu.Unlock()
+
 	// Where its commands go on by themselves, one yes counts for each next turn.
 	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
 		r.set("own", what, wire.Yes)
@@ -208,7 +227,7 @@ func TestDeskTurn(t *testing.T) {
 	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: "own", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
-	before := pc.did()
+	before = pc.did()
 	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+" then: call: use_desktop "+string(act), "wide").CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {

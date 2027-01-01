@@ -1501,9 +1501,13 @@ const (
 	UseDesk    = "desk"
 	DeskStop   = "stop"
 	DeskResume = "resume" // after a person used the mouse
-	DeskSkip   = "skip"   // the step that waits for a click at the computer
+	DeskSkip   = "skip"   // the step that waits for a yes
 	DeskTake   = "take"   // from the session that has it now
 	DeskAll    = "all"    // gives what ThisComputer gives, before there is a question; it is sent once, and never kept
+
+	// DeskApprove lets the one step happen that waits with DeskReview. About has to be the Wait
+	// that the person saw. It is sent once, and never kept.
+	DeskApprove = "approve"
 )
 
 // DeskTool is the Tool of the question about the desktop, and DeskUse that of
@@ -1538,6 +1542,9 @@ type Desktop struct {
 	Shot    int64  `json:"shot,omitempty"`   // number of the last picture; the server gives it
 	Run     int64  `json:"run,omitempty"`    // number of this use, higher than of the one before; an older app gives none
 	Wide    bool   `json:"wide,omitempty"`   // the session may use every program that Workmate allows, see ThisComputer
+	Press   string `json:"press,omitempty"`  // with DeskReview: the keys that wait for a yes, such as Ctrl+W
+	Type    string `json:"type,omitempty"`   // with DeskReview: all of the text that waits for one
+	Missed  bool   `json:"missed,omitempty"` // the last step got a yes and was not done, because the window was another one by then, or looked different
 
 	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }
@@ -1547,7 +1554,7 @@ const (
 	DeskLive   = "live"
 	DeskPaused = "paused" // a person uses the mouse or keyboard, or may have taken over
 	DeskStuck  = "stuck"  // the last steps changed nothing
-	DeskReview = "review" // DeskDive wants a click at the computer itself
+	DeskReview = "review" // a step waits for a yes, see DeskApprove; without Press and Type it is DeskDive that wants a click at the computer itself
 	DeskTaken  = "taken"  // by another session
 	DeskOver   = "over"   // the time
 	DeskEnded  = "ended"  // by a person

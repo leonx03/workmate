@@ -1,6 +1,7 @@
 // Package desk lets a model see the screen of a computer and use its mouse and
-// keyboard. DeskDive does that work; this package fetches it, talks to it, and
-// knows in which program a step lands. Who may do what is up to package app.
+// keyboard. Two drivers can do that work: Hands, which is part of Workmate, and
+// DeskDive, a program of somebody else that this package fetches and talks to.
+// It also knows in which program a step lands. Who may do what is up to package app.
 package desk
 
 import (
@@ -17,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +51,12 @@ type Rect struct {
 // Holds reports whether a point is in the part.
 func (r Rect) Holds(x, y int) bool {
 	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
+}
+
+// Both is the part that is in two of them.
+func (r Rect) Both(o Rect) Rect {
+	x, y := max(r.X, o.X), max(r.Y, o.Y)
+	return Rect{x, y, max(min(r.X+r.Width, o.X+o.Width)-x, 0), max(min(r.Y+r.Height, o.Y+o.Height)-y, 0)}
 }
 
 // Picture is what is on one screen.
@@ -88,13 +94,6 @@ type Step struct {
 	Delta    int // of a scroll: how many notches up; below zero is down
 	Text     string
 	Keys     []string // that go down together
-}
-
-// Same reports whether two steps do the same.
-func (s Step) Same(x Step) bool {
-	keys := slices.EqualFunc(s.Keys, x.Keys, strings.EqualFold)
-	s.Keys, x.Keys = nil, nil
-	return keys && reflect.DeepEqual(s, x)
 }
 
 // States in which DeskDive does nothing.

@@ -162,12 +162,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		// counts while there is no server. That hears it from the app.
 		if m := wordPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
-			var q struct{ Do string }
+			var q struct {
+				Do   string
+				Wait int64
+			}
 			if err != nil || json.Unmarshal(b, &q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
 				return
 			}
-			if q.Do == wire.DeskAll && a.guarded() {
+			if (q.Do == wire.DeskAll || q.Do == wire.DeskApprove) && a.guarded() {
 				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
 				return
 			}
@@ -177,6 +180,15 @@ func (a *App) Window(d Desktop) http.Handler {
 				return
 			} else if here && q.Do == wire.DeskAll {
 				if err := a.letAll(m[1]); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// While a step waits for a yes the mouse and keyboard are free, so that comes from a person.
+			if here := a.works.get(m[1]).Account != ""; here && (q.Do == wire.DeskApprove || q.Do == wire.DeskSkip) {
+				if err := a.answersStep(m[1], q.Do, q.Wait, true); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}

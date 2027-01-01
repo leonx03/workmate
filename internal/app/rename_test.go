@@ -1406,7 +1406,8 @@ func TestANarrowingInAMove(t *testing.T) {
 				}
 			}
 			code, out := x.moves()
-			if code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && step == "held" && out.More) { // it came just before the last look
+			// It came just before the last look, or between what a person saw and the press.
+			if early := step == "before" || step == "held"; code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && early && out.More) {
 				x.is(x.from, x.to)
 				code, out = x.moves()
 			}

@@ -15,7 +15,7 @@ import (
 const (
 	haltAsked     = "question"    // for a yes, before it begins
 	haltTaken     = "taken"       // another session has the desktop, or took it over
-	haltCard      = "card"        // for a click at the computer
+	haltCard      = "card"        // for a yes to a step
 	haltExpired   = "expired"     // nobody clicked there in time
 	haltCalledOff = "called-off"  // DeskDive ended the step that waited there
 	haltPerson    = "person"      // somebody used the mouse or keyboard

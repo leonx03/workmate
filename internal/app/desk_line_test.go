@@ -883,7 +883,7 @@ func TestALateStopAndAYes(t *testing.T) {
 // still ends it.
 func TestABigMessageAfterABreak(t *testing.T) {
 	was := deskLone
-	deskLone = 500 * time.Millisecond
+	deskLone = 5 * time.Second // the task rightly ends if another line takes longer than this to begin
 	t.Cleanup(func() { deskLone = was })
 	lateAfter(t, 500*time.Millisecond)
 	for name, over := range map[string]bool{"the mark comes": false, "the time is over": true} {
@@ -897,8 +897,13 @@ func TestABigMessageAfterABreak(t *testing.T) {
 			l.hangs()()
 			soon(t, "another line", func() bool { m, _ := l.last(); return m == n+1 })
 			out := l.key(1)
-			from, end := l.beats.Load(), time.Now().Add(3*deskLone)
-			soon(t, "some time passes", func() bool { return l.beats.Load() >= from+10 && time.Now().After(end) })
+			from, end := l.beats.Load(), time.Now().Add(deskLone+time.Second)
+			soon(t, "some time passes", func() bool {
+				if l.app.desks.of(l.id) != task {
+					t.Fatalf("the task ended: %v", l.app.whyEnded(task))
+				}
+				return l.beats.Load() >= from+10 && time.Now().After(end)
+			})
 			if m, _ := l.last(); m != n+1 || l.app.desks.of(l.id) != task || !l.app.alone(task) {
 				t.Fatalf("%d lines, and before %d; alone %v, %v", m, n, l.app.alone(task), l.app.whyEnded(task))
 			}

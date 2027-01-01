@@ -23,11 +23,14 @@ type madeUpWindows struct {
 	down   bool
 	locked error
 	taken  bool
-	takes  int             // of the next call, if it is not all; -1 for none
-	each   func(calls int) // after each call
-	shows  func() []byte   // on the screen
-	shots  [][2]int        // sizes that were asked for
-	last   time.Time       // that a person was there
+	takes  int                   // of the next call, if it is not all; -1 for none
+	each   func(calls int)       // after each call
+	shows  func() []byte         // on the screen
+	shots  [][2]int              // sizes that were asked for
+	last   time.Time             // that a person was there
+	at     func(x, y int) Window // if it is not the one in front
+	strips []Rect                // that were read
+	paints func(part Rect, strip []byte)
 }
 
 var paperOpen = Window{ID: 7, Program: Program{Path: `C:\Apps\Notes.exe`}, Bounds: Rect{X: 100, Y: 100, Width: 400, Height: 300}}
@@ -42,8 +45,13 @@ func (m *madeUpWindows) Front() (Window, error) {
 	defer m.mu.Unlock()
 	return m.front, nil
 }
-func (m *madeUpWindows) At(int, int) (Window, error) {
-	return m.Front()
+func (m *madeUpWindows) At(x, y int) (w Window, err error) {
+	m.set(func() {
+		if w = m.front; m.at != nil {
+			w = m.at(x, y)
+		}
+	})
+	return w, nil
 }
 func (m *madeUpWindows) Screen(x, _ int, known bool) (Rect, error) {
 	if known && x < 0 {
@@ -59,6 +67,15 @@ func (m *madeUpWindows) Shot(_ Rect, w, h int) (b []byte, err error) {
 		}
 	})
 	return b, nil
+}
+func (m *madeUpWindows) Raw(part Rect, each func([]byte) error) error {
+	strip := make([]byte, part.Width*part.Height*4)
+	m.set(func() {
+		if m.strips = append(m.strips, part); m.paints != nil {
+			m.paints(part, strip)
+		}
+	})
+	return each(strip)
 }
 func (m *madeUpWindows) Key(name string) ([]uint16, bool) {
 	known := map[string][]uint16{"ctrl": {0x11}, "shift": {0x10}, "alt": {0x12}, "enter": {enterKey}, "s": {'S'}, "S": {0x10, 'S'}, "f4": {0x73}, "delete": {0x2e}}
@@ -327,6 +344,68 @@ func TestHands(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("a drag that goes wrong is called off", func(t *testing.T) {
+		escape := []input{{kind: strikes, code: 0x1b}, {kind: strikes, code: 0x1b, up: true}}
+		back := []input{{kind: moves, x: 150, y: 150}, {kind: clicks, name: "left", up: true}}
+		for name, x := range map[string]struct {
+			do   func(m *madeUpWindows)
+			want []input
+		}{
+			"a person":           {func(m *madeUpWindows) { m.last = time.Now() }, back},
+			"a window over all":  {func(m *madeUpWindows) { m.front = other }, back}, // Escape would be for that one
+			"a window elsewhere": {func(m *madeUpWindows) { m.front, m.at = other, func(int, int) Window { return paperOpen } }, back},
+			// Escape goes to the window that is dragged in.
+			"a window over the start that has no keys": {func(m *madeUpWindows) {
+				m.last, m.at = time.Now(), func(int, int) Window { return other }
+			}, append(slices.Clone(escape), back...)},
+			// And else it ends at the place nearest to the start that is still of that window.
+			"a window over the start": {func(m *madeUpWindows) {
+				m.front, m.at = other, func(x, _ int) Window {
+					if x < 155 {
+						return other
+					}
+					return paperOpen
+				}
+			}, []input{{kind: moves, x: 159, y: 153}, {kind: clicks, name: "left", up: true}}},
+		} {
+			for _, halfway := range []int{3, 5, 2 + dragParts} { // the last one is at the end, before the button comes up
+				if halfway > 5 && (name == "a window elsewhere" || name == "a window over the start") {
+					continue // it ends in its own window then, so all is well
+				}
+				m, h := madeUpHands(t, nil)
+				time.Sleep(time.Millisecond)
+				m.each = func(n int) {
+					if n == halfway {
+						m.set(func() { x.do(m) })
+					}
+				}
+				err := h.Do(t.Context(), drag)
+				if last := m.sent[len(m.sent)-1]; err == nil || len(m.sent) != halfway+1 || !slices.Equal(last, x.want) {
+					t.Errorf("%s at %d: %v, and it ends with %v", name, halfway, err, last)
+				}
+				h.Close()
+			}
+		}
+	})
+
+	t.Run("a touch at the moment that it begins", func(t *testing.T) {
+		m, h := madeUpHands(t, nil)
+		for at, want := range map[time.Duration]string{-1: "running", 0: Paused, 1: Paused} {
+			m.set(func() { m.last = h.from.Add(at) })
+			if state, err := h.State(t.Context()); state != want || err != nil {
+				t.Errorf("%v later: %s %v", at, state, err)
+			}
+		}
+	})
+
+	t.Run("swapped buttons", func(t *testing.T) {
+		for name, other := range map[string]string{"left": "right", "right": "left", "middle": "middle"} {
+			if side(name, false) != name || side(name, true) != other {
+				t.Errorf("%s: %s, and swapped %s", name, side(name, false), side(name, true))
+			}
+		}
+	})
 
 	t.Run("no input after Close", func(t *testing.T) {
 		m, h := madeUpHands(t, nil)
