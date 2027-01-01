@@ -352,10 +352,7 @@ func TestAToolWaitsAlsoIfAMoveStops(t *testing.T) {
 // named waits until nothing of a move is left.
 func (x namedTwice) named() {
 	x.t.Helper()
-	eventually(x.t, "nothing waits any more", func() bool {
-		_, is := x.app.moves.get()
-		return !is && x.app.LinkState() == Linked
-	})
+	movesRest(x.t, x.app)
 }
 
 // A rename that does not come through changes nothing for the tool.
