@@ -36,7 +36,7 @@ func (s *session) isPure(msg wire.Event) bool {
 		return false
 	}
 	switch {
-	case msg.Kind == wire.Compact || msg.Cut != "" && s.cut == nil: // it goes on with what was there
+	case msg.Kind == wire.Compact || msg.Pressed == wire.PressedTool || msg.Cut != "" && s.cut == nil: // it goes on with what was there
 		return s.itselfPure()
 	case msg.Cut != "": // and it finishes what ended on a limit before that too
 		return s.cut.pure && !slices.ContainsFunc(s.cut.prior, func(p *begun) bool { return !p.pure })

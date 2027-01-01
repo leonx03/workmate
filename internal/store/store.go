@@ -46,7 +46,8 @@ type session struct {
 		was, src string // the name before this one, and the step that brought this one
 		n        int64
 	}
-	turns    int // messages the agent took and did not finish
+	old      struct{ waits, left string } // the conversation that a message with Anew leaves, and the one that was left
+	turns    int                          // messages the agent took and did not finish
 	asks     map[string]wire.Event
 	once     map[string]bool // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending  []wire.Event    // messages and answers the computer did not confirm
@@ -359,9 +360,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.turnsTo(ev)
 		}
 		if ev.Cut == "" {
-			s.counts(ev.Seq, ev.From == "")
+			s.counts(ev.Seq, ev.From == "" && ev.Pressed != wire.PressedTool)
 		}
-		if ev.Cut == "" && !ev.ByWorkmate() && !ev.OfState() {
+		if ev.Cut == "" && !ev.ByWorkmate() && !ev.OfState() && ev.Pressed != wire.PressedTool {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
 			}
@@ -412,6 +413,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 		s.sum.Archived = false // who goes on with it, wants to see it
+		if ev.Anew {
+			s.old.waits = s.agent
+		}
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		if s.sum.Archived = ev.OK; ev.OK {
@@ -541,6 +545,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 				}
 				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() && !p.OfState() {
 					s.sum.Halter = "" // somebody wrote this before it was stopped, and it goes on with it
+				}
+				if p.Anew && ev.OK && s.agent == s.old.waits { // from here on nobody goes back to that conversation
+					s.old.left = s.agent
 				}
 				s.begin(p, ev.OK)
 				s.now.unsure = halted && !knows && first
@@ -1296,6 +1303,15 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 		buf.WriteByte('\n')
 		sizes = append(sizes, int64(len(line))+1)
 		out = append(out, ev)
+		if on := s.turnedOn(ev); on != nil {
+			if line, err = json.Marshal(on); err != nil {
+				return nil, err
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			sizes = append(sizes, int64(len(line))+1)
+			out = append(out, *on)
+		}
 		for _, old := range s.forOlder(ev, dealt) {
 			if line, err = json.Marshal(old); err != nil {
 				return nil, err
@@ -1903,7 +1919,7 @@ func (s *Store) Conversation(id, account string) string {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if ses.agentOf != account {
+	if ses.agentOf != account || ses.agent == ses.old.left {
 		return ""
 	}
 	return ses.agent

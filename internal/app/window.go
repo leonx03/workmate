@@ -105,6 +105,10 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
 				return
 			}
+			if q.OK && a.isCard(m[1], q.ID) {
+				http.Error(w, errCardHow.Error(), http.StatusBadRequest)
+				return
+			}
 			if q.Keep == "" && a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
 				return

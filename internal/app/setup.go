@@ -610,6 +610,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 			return unsaved{err}
 		}
 	}
+	if err := a.toolsStay(now, old.Accounts); err != nil {
+		return unsaved{err}
+	}
 	wasFree := a.apartFree()
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
@@ -1125,6 +1128,8 @@ func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply
 		return said(a.push(session, w, input))
 	case deskTool.Name:
 		return a.useDesk(session, w, input)
+	case askTool.Name:
+		return said(a.askForTool(session, w, input))
 	case "read_note":
 		return said(a.readNote(session, w, input))
 	case "propose_note":

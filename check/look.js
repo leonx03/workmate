@@ -1935,6 +1935,16 @@ const toolIs = (is, want, what) => { if (JSON.stringify(is) !== JSON.stringify(w
 const T1 = {seen: 3, knows: 2, name: 'Notes', computers: ['c1'], direct: [], folders: ['work/clients/webshop'], not: [], who: TOOLS[0].who, actions: {search: 'once', add: 'each', share: 'off', remove: 'off'}};
 // toolAdds fills in a service and sends it. What the computer does then is does, in the page.
 const toolAdds = async (p, does) => { await p.evaluate(does => { window.toolDoes = eval(does) }, String(does)); await p.getByLabel('Address of the MCP server').fill('https://mcp.example.com/mcp'); await p.getByLabel('Name in Workmate').fill('Notes'); await toolPress(p, 'Go on') };
+// wantCard is the card of a tool that an agent asks for, as the app makes it, and wantsTool a session that waits with it.
+const wantCard = more => ({is: 'need', tool: 't1', name: 'Notes', said: 'notes', why: 'Look up what you wrote about the order button', named: 'yes', computer: 'desktop', folder: 'work/clients/webshop', account: 'personal', model: 'claude-m1', stops: ['folder'], just: true, more: true, does: [{group: 'reads', use: 'once', names: ['Search notes']}, {group: 'changes', use: 'each', names: ['Add a note']}], sum: 'one', ...more});
+const noneCard = more => ({is: 'none', name: 'Gmail', said: 'Gmail', why: 'Read the mail about the order button', named: 'yes', computer: 'desktop', folder: 'work/clients/webshop', account: 'personal', model: 'claude-m1', sum: 'none', ...more});
+const wantAsk = c => ({tool: 'Ask for a tool', text: c.said, here: true, card: c});
+const wantTalk = (c, id = 'q2') => [['user', {text: 'Look in my notes what I wrote about the order button.'}], ['ask', {id, ...wantAsk(c)}]];
+const wantsTool = (c, tools = TOOLS) => d => { withTools({tools: clone(tools)})(d); d.state.tools = 4; d.toolCard = c; d.toolLine = {tools: []}; Object.assign(d.state.sessions[0], {title: 'The order button', state: 'asking', prs: []}) };
+const heldHere = d => using('live')(d);
+const wantKeys = async (box, ...want) => { const is = await box.getByRole('button').allInnerTexts(); if (is.join() !== want.join()) throw new Error(`the card has the buttons ${is.join()}, not ${want.join()}`) };
+const LINE = [{id: 't1', name: 'Notes', on: true, sure: true, seq: 3}, {id: 't2', name: 'Issues', on: true, just: true, sure: true, seq: 2}, {id: 't3', name: 'Drawings', on: false, sure: true, seq: 5, stops: ['folder', 'who']}, {id: 't4', name: 'Calendar', on: false, sure: true, seq: 5, stops: ['signed-out']}];
+const withLine = (tools = LINE) => d => { withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; d.toolLine = {tools}; Object.assign(d.state.sessions[0], {title: 'The order button', state: 'idle', prs: []}) };
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
@@ -7104,7 +7114,7 @@ const states = {
     toolIs(await toolSaid(p), {seen: 2, knows: 2, name: 'Issues', computers: ['c1'], direct: [], folders: ['work'], not: [], who: [{kind: 'claude', name: 'personal', models: ['claude-m1']}], actions: {search: 'once', read: 'once', close: 'each', say: 'off'}}, 'the first choice');
   }},
   'tools-one': {at: 'tool/t1', both: true, height: 1100, width: 1000, data: withTools({tools: clone(TOOLS)}), act: async (p, on) => {
-    await says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Computers desktop', 'Folders webshop', 'Who Opus 5.6 and GPT-A', 'Place only in the sandbox', 'reading: asks once per session · making and changing: asks each time · sending: off · deleting: off', 'A conversation of Codex that already runs does not get the tool.', 'desktop: is added');
+    await says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Computers desktop', 'Folders webshop', 'Who Opus 5.6 and GPT-A', 'Place only in the sandbox', 'reading: asks once per session · making and changing: asks each time · sending: off · deleting: off', 'A conversation of Codex that already runs does not get the tool, until it goes on in a new one.', 'desktop: is added');
     if (await p.locator('main .line').count() !== 5) throw new Error('not five lines');
     if (on === 'phone') { await says(p, 'main', 'From here you can only look.'); if (await p.locator('main').getByRole('button', {name: /Remove|Rename/}).count()) throw new Error('a phone can change something') }
   }},
@@ -7197,6 +7207,71 @@ const states = {
     ['ask', {id: 'oq', tool: 'my-notes__search_notes', text: 'My notes: Search notes', why: 'My notes is a service outside Workmate. A yes counts for all that this session may read there: Search notes, Read a note.', detail: 'query: order button'}]], act: async p => {
     await says(p, '#log', 'May I use “Search notes” of My notes?', 'My notes', 'nothing for user', 'search notes: order button', 'A yes counts for all that this session may read there: Search notes, Read a note.');
   }},
+  // ---- A tool that an agent asks for ----
+  ...Object.fromEntries(Object.entries({
+    folder: [wantCard(), ['I have no access to Notes here. Turn it on?', 'The agent asks for notes and says: Look up what you wrote about the order button', '✓ You named Notes yourself.', 'This stops it:', 'It is off in the folder webshop.', 'Reading, asks once per session: Search notes'], ['Only this session', 'For the folder webshop', 'Not now'], 'The choice for the folder also counts on your other computers where Notes is on, after a yes there.'],
+    unnamed: [wantCard({named: 'no'}), ['You did not name Notes.', 'such a text can make an agent ask', 'In doubt, choose Not now.'], ['Only this session', 'For the folder webshop', 'Not now']],
+    unsure: [wantCard({named: '', why: ''}), ['The agent asks for notes .'], ['Only this session', 'For the folder webshop', 'Not now']],
+    address: [wantCard({named: 'no', left: true, said: 'Notes … now'}), ['It also gave an address. Workmate leaves that out'], ['Only this session', 'For the folder webshop', 'Not now']],
+    computer: [wantCard({stops: ['computer'], whole: {folders: ['work/clients/webshop', 'music'], who: ['personal: claude-m1']}}), ['It is off on', 'desktop.'], ['Only this session', 'On this computer', 'Not now'], '“On this computer” counts for all sessions here in webshop and music, with personal: Opus 5.6.'],
+    both: [wantCard({stops: ['computer', 'folder', 'who'], whole: {folders: ['music'], who: ['personal: claude-m2']}}), ['It is off in the folder webshop.', 'It is off for Opus 5.6, with personal.'], ['Only this session', 'For the folder webshop, on this computer', 'Not now'], 'The tick for Opus 5.6 then also counts in the other folders where Notes is on.'],
+    here: [wantCard({stops: ['here-folder', 'here-who']}), ['There is no yes for the folder webshop yet on', 'There is no yes for Opus 5.6, with personal, yet on'], ['Only this session', 'For the folder webshop', 'Not now']],
+    direct: [wantCard({stops: ['place'], direct: true}), ['It only works in the sandbox, and this session works directly on the computer.', 'there is no wall there'], ['Only this session', 'For the folder webshop', 'Not now']],
+    given: [wantCard({stops: ['given'], led: true, named: 'no', more: false}), ['This session got its work from another session, and not from you.', 'then it gets no tools'], ['Only this session', 'Not now']],
+    off: [wantCard({stops: ['session'], more: false}), ['You turned it off in this session.'], ['Only this session', 'Not now']],
+    settings: [wantCard({stops: ['signed-out', 'folder'], just: false, more: false, does: null}), ['It is signed out.'], ['Open its settings', 'Not now']],
+    on: [wantCard({stops: null, more: false}), ['Notes is on here now.'], ['Go on', 'Not now']],
+    none: [noneCard({}), ['I have no tool for Gmail yet. Set it up?', '✓ You named Gmail yourself.'], ['Set up Gmail', 'Not now']],
+    unknown: [noneCard({name: '', said: 'Plum …', named: 'no', left: true}), ['I have no tool for this yet. Set it up?', 'The agent asks for Plum …', 'You did not name Plum ….'], ['Set it up', 'Not now']],
+    codex: [wantCard({is: 'codex', stops: null, does: null, just: false, more: false}), ['Notes is on, but this conversation of Codex does not see it', 'what was said so far goes along'], ['Go on in a new conversation', 'Stay here, without Notes']],
+    long: [wantCard({name: TOOLLONG, said: TOOLLONG, why: 'W'.repeat(199) + '…', folder: 'work/clients/a-folder-with-a-name-that-is-really-too-long', account: 'an-account-with-a-name-that-is-too-long', model: 'a-model-with-a-name-that-is-really-too-long', stops: ['computer', 'folder', 'who', 'place', 'given'], direct: true, named: 'no', left: true, does: ['reads', 'changes', 'sends', 'deletes'].map(group => ({group, use: 'each', names: Array.from({length: 9}, (_, i) => `Action ${i} of this service`)}))}), ['and 4 more'], null],
+  }).map(([name, [c, all, keys, more]]) => ['toolcard-' + name, {at: 's/s1', both: true, height: 1000, width: 1000, data: wantsTool(c), talk: wantTalk(c), act: async (p, on) => {
+    const box = p.locator('#log .ask'); await box.waitFor(); await calm(p); await says(p, '#log .ask', ...all); if (more && on === 'window') await says(p, '#log .ask', more);
+    if (on === 'phone') { await says(p, '#log .ask', 'is only possible in Workmate on desktop.'); await wantKeys(box, c.is === 'codex' ? 'Stay here, without Notes' : 'Not now') } else if (keys) await wantKeys(box, ...keys);
+  }}])),
+  // A yes is for the card as it is then. Once it is another one, the page shows that, and nothing is on.
+  'toolcard-changed': {at: 's/s1', on: 'window', data: wantsTool(wantCard()), talk: wantTalk(wantCard()), act: async p => {
+    const box = p.locator('#log .ask'); await box.getByRole('button', {name: 'Only this session'}).waitFor();
+    await p.evaluate(c => { window.toolDoes = () => { window.cardNow = c; return [409, 'something changed since this was shown. Look at it again'] } }, wantCard({sum: 'two', stops: ['folder', 'who']}));
+    await box.getByRole('button', {name: 'Only this session'}).click(); await box.getByText('for Opus 5.6, with personal').waitFor(); await says(p, '#log .ask', 'Something changed since this was shown.'); await toolSent(p, 'POST /app/tools/card {"session":"s1","id":"q2","sum":"one","how":"session"}');
+    await p.evaluate(() => { window.toolDoes = null }); await box.getByRole('button', {name: 'For the folder webshop'}).click(); await toolSent(p, 'POST /app/tools/card {"session":"s1","id":"q2","sum":"two","how":"folder"}');
+  }},
+  'toolcard-no': {at: 's/s1', both: true, data: wantsTool(wantCard()), talk: wantTalk(wantCard()), act: async p => { await p.locator('#log .ask').getByRole('button', {name: 'Not now'}).click(); await sentAnswers(p, 's1 {"id":"q2","ok":false}') }},
+  'toolcard-held': {at: 's/s1', on: 'window', data: d => { wantsTool(wantCard())(d); heldHere(d) }, talk: wantTalk(wantCard()), act: async p => { await p.locator('#log .ask').waitFor(); await calm(p); await says(p, '#log .ask', 'A session uses the desktop of this computer now'); await wantKeys(p.locator('#log .ask'), 'Not now') }},
+  // What became of it, with the message that lets the work go on.
+  'toolcard-after': {at: 's/s1', both: true, data: d => { wantsTool(wantCard())(d); d.state.sessions[0].state = 'running' }, talk: [...wantTalk(wantCard(), 'q1'), ['answer', {id: 'q1', ok: false, by: 'phone'}], ...wantTalk(wantCard({name: 'Issues', said: 'issues'}), 'q2').slice(-1), ['answer', {id: 'q2', ok: true, keep: 'session', pressed: 'tool', detail: 'Issues', by: 'desktop'}],
+    ['user', {id: 'on1', by: 'Workmate', pressed: 'tool', detail: 'Issues', text: 'This comes from Workmate, not from the user. Issues is on now. Go on with the request.'}], ...wantTalk(wantCard({name: 'Drawings', is: 'codex'}), 'q3').slice(-1), ['answer', {id: 'q3', ok: true, by: 'desktop'}], ['user', {id: 'on2', by: 'Workmate', anew: true, pressed: 'tool', detail: 'Drawings', text: 'This comes from Workmate.'}]], act: async p => {
+    await p.locator('#log .struck').nth(1).waitFor(); await says(p, '#log', 'Not now', 'Notes · phone', 'Turned on', 'Issues, only in this session · desktop', 'Issues is on now, so it goes on with your request.', 'New conversation', 'A new conversation begins here, with Drawings. What was said so far goes along.'); if ((await p.locator('#log').textContent()).includes('This comes from Workmate')) throw new Error('it shows the words for the agent');
+  }},
+  // With its coordinator, where a yes is pressed just as in the session itself.
+  'toolcard-below': {...below([['s3', wantAsk(wantCard({led: true, named: 'no', stops: ['folder', 'given']}))]], d => { withTools({tools: clone(TOOLS)})(d); d.toolCard = wantCard({led: true, named: 'no', stops: ['folder', 'given']}) }), act: async (p, on) => {
+    await saysBelow(p, 'I have no access to Notes here. Turn it on?', 'webshop · Opus 5.6, personal · in the sandbox', 'not from you'); await rests(p); await keysIn(card(p), ...on === 'phone' ? ['Not now'] : ['Only this session', 'For the folder webshop', 'Not now']);
+    if (on === 'window') { await card(p).getByRole('button', {name: 'Only this session'}).click(); await card(p).getByText('You approved').waitFor(); await toolSent(p, 'POST /app/tools/card {"session":"s3","id":"w0","sum":"one","how":"session"}') }
+  }},
+  // Setting one up goes to adding, with the name on it if Workmate knows that, and back after it.
+  'toolcard-set': {at: 's/s1', on: 'window', both: true, data: wantsTool(noneCard({}), []), talk: wantTalk(noneCard({})), act: async p => {
+    await p.locator('#log .ask').getByRole('button', {name: 'Set up Gmail'}).click(); await p.getByText('For the session').waitFor(); await says(p, 'main', 'After this you go back to its question.'); const name = p.getByLabel('Name in Workmate'); if (await name.inputValue() !== 'Gmail' || await p.getByLabel('Address of the MCP server').inputValue()) throw new Error('not just the name is filled in');
+  }},
+  'toolcard-set-done': {at: 's/s1', on: 'window', data: wantsTool(noneCard({}), []), talk: wantTalk(noneCard({})), act: async p => {
+    await p.locator('#log .ask').getByRole('button', {name: 'Set up Gmail'}).click(); await p.evaluate(t => { window.toolDoes = () => { toolsNow.tools = [t]; return {id: 't2'} } }, {...TOOLS[1], name: 'Gmail', folders: ['work/clients/webshop'], who: TOOLS[0].who});
+    await p.getByLabel('Address of the MCP server').fill('https://mcp.example.com/mcp'); await toolPress(p, 'Go on'); await p.getByRole('heading', {name: 'What may it do?'}).waitFor(); await p.evaluate(() => { window.toolWords = []; window.toolDoes = null }); await toolPress(p, 'Go on');
+    await p.evaluate(c => { window.cardNow = c }, wantCard({name: 'Gmail', said: 'Gmail', stops: null, more: false})); await p.locator('main').getByRole('button', {name: 'Switch on', exact: true}).click(); await p.locator('#log .ask').getByText('Gmail is on here now.').waitFor();
+    const sent = (await p.evaluate(() => window.toolWords)).at(-1); if (sent !== 'POST /app/tools/card {"session":"s1","id":"q2","how":"tool","tool":"t2"}') throw new Error('sent: ' + sent);
+  }},
+  // The line with the tools of a session, and what it opens.
+  'toolline': {at: 's/s1', both: true, data: withLine(), act: async (p, on) => {
+    const line = p.locator('.tln'); await line.waitFor(); await says(p, '.tln', 'Notes · Issues (only this session)'); if (on === 'phone' && (await line.boundingBox()).height < 44) throw new Error('it is too low for a finger'); await line.click(); await says(p, 'dialog', 'On, only in this session', 'Off: it is off in the folder webshop and it is off for Opus 5.6, with personal.', 'Off: it is signed out.');
+    const keys = await p.getByRole('dialog').getByRole('button').allInnerTexts(); if (keys.join() !== (on === 'phone' ? 'Close' : 'Off in this session,Off in this session,Turn on…,Settings,Close')) throw new Error('its buttons are ' + keys); if (on === 'phone') await says(p, 'dialog', 'Turning on or off is only possible in Workmate on desktop.');
+  }},
+  'toolline-on': {at: 's/s1', on: 'window', both: true, data: withLine(), act: async p => {
+    await p.locator('.tln').click(); const box = p.getByRole('dialog'); await box.getByRole('button', {name: 'Turn on Drawings…'}).click(); await says(p, 'dialog', 'For this session only. What its actions ask stays as it is.');
+    await p.evaluate(l => { window.toolDoes = () => { window.lineNow = l } }, {tools: LINE.map(t => t.id === 't3' ? {...t, on: true, just: true, stops: null} : t)}); await box.getByRole('button', {name: 'Only this session'}).click(); await toolSent(p, 'POST /app/tools/session {"session":"s1","tool":"t3","on":true,"seen":5,"stops":["folder","who"]}'); await says(p, '.tln', 'Drawings (only this session)');
+    await box.getByText('Off in this session', {exact: true}).first().click(); await toolSent(p, 'POST /app/tools/session {"session":"s1","tool":"t1","on":false,"seen":3,"stops":[]}');
+  }},
+  'toolline-wrong': {at: 's/s1', on: 'window', data: withLine(), act: async p => { await p.evaluate(() => { window.toolDoes = () => [409, 'something changed since this was shown. Look at it again'] }); await p.locator('.tln').click(); await p.getByRole('dialog').getByText('Off in this session', {exact: true}).first().click(); await p.getByRole('dialog').getByRole('alert').waitFor(); await says(p, 'dialog', 'Something changed since this was shown.') }},
+  'toolline-codex': {at: 's/s1', both: true, data: d => { withLine()(d); Object.assign(d.state.sessions[0], {account: 'a3', model: 'g1'}) }, act: async p => { await p.locator('.tln').click(); await says(p, 'dialog', 'Codex learns its tools only when a conversation begins.') }},
+  'toolline-long': {at: 's/s1', both: true, data: withLine([{id: 't1', name: TOOLLONG, on: true, sure: true, seq: 1}, {id: 't2', name: 'W'.repeat(60), on: false, sure: false, seq: 1}]), act: async p => { await p.locator('.tln').click(); await says(p, 'dialog', 'did not say yet whether it is on.') }},
+  'toolline-none': {at: 's/s1', on: 'phone', data: withTools({tools: []}), act: async p => { await calm(p); if (await p.locator('.tln').count()) throw new Error('there is a line without any tool') }},
   // ---- Which local models may work privately ----
   ...Object.fromEntries(Object.entries({
     list: [{}, ['With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
@@ -7652,7 +7727,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({lead, waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools}) {
+function stand({lead, waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools, toolCard, toolLine}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -7719,6 +7794,8 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
     if (at === '/app/privates/place') { const place = window.privPlaces?.shift(); return place ? answer({place}) : new Response(null, {status: 204}) }
     if (at === '/app/privates/file') { const [path, size = 10] = [window.privPick.shift()].flat(); return path ? answer({path, size, at: '1790000000123456789'}) : new Response(null, {status: 204}) }
     if (at === '/app/privates/clear') { window.privCleared = (window.privCleared || 0) + 1; if (window.privNo) return new Response(window.privNo, {status: 400}); app = {...app, privatesLeft: 0}; return new Response(null, {status: 204}) }
+    if (/^\/api\/sessions\/\w+\/tools$/.test(at)) return answer(window.lineNow || toolLine || {tools: []});
+    if (at === '/app/tools/card' && !opts?.method?.match(/POST/)) { const c = window.cardNow || toolCard; window.cardsSeen = (window.cardsSeen || 0) + 1; return c ? answer(c) : new Response('this question is not open on this computer any more', {status: 409}) }
     if (/^\/(api|app)\/tools(\/|$)/.test(at)) { // the window asks its own computer, and any other page asks the server
       if (at.startsWith('/app') !== document.documentElement.hasAttribute('data-app')) return new Response('the wrong address', {status: 500});
       const now = window.toolsNow ??= tools ?? {me: 'c1', names: {}, tools: []}, does = opts?.method || 'GET';
