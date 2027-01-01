@@ -2387,7 +2387,7 @@ When a conversation got long, or another model fits better, a new lead can go on
 - **Exactly one of the two leads.** All that says so is one step (`took`) in the file of the new lead, and that file appears whole or not at all. Who leads the sessions, and the step (`passed`) in the earlier lead, follow from it. So a stop of the server halfway leaves the old one in charge or the new one, never both or none. Of two at the same time one goes through.
 - **The server looks at each request of a lead** whether another one took over, also at one that was on its way: start, message, stop, merge, read and archive are refused to the earlier one, with the name of the new one.
 - **A merge that waited for its checks ends.** The new lead hears which one, and asks for it again if it still has to be.
-- **Reports, questions, Stop and Archive with the sessions below** go by the new lead. A report that could not reach the earlier one goes to it too. The coordinator above them hears that this happened.
+- **Reports, questions, Stop and Archive with the sessions below** go by the new lead. A report that could not reach the earlier one goes to it too. The coordinator above them hears that with the end of the earlier lead, if that was not told yet.
 - **You can still write to the earlier lead.** It answers, and it is told each time that it leads nothing any more.
 - **Older versions.** An older app has no `takes_over`, and the server holds its tools to the same rules. With an older server nothing starts, and the page and the coordinator say why. If you put an older server back after a takeover, that does not know the step, and there the earlier lead leads its sessions again.
 

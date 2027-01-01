@@ -4655,14 +4655,17 @@ function nextKey(s, shut) {
   return [el('div', {class: 'ops'}, el('button', {class: 'b', disabled: !!why, onclick: () => { shut(); askNext(s.id) }}, 'Let a new lead take over'), next ? el('button', {class: 'b', onclick: () => { shut(); go('s/' + next.id) }}, 'Open that lead') : ''),
     why ? el('p', {class: 'dim sm'}, ...honest(why)) : ''];
 }
+// tooSoon says of a box whether it changed in the last half second: a press then was meant for what stood there before.
+const tooSoon = () => { let since = performance.now(); return {early: () => performance.now() - since < 500, again: () => { since = performance.now() }} };
 // askNext asks with which model, and does it. The name of the new lead is made once, so a press that is sent
 // again counts once, and the row of this one says it too if the answer got lost.
 function askNext(id) {
-  const name = newName(), s = rowOf(id), c = computer(s.computer); let busy = false, opened = false; // the row can tell it before the answer does
-  const who = picker(mayGoOn(c, s), s, () => {}, (kind, model) => seatFor(computer(s.computer), s.folder, s.place, kind, model), {held: true});
+  const name = newName(), s = rowOf(id), c = computer(s.computer); let busy = false, opened = false, keys = ''; // the row can tell it before the answer does
+  const {early, again} = tooSoon(); // also after the list of models. Cancel and Escape always work
+  const who = picker(mayGoOn(c, s), s, again, (kind, model) => seatFor(computer(s.computer), s.folder, s.place, kind, model), {held: true});
   const why = el('p', {role: 'status'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), lands = el('p', {class: 'dim sm'}), head = el('h2', {id: 'nexthead', tabindex: '-1', style: 'outline:none'}, 'Let a new lead take over?');
-  const model = el('div', {class: 'whose'}, el('span', {}, 'Model of the new lead'), who), act = el('button', {class: 'b main', onclick: () => press()}), shut = el('button', {class: 'b shut', onclick: () => box.close()}), opens = el('button', {class: 'b', onclick: () => there(rowOf(id)?.next)}, 'Open that lead');
-  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'nexthead', onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); if (belowBox === box) belowBox = null }}, head,
+  const model = el('div', {class: 'whose'}, el('span', {}, 'Model of the new lead'), who), act = el('button', {class: 'b main', onclick: () => press()}), shut = el('button', {class: 'b shut', onclick: () => box.close()}), opens = el('button', {class: 'b', onclick: () => early() || there(rowOf(id)?.next)}, 'Open that lead');
+  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'nexthead', onclick: e => e.target === box && !early() && box.close(), onclose: () => { box.remove(); if (belowBox === box) belowBox = null }}, head,
     el('p', {}, 'It begins an empty conversation with a copy of the state: what was asked, the steps and what was decided. The sessions of this lead, with their pull requests, are under the new one from then on.'),
     el('p', {}, 'This lead stays here to read, and leads nothing any more. That cannot be undone.'), lands, model, why, wrong, el('div', {class: 'ops'}, act, opens), shut);
   const there = to => { opened = true; box.close(); if (to) go('s/' + to) };
@@ -4672,8 +4675,10 @@ function askNext(id) {
     const no = busy ? '' : notPassed(s), waits = (s.landings || []).map(x => `${x.repo}#${x.number}`);
     why.textContent = no; why.hidden = !no; model.hidden = !!s.next; lands.hidden = !waits.length || !!s.next; lands.textContent = `What waits for its checks does not merge any more: ${waits.join(', ')}. The new lead hears that, and can ask for it again.`;
     act.disabled = busy || !!no; act.hidden = !!s.next; act.textContent = busy ? 'Starting…' : 'Let it take over'; opens.hidden = busy || !s.next || !rowOf(s.next); shut.textContent = busy || s.next ? 'Close' : 'Cancel';
+    const now = [no, act.hidden, act.textContent].join(); if (keys && keys !== now) again(); keys = now;
   };
   const press = async () => {
+    if (early()) return;
     wrong.hidden = true; let to;
     try { to = pick(who) } catch (e) { wrong.textContent = e.message; wrong.hidden = false; return }
     const now = rowOf(id), share = !!now.own && accountOf({...now, ...to})?.kind !== 'own';
@@ -4701,9 +4706,8 @@ let belowBox = null, restFor = 20000; // an agent gets half of that to end its t
 // askBelow asks whether Stop or Archive is about all of them or only about this thread. It counts by the rows
 // of now, and says so if anything did not go as asked: in the box, or on top once that was closed.
 function askBelow(id, away) {
-  // since is when the box or an answer in it changed: a press right after that was meant for what stood there before. Cancel and Escape always work.
-  let step = 'ask', title = '', text = '', about = [], says = null, keys = '', since = performance.now();
-  const early = () => performance.now() - since < 500;
+  let step = 'ask', title = '', text = '', about = [], says = null, keys = '';
+  const {early, again} = tooSoon(); // for the box and the answers in it. Cancel and Escape always work
   const head = el('h2', {id: 'belowhead', tabindex: '-1', style: 'outline:none', 'aria-live': 'polite'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), body = el('div'), ops = el('div', {class: 'ops'}), shut = el('button', {class: 'b shut', onclick: () => { if (step === 'ask' || !early()) box.close() }});
   const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'belowhead', onclick: e => e.target === box && !early() && box.close(), onclose: () => {
     box.remove(); if (belowBox === box) belowBox = null;
@@ -4736,9 +4740,9 @@ function askBelow(id, away) {
     if (head.textContent !== now) head.textContent = now;
     body.replaceChildren(...kids.filter(Boolean)); mend(ops, all); ops.hidden = !ops.children.length;
     shut.textContent = step === 'rests' ? 'Do not archive' : step === 'ask' && ops.children.length ? 'Cancel' : 'Close';
-    const said = ops.textContent; if (keys && said && said !== keys) since = performance.now(); keys = said;
+    const said = ops.textContent; if (keys && said && said !== keys) again(); keys = said;
   };
-  const to = (s, ...more) => { [title = '', text = '', about = [], says = null] = more; step = s; since = performance.now(); if (s !== 'ask') { wrong.hidden = true; keys = '' } if (box.isConnected) { box.fill(); head.focus() } };
+  const to = (s, ...more) => { [title = '', text = '', about = [], says = null] = more; step = s; again(); if (s !== 'ask') { wrong.hidden = true; keys = '' } if (box.isConnected) { box.fill(); head.focus() } };
   // What somebody has to know shows on top if the box is gone.
   const tell = says => { if (!box.isConnected) return note(says); wrong.textContent = says; to('ask'); wrong.hidden = false };
   const ends = (title, text, left, says) => box.isConnected ? to('end', title, text, left, says) : note(`${title}: ${names(left.map(id => rowOf(id)).filter(Boolean))}. ${text}`);
