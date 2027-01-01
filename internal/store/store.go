@@ -274,6 +274,17 @@ func (s *Store) sinceWhen() error {
 	return WriteFile(path, b)
 }
 
+// NoneOld reports whether this is what reports.json has while it names no session. An older version has no
+// mark in it.
+func NoneOld(b []byte) bool {
+	var old map[string]int64
+	if json.Unmarshal(b, &old) != nil || old == nil {
+		return false
+	}
+	delete(old, oldItself)
+	return len(old) == 0
+}
+
 // Old reports whether the last work of a session ended before that.
 func (s *Store) Old(id string) bool {
 	ses, err := s.get(id)

@@ -482,6 +482,21 @@ func TestADamagedNoteOfReports(t *testing.T) {
 	}
 }
 
+// An app that leaves the server inside it only takes this file away if it names no session.
+func TestWhenTheNoteOfReportsIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	open(t, dir)
+	now, err := os.ReadFile(filepath.Join(dir, "reports.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]bool{string(now): true, "{}": true, " {} \n": true, `{"abcdefghij":3}`: false, `{"itself:":0,"itself:abcdefghij":3}`: false, "": false, "null": false, `{"a":1`: false} {
+		if NoneOld([]byte(text)) != want {
+			t.Errorf("%q: not %v", text, want)
+		}
+	}
+}
+
 // What the computer did not get is settled at once, and what it told of is left to it.
 func TestAStopOfWhatNeverArrived(t *testing.T) {
 	s := open(t, t.TempDir())
