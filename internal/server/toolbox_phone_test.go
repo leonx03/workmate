@@ -11,6 +11,7 @@ import (
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // phoneNet is a toolNet with a tool, of which the computer pc said what it allows.
@@ -519,7 +520,7 @@ func TestWhatAPhoneGets(t *testing.T) {
 	get("POST", "/api/tools/"+n.v.ID+"/session", map[string]any{"session": id, "on": false})
 	n.leaks("what the app hears", string(word))
 	for _, text := range texts {
-		if strings.Contains(text, n.made.Address()) || strings.Contains(text, "/mcp") || strings.Contains(text, "client") {
+		if strings.Contains(text, n.made.Address()) || strings.Contains(text, "/mcp") || wordtest.In(text, "client") {
 			t.Errorf("it has an address or an ID of an app: %s", text)
 		}
 	}

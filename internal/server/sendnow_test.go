@@ -12,6 +12,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // press is what a device asks about messages that wait, by their names.
@@ -649,7 +650,7 @@ func TestAPageGetsNoStepForAnOlderServer(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	_, raw := p.do("phone", "GET", "/api/sessions/"+id+"/events", nil)
-	if strings.Contains(raw, wire.Past) || strings.Contains(raw, `"kind":"done"`) {
+	if wordtest.In(raw, wire.Past) || strings.Contains(raw, `"kind":"done"`) {
 		t.Error(raw)
 	}
 	if left := p.s.store.Pending(id); len(left) != 1 || store.CommandID(left[0]) != wire.User+":"+names[1] {

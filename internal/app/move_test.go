@@ -23,6 +23,7 @@ import (
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // toMove is an app with a work folder that holds a linked folder, a file in that, and no
@@ -1051,7 +1052,7 @@ func TestAnAgentInTheWayOfAMove(t *testing.T) {
 		if got := rows(out); !slices.Equal(got, []string{want}) {
 			t.Errorf("%s: %q, want %q", when, got, want)
 		}
-		if strings.Contains(text, "secret") || strings.Contains(text, "slow") {
+		if wordtest.In(text, "secret") || wordtest.In(text, "slow") {
 			t.Errorf("%s: it tells what the session is about: %s", when, text)
 		}
 		if runtime.GOOS == "windows" && !slices.Contains(out.Unseen, seenOpen) {

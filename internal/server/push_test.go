@@ -556,7 +556,7 @@ func TestWhoCanAskForNotices(t *testing.T) {
 
 	// Another device has its own, and hears nothing of the first.
 	p.join("tablet", "")
-	if code, text := p.said("tablet", "", "GET", "/api/notices", nil); code != 200 || strings.Contains(text, "mark") {
+	if code, text := p.said("tablet", "", "GET", "/api/notices", nil); code != 200 || strings.Contains(text, `"mark"`) { // in quotes, as the key in it is random
 		t.Errorf("the tablet: %d %s", code, text)
 	}
 	p.switchOn("tablet", other)

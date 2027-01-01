@@ -17,6 +17,7 @@ import (
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // yard is a computer with a work folder and one in it that is unlinked, with its window,
@@ -232,7 +233,7 @@ func TestAStartWaitsForItsFolder(t *testing.T) {
 	}
 	// All pages see what it is, and only one that shows it gets the task.
 	list, _ := json.Marshal(y.srv.state().Arrivals)
-	if s := string(list); !strings.Contains(s, "build a shop") || !strings.Contains(s, "me/shop") || strings.Contains(s, "secret") || strings.Contains(s, "i.png") {
+	if s := string(list); !strings.Contains(s, "build a shop") || !strings.Contains(s, "me/shop") || wordtest.In(s, "secret") || strings.Contains(s, "i.png") {
 		t.Errorf("%s", s)
 	}
 	for _, who := range []string{"phone", "tablet", "browser"} {
@@ -1121,7 +1122,7 @@ func TestThrowAStartAway(t *testing.T) {
 	gone := func(when string, left int) {
 		t.Helper()
 		b, _ := os.ReadFile(y.srv.arrivals.path)
-		if strings.Contains(string(b), "shop") || y.stored() > 0 || len(y.srv.arrivals.list()) > 0 || len(y.srv.arrivals.toClean(y.pc)) != left {
+		if wordtest.In(string(b), "shop") || y.stored() > 0 || len(y.srv.arrivals.list()) > 0 || len(y.srv.arrivals.toClean(y.pc)) != left {
 			t.Errorf("%s: something is left, or the bare name is not: %s, %d files", when, b, y.stored())
 		}
 	}

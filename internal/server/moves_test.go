@@ -19,6 +19,7 @@ import (
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // moving is a network with a computer that has a folder with all that a server can keep of
@@ -883,7 +884,7 @@ func TestAMoveTellsNothingOfAPrivateSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, x, text := m.says("pc", "key", wire.MoveAsk{Do: wire.MoveHold, ID: id1, From: shop, To: shopNow})
-	if len(x.InWay) != 1 || x.InWay[0].ID != id || strings.Contains(text, "secret") {
+	if len(x.InWay) != 1 || x.InWay[0].ID != id || wordtest.In(text, "secret") {
 		t.Error(text)
 	}
 	m.finish(id, "secret answer")

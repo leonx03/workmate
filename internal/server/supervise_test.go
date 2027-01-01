@@ -21,6 +21,7 @@ import (
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // supervisorNet has a computer with a folder, one in it for everyone, one in it for
@@ -492,7 +493,7 @@ func TestASupervisorAsksBeforeItGoesOverAWall(t *testing.T) {
 	}
 	n.ask(wire.SupervisorAsk{Session: boss, Do: "send", To: private, Text: "more"})
 	n.finish(private, "another secret")
-	if ev := n.last(boss); ev.From != private || strings.Contains(ev.Text, "secret") {
+	if ev := n.last(boss); ev.From != private || wordtest.In(ev.Text, "secret") {
 		t.Errorf("%+v", ev)
 	}
 	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
@@ -1110,7 +1111,7 @@ func TestAReportToACoordinatorIsShort(t *testing.T) {
 	if got := hear(wire.Coordinator, "", "", end); !strings.HasSuffix(got, "\n\n(It said nothing.)") {
 		t.Errorf("one without a word: %q", got)
 	}
-	if got := hear(wire.Coordinator, "home", "qwen", says("a secret"), says("another"), end); strings.Contains(got, "secret") || strings.Contains(got, "another") || strings.Contains(got, rest) || !strings.Contains(got, "does not come here") {
+	if got := hear(wire.Coordinator, "home", "qwen", says("a secret"), says("another"), end); wordtest.In(got, "secret") || strings.Contains(got, "another") || strings.Contains(got, rest) || !strings.Contains(got, "does not come here") {
 		t.Errorf("a private one: %q", got)
 	}
 	big := strings.Repeat("b", 5000)
@@ -2690,7 +2691,7 @@ func TestAFaultOfAPrivateSession(t *testing.T) {
 	m.finish(one, "ready")
 	m.finish(m.boss, "I heard")
 	m.pulls(one, faulty("a1", "a secret"))
-	if got := m.faults(m.boss); len(got) != 1 || strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "checks failed") {
+	if got := m.faults(m.boss); len(got) != 1 || wordtest.In(got[0].Text, "secret") || !strings.Contains(got[0].Text, "checks failed") {
 		t.Errorf("%+v", got)
 	}
 }
@@ -2734,7 +2735,7 @@ func TestAFaultWhileTheCoordinatorMoves(t *testing.T) {
 	if len(got) != 1 || got[0].Own || got[0].Account != "c" {
 		t.Fatalf("%+v", got)
 	}
-	if strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "(on a local model)") || !strings.Contains(got[0].Text, "checks failed") {
+	if wordtest.In(got[0].Text, "secret") || !strings.Contains(got[0].Text, "(on a local model)") || !strings.Contains(got[0].Text, "checks failed") {
 		t.Errorf("the outside model gets: %s", got[0].Text)
 	}
 }
@@ -3255,7 +3256,7 @@ func TestAReplyKeepsTheThread(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lacks(t, what, strings.ReplaceAll(got.Text, id, ""), "red") // the name of a session is random, and can have it
+				lacks(t, what, got.Text, "red")
 				return got.Text
 			}
 			const says = "\n  the user wrote there from this conversation, and the report will say what"
@@ -3415,7 +3416,7 @@ func TestAReportOnReplies(t *testing.T) {
 		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
 	}
 	list = q.reports(q.boss, id)
-	if len(list) != 2 || !strings.HasSuffix(list[1], stoppedThere) || strings.Contains(list[1], "sixth") {
+	if len(list) != 2 || !strings.HasSuffix(list[1], stoppedThere) || wordtest.In(list[1], "sixth") {
 		t.Errorf("one that no agent got: %q", list)
 	}
 }

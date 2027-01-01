@@ -13,6 +13,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // rider is a made-up app on a real link. It drops a message that it has already, as the real one does.
@@ -477,7 +478,7 @@ func TestWhatAPageGetsOfWhatJoins(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	_, raw := p.do("phone", "GET", "/api/sessions/"+id+"/events", nil)
-	if !strings.Contains(raw, `"kind":"read","id":"`+two+`"`) || strings.Contains(raw, wire.Given) {
+	if !strings.Contains(raw, `"kind":"read","id":"`+two+`"`) || wordtest.In(raw, wire.Given) {
 		t.Error(raw)
 	}
 }
