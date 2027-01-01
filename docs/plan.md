@@ -2784,7 +2784,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
 - **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command that a person gave and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
-- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along. Of any other version only the one that the new app names: with another one nothing is replaced or put ready, and if the app names none, it is replaced without its helper.
+- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#how-a-release-is-made) only the one that its signed list names comes along. Of any other version only the one that the new app names: with another one nothing is replaced or put ready, and if the app names none, it is replaced without its helper.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
 - **Never from a session**, also not to put a version ready. A command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves). If it is started all the same, it refuses when it sees that a session did so:
   - All that a session starts carries a sign: whatever agent it has, on Windows and Linux, and also a command that it gives to another computer. The app does not carry it, so what the app itself starts for a person can go on. There is no word or setting that lets a session through.
@@ -2861,31 +2861,39 @@ A release has one small file, `release.signed`: a line with its form, the name o
 - **No weak key.** A few public keys, such as 32 zero bytes, take signatures that anybody can make. A build with one of those, for example as a placeholder, trusts no release at all.
 - **The form stays readable** for apps that people have. A list may get more fields. Another form gets a file of its own beside this one.
 
-### The draft of a release
+### How a release is made
 
-GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft is no release: only who may write in the repository sees it, and no app takes anything of it, because nobody signed it yet. It is not published by itself.
+`.github/workflows/release.yml` builds, signs and publishes a release. Nobody at GitHub is asked for a yes. In Workmate a person still presses Update.
 
-| Step | What happens |
-| --- | --- |
-| Look | It stops if the checks of the newest commit of `main` are not green, also those of the night, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
-| Build | `check/build.sh` builds the programs and the image, as in the checks, now with the name of the release in them. `check/keeper.sh` builds the [keeper](#vaults), which has no name in it |
-| List | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each |
-| Draft | GitHub attests each file: which workflow made it, from which commit. Then the new draft is made, and after that the one of before is deleted |
+- **By hand**: the button **Run workflow** at GitHub, or `gh workflow run release.yml`. Workmate [asks a person](#who-goes-on-by-themselves) before an agent does that. It releases also if nothing changed for people. If it cannot, the run fails and says why.
+- **At night**, at five hours, because `main` can still be busy and GitHub often starts late. Only after a first release by hand, only if something changed for people since the last one, and not if there is a release of that day already. Else it ends well, with a notice.
+- **Both only** on `main`, with green checks of that commit, also those of the night. A run of before that is started again stops if its commit is older than that of the last release.
 
-- **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
+| Job | What happens | What it may |
+| --- | --- | --- |
+| `look` | Whether it may begin, whether `keys.go` has the key, and what is new | Read |
+| `linux`, `windows`, `image` | `check/build.sh` builds the programs and the image, as in the checks, now with the name of the release in them. `check/keeper.sh` builds the [keeper](#vaults), which has no name in it | Read |
+| `list` | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each | Read |
+| `sign` | The `openssl` of the computer signs the list | Read, and use the key |
+| `prove` | The code of the app proves `release.signed` with the keys of this commit, and each file with the list | Read |
+| `publish` | GitHub attests each file: which workflow made it, from which commit. All files go in a draft. If each is there with its hash, the draft becomes the newest release | Write |
+
+- **The key** is a secret of the environment `release` at GitHub, which lets only `main` in. So another branch, a pull request or a fork does not get it. Its public half is in `internal/release/keys.go`, with the name `github`. Nobody has a copy: if it is lost, everybody installs once by hand. There is no key yet, and until then the workflow stops before it builds.
+- **The job with the key** has no checkout, installs nothing and starts nothing that was built. The list is only data there. The key goes to `openssl` through a pipe, so it is in no file and on no command line.
+- **What is signed is built with fixed versions**: each action by its full commit, Go by `go.mod`, modules by `go.sum`, images by their hash, and the compiler and libraries for Linux from the archive of Ubuntu as it was on one day. Nothing comes from npm, or from a file or cache of the checks. Only what is on the computers of GitHub itself is their choice, such as Docker, Git and `openssl`. A newer version is a change of those lines.
+- **A test holds the workflow to all of this**, and tries for each rule whether it sees a mistake: `internal/release/make/workflow_test.go`.
+- **Nothing half.** If something fails before the last step, the draft is taken away and nobody sees a release. What a run that was cut off leaves, the next one removes. It removes only drafts that this workflow made, and never changes a release that is there.
+- **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`. A name that is a tag already is passed over.
 - **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
-- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page at GitHub it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the draft is made. The attestation says which workflow made the list, and nothing about these texts: the owner reads them.
-- **The files**: `workmate.exe`, `workmate` and `workmate-admin.exe` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst`, `workmate-admin-windows.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. Also `workmate-keeper-windows.zst`, which an app takes only from the one release that it knows. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
-- **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
-- **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. It never deletes a release, nor a draft with `release.signed`: that one is the owner's, who is about to release it. If the name was released meanwhile, no draft is made.
-- **Nothing half.** If an upload breaks off, the new draft is deleted and the old one stays. If GitHub does not answer a question, no draft is made.
-- **The image is built with a fixed Go**: the `Dockerfile` names the image of Go by its hash. A newer one is a change of that line.
+- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page at GitHub it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the release is made.
+- **The files**: `workmate.exe`, `workmate` and `workmate-admin.exe` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst`, `workmate-admin-windows.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. Also `workmate-keeper-windows.zst`, which an app takes only from the one release that it knows. And `release.signed`, the list with its signature.
 - **The name has to arrive.** A wrong name would count as an own build without a word, and so would a name that the linker left out. So `check/build.sh` refuses a wrong one, and looks in the app and in the server, also in the image, whether the name is there. An ordinary build has none.
-- **The checks make a release too**, of the programs that they built, and prove it with a key that is made in that run. What only `main` can show is the attesting and the draft itself.
+- **The checks make a release too**, of the programs that they built, and prove it with a key that is made in that run. The scripts of the workflow run in a test with a made-up GitHub, where each call fails once. What only `main` can show is the attesting and the publishing itself.
+- **What the signature says:** this workflow made it, from a commit of `main`. Who can act as the owner at GitHub, also an agent that uses that account, can put something on `main` and release it. The checks look for faults, and not for bad intent. The owner chose this for as long as only the makers use Workmate. An own key is looked at again before others install it. That takes two releases: one of the workflow that trusts both keys, and then one that the owner signs.
 
 ### How the owner releases
 
-**Built, and not used yet.** `workmate-release` is a program for the owner of the project, in a window of its own. It does all with `gh`, as that is signed in there. A draft becomes a release in no other way.
+**Built, and not in use.** The [workflow](#how-a-release-is-made) releases now. This stays for when the owner has an own key again: that is not in `keys.go`, so no app takes what it signs. `workmate-release` is a program for the owner of the project, in a window of its own. It does all with `gh`, as that is signed in there. It works on a draft that nobody signed yet, with the list in `release.json`, and the workflow does not leave one any more.
 
 | Step | What happens |
 | --- | --- |
