@@ -1788,14 +1788,15 @@ func TestNoStepWhileNobodyCanWatch(t *testing.T) {
 // TestThePageShowsThePauseAgain: a person who comes back to the page finds the task
 // where it was. Go on does not wait for the time after which it goes on by itself.
 func TestThePageShowsThePauseAgain(t *testing.T) {
-	quietFor(t, 2*inTime)
+	// Each of them waits until the app notices a break, and then until it is connected again.
 	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
 		for _, x := range []struct {
 			state, shows, after string
 			deaf                bool // so it is DeskDive that works
 		}{{desk.Paused, wire.DeskPaused, wire.DeskPaused, false}, {desk.Stuck, wire.DeskPaused, wire.DeskPaused, false},
 			{desk.Paused, wire.DeskPaused, wire.DeskPaused, true}, {desk.Stuck, wire.DeskStuck, wire.DeskStuck, true}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused, true}} {
-			t.Run(fmt.Sprintf("%s, %s, without a hook %v", name, x.state, x.deaf), func(t *testing.T) {
+			sideBySide(t, strings.ReplaceAll(fmt.Sprintf("%s, %s, without a hook %v", name, x.state, x.deaf), " ", "-"), func(t *testing.T) {
+				quietFor(t, 2*inTime)
 				c := newDesk(t)
 				c.m.set(func() { c.m.deaf = x.deaf })
 				c.begin(1, 10)
