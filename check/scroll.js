@@ -62,7 +62,7 @@ function stand({talk, row, size}) {
     look() { for (const [k, was] of W.marks || []) { const e = texts().find(e => key(e) === k), off = e ? Math.abs(top(e) - was) : 999; if (off > W.worst) { W.worst = off; W.which = k + (e ? '' : ' is gone') } } },
     async watch() { while (true) await frame() },
     steps(...list) { on.steps({session: 's1', events: list.map(([kind, more]) => ({seq: ++W.seq, at: Date.now(), kind, ...more}))}) },
-    row(more) { const s = state.sessions.find(s => s.id === 's1'); on.session({...s, ...more}) },
+    row(more) { Object.assign(s, more); on.session({...state.sessions.find(s => s.id === 's1'), ...more}) }, // a page that connects again gets this too, as from the server
     now(tool, text, more) { const e = {tool, text, from: Date.now()}; return {since: Date.now() - 6e4, ...e, ...more} },
     // what can come in while a session works
     news: {
@@ -355,7 +355,8 @@ const cases = {
         await t.do(([r]) => { W.keeps('since' in r ? {since: Date.now() - 46 * 6e4} : r) }, on); await bad.waitFor(); if (open) await box.waitFor(); await t.settle(); await is(`${says} comes, ${open ? 'open' : 'closed'}`);
         await t.do(([r]) => { W.keeps('since' in r ? {since: Date.now()} : r) }, off); await bad.waitFor({state: 'detached'}); if (open) await box.waitFor({state: 'detached'}); await t.settle(); await is(`${says} goes, ${open ? 'open' : 'closed'}`);
       }
-      if (name === 'late') { await t.do(() => { const now = Date.now; Date.now = () => now() + 46 * 6e4 }); await box.waitFor(); await t.settle(); await is('it gets out of date by itself') }
+      // The page has just heard the server then. Else it connects again, and that draws the notice too.
+      if (name === 'late') { await t.do(() => { const now = Date.now; Date.now = () => now() + 46 * 6e4; hears() }); await box.waitFor(); await t.settle(); await is('it gets out of date by itself') }
       await shuts(t); await is('it closes');
     }])),
   }).map(([name, act]) => ['lead-state-' + name, [async t => {

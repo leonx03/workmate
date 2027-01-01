@@ -63,9 +63,11 @@ type Server struct {
 	desks   desktops
 	tools   *toolbox.Box // the services that a person added
 
-	toolCalls toolCalls
+	toolCalls  toolCalls
+	toolRounds toolRounds
 
 	toolHalves toolHalves
+	toolGrants toolGrants // what phones ask of an app
 
 	arrivals *arrivals
 	updates  *updates
@@ -407,11 +409,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tools/finish", s.viewer(s.finishTool))
 	s.mux.HandleFunc("POST /api/tools/{id}", s.viewer(s.changeTool))
 	s.mux.HandleFunc("DELETE /api/tools/{id}", s.viewer(s.removeTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/less", s.viewer(s.lessTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/session", s.viewer(s.switchTool))
+	s.mux.HandleFunc("GET /api/sessions/{id}/tools", s.viewer(s.toolsOf))
+	s.mux.HandleFunc("GET /api/sessions/{id}/tools/card", s.viewer(s.cardOfTool))
+	s.mux.HandleFunc("POST /api/sessions/{id}/tools/card", s.viewer(s.cardOfTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/begin", s.viewer(s.beginTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/ended", s.viewer(s.oldEnded))
 	s.mux.HandleFunc("POST /api/tools/{id}/try", s.viewer(s.tryTool))
 	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
+	s.mux.HandleFunc("POST /api/app/tools/wanted", s.computer(s.wantsTool))
 	s.mux.HandleFunc("POST /api/app/tools/here", s.computer(s.hearsTools))
+	s.mux.HandleFunc("POST /api/app/tools/said", s.computer(s.saidTool))
 	s.mux.HandleFunc("POST /api/app/tools/calls", s.computer(s.callTool))
 	s.mux.HandleFunc("GET /api/app/tools/calls/{id}", s.computer(s.toolEnded))
 	s.mux.HandleFunc("DELETE /api/app/tools/calls/{id}", s.computer(s.toolTold))
@@ -722,7 +732,7 @@ func visible(evs []wire.Event) []wire.Event {
 			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine = "", 0, "", nil, false
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Words = "", 0, "", nil, false, nil
 			out = append(out, ev)
 		}
 	}
@@ -1206,7 +1216,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && (sum.Role != "" && sum.Alone >= maxAlone || stoppedLead(sum) && sum.Halter != wire.Coordinator) {
+	if len(evs) > 0 && (sum.Alone >= maxAlone || stoppedByPerson(sum)) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1461,7 +1471,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 // stopOne is what Stop of a person does for one session.
 func (s *Server) stopOne(sum wire.Session, by string) error {
 	s.deskDrop(sum.ID) // the app does not hear of each Stop, and not at once if it is away
-	l, waits := s.linkOf(sum.Computer), sum.Role == wire.Lead && !busy(sum)
+	l, waits := s.linkOf(sum.Computer), !busy(sum)
 	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 && !waits {
 		return errAway
 	}
@@ -1495,11 +1505,41 @@ func (s *Server) stopOne(sum wire.Session, by string) error {
 	if err := s.halt(l, sum.ID, by); err != nil {
 		return err
 	}
-	if waits { // no end of a turn follows, and what waited for it does not come any more
+	if waits && sum.Role == wire.Lead { // no end of a turn follows, and what waited for it does not come any more
 		s.tellHeld(sum.Computer)
 		s.report(sum.ID)
 	}
 	return nil
+}
+
+// stopsOwn stops what a stopped session does without a message, such as a turn that its agent began by
+// itself because a command in the background ended: only a message lets that session go on. No message
+// comes between the look and the Stop, so the app never gets one before a Stop that is not about it.
+func (s *Server) stopsOwn(l *link, id string) {
+	if x, err := s.store.Session(id); err != nil || x.Halter == "" {
+		return
+	}
+	ended, err := func() ([]wire.Event, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		evs, err := s.store.HaltOwn(id)
+		if len(evs) == 0 {
+			return nil, err
+		}
+		s.pushEvents(id, evs)
+		ended, err := s.store.SettleHere(id)
+		s.pushEvents(id, ended)
+		if l != nil && (evs[0].ID != "" || len(s.store.Halting(id)) > 0) { // else it hears of it once it is linked
+			s.stop(l, id)
+		}
+		return ended, err
+	}()
+	if err != nil {
+		log.Printf("storage: %v", err) // its next step tries again
+	}
+	if len(ended) > 0 { // it takes reports, so not while choosing
+		s.report(id)
+	}
 }
 
 // atWork refuses what cannot be done to a session while its agent works.
@@ -1592,6 +1632,9 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		fail(w, err)
 		return
 	}
+	if err := s.tools.Forget(sum.ID); err != nil {
+		log.Printf("storage: %v", err)
+	}
 	s.markAsks(boss)
 	s.choicesGone()
 	defer tell()
@@ -1600,6 +1643,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.gave.forget(sum.ID)
+	s.toolRounds.forget(sum.ID)
 	s.states.forget(sum.ID)
 	s.endFars(sum.ID)
 	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it
@@ -1755,7 +1799,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 			if store.ForAgent(ev.Kind) && !s.store.Leaves(id, store.CommandID(ev)) {
 				continue
 			}
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != "", Tooled: ev.Pressed == wire.PressedTool}
 			if !ev.Own {
 				c.Text = store.ToldOutside(ev, c.Text)
 			}
@@ -1772,7 +1816,10 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				}
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
-				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
+				if c.Agent = s.store.Conversation(id, ev.Account); ev.Anew {
+					c.Agent, c.Anew = "", true
+				}
+				if c.Agent == "" && sum.Role == wire.Coordinator {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
 					var back *wire.Event
@@ -1999,6 +2046,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
+		s.stopsOwn(l, sum.ID) // the server can have ended between what it did and the Stop for that
 		l.first.reaches(sum.ID)
 		s.deliverAgain(sum.ID)
 		s.passOrders(sum.ID)
@@ -2256,6 +2304,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
+		s.stopsOwn(s.linkOf(c.id), id)
 		if evs, err := s.store.SettleBare(id); err != nil {
 			log.Printf("storage: %v", err)
 		} else {
@@ -2289,7 +2338,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			s.parkedLate(c.id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
-			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody })) // what was asked in vain
+			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody && ev.Kind != wire.User })) // what was asked in vain, and what goes on after a yes
 			s.answeredParked(id)
 			s.personAnswered(sum)
 		}

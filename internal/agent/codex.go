@@ -326,6 +326,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		c.r.withdraw(c.prefix+string(p.Request), emit)
 	case "turn/started":
 		if main {
+			c.r.itself() // unless a message began it
 			c.r.mu.Lock()
 			c.turn = p.Turn.ID
 			if c.r.halted && c.r.host.joins() { // it could not be told before

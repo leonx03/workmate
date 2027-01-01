@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
@@ -243,5 +248,84 @@ func linkDirect(t *testing.T, a *App, dir string) {
 	}
 	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// noPorts is what Windows says if it has no port left for a connection: WSAENOBUFS.
+const noPorts = syscall.Errno(10055)
+
+// whoHasPorts says for the log how many ports Windows gives out, and how many each program has in
+// which state. It has no addresses.
+var whoHasPorts = sync.OnceValue(func() string {
+	ports, _ := exec.Command("netsh", "int", "ipv4", "show", "dynamicport", "tcp").CombinedOutput()
+	all, err := exec.Command("netstat", "-anoq", "-p", "tcp").Output()
+	many := map[string]int{}
+	for line := range strings.Lines(string(all)) {
+		if f := strings.Fields(line); len(f) == 5 && f[0] == "TCP" {
+			many[f[3]+" of "+f[4]]++
+		}
+	}
+	return fmt.Sprint(strings.Join(strings.Fields(string(ports)), " "), "; by state and program, this is ", os.Getpid(), ": ", many, " ", err)
+})
+
+// counted is the way of an app to its server, which counts its connections.
+type counted struct {
+	peer
+	via              *http.Transport
+	asks, made, open atomic.Int64
+}
+
+type countedConn struct {
+	net.Conn
+	shut func()
+}
+
+func (c countedConn) Close() error { c.shut(); return c.Conn.Close() }
+
+func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.asks.Add(1)
+	r = r.Clone(r.Context())
+	r.Host, r.URL.Host = "workmate", c.url
+	r.Header.Set("X-Peer", c.name)
+	return c.via.RoundTrip(r)
+}
+
+// An app runs for weeks. What it asks again and again goes over the connections that it has.
+func TestTheAppKeepsItsConnections(t *testing.T) {
+	n, phone := newNetwork(t)
+	way := &counted{peer: peer{"pc", n.url}}
+	way.via = &http.Transport{DialContext: func(ctx context.Context, network, at string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, at)
+		if err != nil {
+			return nil, err
+		}
+		way.made.Add(1)
+		way.open.Add(1)
+		return countedConn{c, sync.OnceFunc(func() { way.open.Add(-1) })}, nil
+	}}
+	t.Cleanup(way.via.CloseIdleConnections)
+	a, err := Open(Options{Dir: t.TempDir(), Client: &http.Client{Transport: way}, Agent: &agent.Host{}})
+	ok(t, err)
+	n.run(a)
+	for i := range 10 { // so many that the answer comes in pieces
+		if code, text := n.do(phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.MemoryNote, Name: fmt.Sprint("note-", i), About: "x", Text: strings.Repeat("words ", 300)}}, nil); code != 200 {
+			t.Fatal(code, text)
+		}
+	}
+	asks, made := way.asks.Load(), way.made.Load()
+	const rounds = 50
+	for range rounds {
+		ok(t, a.ping(t.Context()))
+		a.tellMissing(t.Context(), true)
+		a.tellAccounts(t.Context())
+		a.files.mu.Lock()
+		a.files.n = "" // as if it has none of them yet
+		err := a.fetchNotes(t.Context())
+		a.files.mu.Unlock()
+		ok(t, err)
+	}
+	asks, made = way.asks.Load()-asks, way.made.Load()-made
+	if open := way.open.Load(); asks < 5*rounds || made > 10 || open > 10 {
+		t.Errorf("%d requests made %d new connections, and %d are open", asks, made, open)
 	}
 }

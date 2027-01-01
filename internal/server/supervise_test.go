@@ -2860,9 +2860,29 @@ func TestLeftOutIsReported(t *testing.T) {
 		t.Errorf("the coordinator hears %s", got)
 	}
 
+	// What a session left out that the lead never heard of: the report says that it has words of that one too.
+	more(q, q.boss, man)
+	kid = q.begin(man, "", "/w", "c")
+	in(q, kid, "make late")
+	if _, err := q.s.store.Append(kid, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "I do this", By: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	q.ends(kid)
+	if slices.Contains(q.s.store.WordsOf(man), kid) {
+		t.Fatal("the lead heard of it")
+	}
+	q.ends(man)
+	evs, err := q.s.store.Events(q.boss, 0, 0, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(evs, func(ev wire.Event) bool { return strings.Contains(ev.Text, "make late") }); i < 0 || evs[i].From != man || !slices.Contains(evs[i].Words, kid) {
+		t.Errorf("words of %s are in no report, or it does not say so: %d", kid, i)
+	}
+
 	// Of private work only how many, also if it goes on with an outside model later.
 	q = newQuiet(t)
-	kid, _, err := q.s.store.Create(wire.Session{Parent: q.boss, Title: "secret name", Computer: q.pc, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m", Own: true}, "go", "me")
+	kid, _, err = q.s.store.Create(wire.Session{Parent: q.boss, Title: "secret name", Computer: q.pc, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m", Own: true}, "go", "me")
 	if err != nil {
 		t.Fatal(err)
 	}

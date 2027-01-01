@@ -494,6 +494,25 @@ func lastOfTurn(st *store.Private, x store.PrivateThread) (wire.Event, error) {
 	return wire.Event{}, err
 }
 
+// dayLeft says how long a thread of the list still stays, and whether it goes at all. Steps come in
+// without the lock of the asks, so the turn can have ended after the list was made. Then the time in x
+// is that of a step before the end, and the day would be over at once. So once the turn is over, the
+// time is read again. The caller has the lock of the asks.
+func (s *Server) dayLeft(st *store.Private, x store.PrivateThread) (left time.Duration, goes bool) {
+	at := goesAt(x)
+	if at != 0 && time.Until(time.UnixMilli(at)) <= 0 {
+		if s.goes(x, atWork(st, x)) == 0 {
+			return 0, false
+		}
+		now, err := st.Thread(x.ID)
+		if err != nil {
+			return 0, false
+		}
+		at = goesAt(now)
+	}
+	return time.Until(time.UnixMilli(at)), at != 0
+}
+
 // clearOld ends the threads whose day is over, also those that gave no answer, and says when to look
 // again. One at work stays, however long its computer is away: once that is back the server hears
 // whether the turn goes on or is over, and the day begins at that end. The time of the last step is in
@@ -512,14 +531,13 @@ func (s *Server) clearOld() time.Duration {
 	}
 	list, _ := st.List()
 	for _, x := range list {
-		at := goesAt(x)
-		if word, _ := s.privates.ended(x.ID); at == 0 || word != "" {
+		if word, _ := s.privates.ended(x.ID); word != "" {
 			continue
 		}
-		if left := time.Until(time.UnixMilli(at)); left > 0 {
-			next = min(next, left)
-		} else if s.goes(x, atWork(st, x)) == 0 {
+		if left, goes := s.dayLeft(st, x); !goes {
 			continue // what ends that wakes this
+		} else if left > 0 {
+			next = min(next, left)
 		} else if s.endPrivate(x.ID) != nil {
 			next = min(next, askAgain)
 		}
@@ -575,7 +593,7 @@ func (s *Server) tellAsker(x privateAsk, text string) bool {
 	defer s.pushHeard()
 	me, err := s.store.Session(x.Session)
 	l := s.linkOf(x.Computer)
-	if err != nil || l == nil || me.Next != "" || me.Alone >= maxAlone || stoppedLead(me) { // the last one until a person wrote something there
+	if err != nil || l == nil || me.Next != "" || me.Alone >= maxAlone || me.Halter != "" { // the last one until a person wrote something there
 		return false
 	}
 	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{Text: "The private task that you asked for: " + text} })

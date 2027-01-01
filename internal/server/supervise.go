@@ -17,6 +17,7 @@ import (
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -116,6 +117,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		if me.Role != wire.Coordinator {
 			return wire.SupervisorAnswer{}, errors.New("only a coordinator works with pull requests")
 		}
+		if err := s.mayMerge(me.ID); err != nil {
+			return wire.SupervisorAnswer{}, err
+		}
 		x, _, err := s.pullOf(me, l, q)
 		if err != nil {
 			return wire.SupervisorAnswer{}, err
@@ -182,11 +186,30 @@ func hasPR(x wire.Session, q wire.SupervisorAsk) bool {
 	return slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number })
 }
 
+// wasStopped reports whether a session that asks for something was stopped, also if that happened since
+// it asked. In a turn that its agent began by itself there is no message to stop.
+func (s *Server) wasStopped(id string) (bool, error) {
+	now, err := s.store.Session(id)
+	return err == nil && (now.Halter != "" || len(s.store.Halting(id)) > 0), err
+}
+
+// mayMerge refuses a merge of a session that was stopped.
+func (s *Server) mayMerge(id string) error {
+	stopped, err := s.wasStopped(id)
+	if err == nil && stopped {
+		return errors.New("this session was stopped, so nothing was merged; end your turn")
+	}
+	return err
+}
+
 // superviseMerge is pr for a lead. That has a word of its own, because an older app
 // does not hold a lead to the rights of its coordinator.
 func (s *Server) superviseMerge(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	if me.Role != wire.Lead {
 		return wire.SupervisorAnswer{}, errors.New("only a lead asks it this way")
+	}
+	if err := s.mayMerge(me.ID); err != nil {
+		return wire.SupervisorAnswer{}, err
 	}
 	x, over, err := s.pullOf(me, l, q)
 	if err != nil {
@@ -457,7 +480,7 @@ func (s *Server) row(me, x wire.Session) string {
 	if x.Limit != nil {
 		return rowAs(me, x, s.limitSays(x.Limit))
 	}
-	if !busy(x) && s.waitsForWork(x) {
+	if !busy(x) && !halted(x) && s.waitsForWork(x) { // one that was stopped does not hear of that work
 		x.State = waiting
 	}
 	return row(me, s.timed(x))
@@ -506,7 +529,7 @@ func rowAs(me, x wire.Session, says string) string {
 	}
 	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error",
 		waiting: "waits for its own sessions"}[x.State]
-	if x.State == wire.Idle && x.Halter != "" { // the end of its turn does not say so
+	if halted(x) { // the end of its turn does not say so
 		state = "stopped before it was finished"
 	}
 	if x.State == waiting && len(x.Landings) > 0 {
@@ -823,12 +846,9 @@ func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAs
 // the session with this name or to a new one. A lead that only waits for its own
 // sessions is not at work, so leads have a bound of their own.
 func (s *Server) room(me wire.Session, to, role string) error {
-	// It can be stopped since it asked. In a turn that its agent began by itself there is no message to stop.
-	now, err := s.store.Session(me.ID)
-	if err != nil {
+	if stopped, err := s.wasStopped(me.ID); err != nil {
 		return err
-	}
-	if stoppedLead(now) || len(s.store.Halting(me.ID)) > 0 {
+	} else if stopped {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
 	}
 	if me.Alone >= maxAlone {
@@ -953,6 +973,7 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	} else if role != "" {
 		text = s.withRole(l, role, q.Folder, kind, q.Model, text)
 	}
+	var along gaveAlong
 	made, after, ask, err := func() (made string, after func(), ask wire.SupervisorAnswer, err error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -966,12 +987,19 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 			}
 			q.Effort = "" // that of the supervisor was only a beginning
 		}
+		if before == nil {
+			along = s.givesAlong(me, l, q.Give)
+		}
 		ask = asksFor(me, q, acc, where, role, before, chosen && several(accounts, kind))
+		if ask.Ask != "" && len(along.tools) > 0 {
+			ask.Along = along.tools
+			ask.Ask = strings.Replace(ask.Ask, "\n\nThe message:\n", "\nIt gets these tools along: "+strings.Join(along.names, ", ")+".\n\nThe message:\n", 1)
+		}
 		if wait, err := s.waitsForYes(me, ask, me.Own || before != nil && before.Own, q.OK); wait || err != nil {
 			return "", nil, ask, err
 		}
 		row := wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
-			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own}
+			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own, Along: along.tools}
 		if before != nil {
 			made, after, err = s.takeOver(*before, row, l, wire.Event{Text: text, By: me.Role, From: me.ID}, "The coordinator let another lead take over from this one")
 			if no := (refusal{}); err != nil && !errors.As(err, &no) {
@@ -1004,7 +1032,68 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	if q.Account != "" { // from an older app or conversation, or made up
 		out += " Workmate chose the account."
 	}
-	return wire.SupervisorAnswer{Text: out}, nil
+	if before != nil && len(q.Give) > 0 {
+		out += " It has the tools that the lead before it was given, and no others."
+	}
+	return wire.SupervisorAnswer{Text: out + along.says()}, nil
+}
+
+// gaveAlong is what a session gives one that it starts, of the tools.
+type gaveAlong struct {
+	tools []wire.ToolAlong
+	names []string // of those, as the agent and a person read them
+	left  []string // as the agent called them
+}
+
+const maxGive = 20 // tools that one session gives along
+
+// givesAlong looks what of this a session has itself now, in the turn that goes on.
+func (s *Server) givesAlong(me wire.Session, l *link, want []wire.ToolGive) (out gaveAlong) {
+	if len(want) == 0 {
+		return out
+	}
+	for i := range want {
+		if want[i].Name, _ = toolbox.Plain(want[i].Name, 60); want[i].Name == "" {
+			want[i].Name = "a tool without a name"
+		}
+	}
+	for _, w := range want[min(len(want), maxGive):] {
+		out.left = append(out.left, w.Name)
+	}
+	want = want[:min(len(want), maxGive)]
+	x, err := s.toolSession(me.ID, caller{id: l.id})
+	if err != nil {
+		for _, w := range want {
+			out.left = append(out.left, w.Name)
+		}
+		return out
+	}
+	tools, left := s.tools.Gives(x, want)
+	out.tools, out.left = tools, append(left, out.left...)
+	for _, t := range tools {
+		v, err := s.tools.View(t.Tool)
+		if err != nil { // removed just now: then it is nobody's
+			continue
+		}
+		name := v.Name
+		if t.Reads {
+			name += " (only reading)"
+		}
+		out.names = append(out.names, name)
+	}
+	return out
+}
+
+// says is what the agent hears of it. What was left has one reason for all: another one for a tool that is off
+// would tell that there is such a tool.
+func (g gaveAlong) says() (out string) {
+	if len(g.names) > 0 {
+		out = "\nIt got along: " + strings.Join(g.names, ", ") + ". It can use that as long as you have it too, and only as its own folder, model and place allow."
+	}
+	if len(g.left) > 0 {
+		out += "\nNot given along: " + strings.Join(slices.Compact(g.left), ", ") + ". You can only give what you have yourself, and not what the user turned on for only this session."
+	}
+	return out
 }
 
 // forStarted chooses the account of a session that another one starts. It needs
@@ -1429,21 +1518,27 @@ func (s *Server) tellMissed(id string) {
 // hearsAgain is for one that heard nothing any more until a person said something there. It is at work
 // with that now, and what it missed comes right behind it.
 func (s *Server) hearsAgain(x wire.Session) {
-	s.reports.Lock()
-	defer s.reports.Unlock()
-	defer s.pushHeard()
-	s.tellMissed(x.ID)
-	if l := s.linkOf(x.Computer); l != nil {
-		s.tellLandings(l)
+	if x.Role == "" {
+		return
 	}
+	func() {
+		s.reports.Lock()
+		defer s.reports.Unlock()
+		defer s.pushHeard()
+		s.tellMissed(x.ID)
+		if l := s.linkOf(x.Computer); l != nil {
+			s.tellLandings(l)
+		}
+	}()
+	s.tellHeld(x.Computer) // also what a Stop took back, and the end of a session that is deleted
 }
 
 // personAnswered looks whether an answer ended that. Was is the session just before it.
 func (s *Server) personAnswered(was wire.Session) {
-	if was.Role == "" || was.Alone < maxAlone {
+	if was.Alone < maxAlone && !stoppedByPerson(was) {
 		return
 	}
-	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone {
+	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone && now.Halter == "" {
 		s.hearsAgain(now)
 	}
 }
@@ -1660,7 +1755,7 @@ func (s *Server) tellOrHold(r ending) error {
 			return y.supervisor == r.supervisor && y.work.ID == r.work.ID && y.wait == 0 && y.about < r.about
 		})
 	}
-	if (err == errSpent || r.gone && err == errOff) && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == r.work.ID && y.about == r.about && y.wait == r.wait }) {
+	if (err == errSpent || r.gone && (err == errOff || err == errStopped)) && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == r.work.ID && y.about == r.about && y.wait == r.wait }) {
 		s.held = append(s.held, r)
 	}
 	return err
@@ -1689,6 +1784,8 @@ type ending struct {
 var (
 	errSpent = errors.New("every account of the one that leads is used up")
 	errOff   = errors.New("the computer is not linked now")
+
+	errStopped error = deaf("the user stopped it") // until somebody writes in it
 )
 
 // deaf says why a supervisor does not hear how work ended.
@@ -1709,8 +1806,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("the coordinator stopped that work") // else that would make the lead go on
 	case me.Role == wire.Lead && me.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped it") // until somebody writes in it
-	case stoppedLead(me):
-		return deaf("the user stopped it")
+	case me.Halter != "":
+		return errStopped
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
 	case l == nil:
@@ -1721,9 +1818,9 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	return nil
 }
 
-// stoppedLead reports whether somebody stopped a lead and nobody wrote in it since. It hears nothing
-// then, or it would go on by itself. What it missed comes after the next message.
-func stoppedLead(x wire.Session) bool { return x.Role == wire.Lead && x.Halter != "" }
+// stoppedByPerson reports whether a person stopped a session and nobody wrote in it since. It hears
+// nothing then, or it would go on by itself. What it missed comes after the next message.
+func stoppedByPerson(x wire.Session) bool { return x.Halter != "" && x.Halter != wire.Coordinator }
 
 // asksSupervisor is all that the app needs to ask a supervisor about work of a
 // session under it: who that is, and how its agent starts. The question shows what
@@ -1817,6 +1914,7 @@ func (s *Server) faults(computer string) {
 		return
 	}
 	s.tellLandings(l)
+	s.tellTaken(l)
 	list := s.store.List()
 	all, helps := map[string]wire.Session{}, map[string]bool{}
 	for _, x := range list {
@@ -1854,6 +1952,38 @@ func (s *Server) faults(computer string) {
 		}
 	}
 	s.tellChecks(l) // last, so that a coordinator hears of its lead what it did before
+}
+
+// tellTaken tells supervisors again what a Stop took back before a model read it, as far as nothing else
+// says it: a note, and the end of work in a session that is deleted. It needs reports.
+func (s *Server) tellTaken(l *link) {
+	for _, x := range s.store.List() {
+		if x.Computer != l.id || x.Role == "" {
+			continue
+		}
+		for _, old := range s.store.Retell(x.ID) {
+			if old.About > 0 {
+				if _, err := s.store.Session(old.From); err == nil {
+					continue // tellMissed does
+				}
+			}
+			if s.hears(x, l, x) != nil {
+				break
+			}
+			evs, err := s.write(x.ID, l, func(me wire.Session) wire.Event {
+				ev := wire.Event{From: old.From, Threads: old.Threads, About: old.About, Upto: old.Upto, Under: old.Under, Again: old.Seq, Words: old.Words}
+				if ev.Text = strings.TrimPrefix(strings.TrimPrefix(old.Text, store.FromWorkmate+" "), notSeen); old.Own && !me.Own {
+					ev.Text = "Something was told here on a local model, and a Stop took it back before the model read it. What it was does not go to an outside model. Tell the user."
+				}
+				return ev
+			})
+			if err != nil {
+				break // later, once an account has room
+			}
+			s.pushEvents(x.ID, evs)
+			s.deliver(x.ID, evs)
+		}
+	}
 }
 
 // reportWaits reports whether the end of the work of a session is still told later. If
@@ -1958,6 +2088,11 @@ func (s *Server) tell(r ending) error {
 		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
+		for _, z := range r.left { // steps of sessions under a lead stand in its report
+			if z.of != "" && !slices.Contains(ev.Words, z.of) {
+				ev.Words = append(ev.Words, s.store.WordsOf(z.of)...)
+			}
+		}
 		ev.Fine = s.reportFine(me, r, ev)
 		return ev
 	})
@@ -1976,6 +2111,9 @@ func (s *Server) tell(r ending) error {
 	s.deliver(r.supervisor, out)
 	return nil
 }
+
+// notSeen is for a coordinator, of which the conversation does not show what Workmate tells it.
+const notSeen = "The user does not see this message. "
 
 // write chooses the account of a supervisor, and stores a message of
 // Workmate itself for it. One that is about no other session gets the name of the
@@ -2005,12 +2143,16 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 	}
 	about := store.FromWorkmate + " "
 	if me.Role == wire.Coordinator {
-		about += "The user does not see this message. "
+		about += notSeen
 	}
 	ev := message(me)
 	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, store.NewID(), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
 	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
-	return s.store.Append(me.ID, ev)
+	evs, err := s.store.Tell(me.ID, ev)
+	if errors.Is(err, store.ErrStopped) { // just now
+		return nil, errStopped
+	}
+	return evs, err
 }
 
 // reportOf is the message to a supervisor about the end of work.

@@ -68,6 +68,7 @@ func (s *session) counts(seq int64, person bool) {
 func (s *session) uncounts(seq int64) {
 	s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.seq == seq })
 	s.inARow()
+	s.unlifts(seq)
 }
 
 func (s *session) inARow() {
@@ -83,6 +84,10 @@ func (s *session) inARow() {
 // turnsTo takes from a message whose work this is now, and which model does it.
 func (s *session) turnsTo(ev wire.Event) {
 	x := &s.sum
+	if ev.Pressed == wire.PressedTool { // the same work, by who did it
+		s.asked = ev.Seq
+		return
+	}
 	if ev.Cut == "" {
 		// A reply is a part of the work that goes on here, and gives a session that a
 		// person had taken over back to who led it.
@@ -353,7 +358,7 @@ func (s *session) rests() bool {
 	if s.sum.State != wire.Running || s.turns > 0 || s.alone != nil || s.sum.Parked || s.atWork() {
 		return false
 	}
-	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && !s.stoppedLead() { // the message waited behind it
+	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && s.sum.Halter == "" { // the message waited behind it
 		s.wait = s.cut.at
 	}
 	if s.sum.State = wire.Idle; s.fell || s.wait != nil {

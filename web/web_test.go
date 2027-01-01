@@ -3,8 +3,12 @@ package web
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image/png"
+	"io"
 	"net/http/httptest"
 	"os"
 	"regexp"
@@ -105,7 +109,74 @@ func TestTheWorkerOnlyShowsNotices(t *testing.T) {
 	}
 }
 
-// check/build.sh runs this once more with the page packed, as the app has it.
+// However the page is in the program, and whether a browser takes gzip or not, it gets the page of the
+// source, and the same headers: what the page may load, and how long it is kept. All is worked out here
+// from the source, because check/build.sh runs this once more with the page packed, as the app and the
+// server have it.
+func TestABrowserGetsTheSamePage(t *testing.T) {
+	source, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(source)
+	if want := fmt.Sprintf("%x", sum[:6]); Page != want {
+		t.Errorf("the version that a page compares is %s, not %s", Page, want)
+	}
+	for _, app := range []bool{false, true} {
+		mark, worker := `<html data-page="`+Page+`" `, "; worker-src 'self'"
+		if app {
+			mark, worker = "<html data-app "+strings.TrimPrefix(mark, "<html "), ""
+		}
+		page := bytes.Replace(source, []byte("<html "), []byte(mark), 1)
+		runs := map[string]string{}
+		for _, m := range regexp.MustCompile(`(?s)<(script|style)>(.*?)</`).FindAllSubmatch(page, -1) {
+			sum := sha256.Sum256(m[2])
+			runs[string(m[1])] += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		}
+		whole := sha256.Sum256(page)
+		want := map[string]string{
+			"Content-Type":            "text/html; charset=utf-8",
+			"Cache-Control":           "no-cache",
+			"Vary":                    "Accept-Encoding",
+			"Etag":                    fmt.Sprintf(`"%x"`, whole[:8]),
+			"Content-Security-Policy": "default-src 'none'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + runs["script"] + "; style-src" + runs["style"] + worker,
+		}
+		h := Handler(app)
+		for _, takes := range []string{"", "identity", "br", "gzip", "gzip, deflate, br"} {
+			packed := strings.Contains(takes, "gzip")
+			ask := func(tag string) *httptest.ResponseRecorder {
+				w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)
+				r.Header.Set("Accept-Encoding", takes)
+				r.Header.Set("If-None-Match", tag)
+				h.ServeHTTP(w, r)
+				return w
+			}
+			w := ask("")
+			body := io.Reader(w.Body)
+			if packed {
+				if body, err = gzip.NewReader(w.Body); err != nil {
+					t.Fatalf("%q: %v", takes, err)
+				}
+			}
+			if got, err := io.ReadAll(body); err != nil || w.Code != 200 || !bytes.Equal(got, page) {
+				t.Errorf("app %v, %q: %d, %d bytes and not %d: %v", app, takes, w.Code, len(got), len(page), err)
+			}
+			if got := w.Header().Get("Content-Encoding"); (got == "gzip") != packed || !packed && got != "" {
+				t.Errorf("app %v, %q: packed as %q", app, takes, got)
+			}
+			for name, x := range want {
+				if got := w.Header().Get(name); got != x {
+					t.Errorf("app %v, %q: %s is %q, not %q", app, takes, name, got, x)
+				}
+			}
+			if w := ask(want["Etag"]); w.Code != 304 || w.Body.Len() != 0 {
+				t.Errorf("app %v, %q: %d for a page that it has", app, takes, w.Code)
+			}
+		}
+	}
+}
+
+// check/build.sh runs this once more with the page packed, as the app and the server have it.
 func TestThePageIsWhole(t *testing.T) {
 	source, err := os.ReadFile("index.html")
 	if err != nil {

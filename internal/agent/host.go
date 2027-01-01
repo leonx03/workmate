@@ -229,6 +229,8 @@ type Job struct {
 	Only    bool      // it works with Model and no other; that is its full name then. See only.go
 	Since   time.Time // when the message came in, to measure from
 	Joins   bool      // a person sent the message, so it may join the turn that runs
+	Anew    bool      // a new conversation begins with this message; History is what was said before
+	Tooled  bool      // a person just turned a tool on, so an agent that does not have it yet may not take this
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -590,6 +592,9 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
 		r = nil // it only hears at its start how much the model holds
 	}
+	if j.Anew {
+		j.Conversation = ""
+	}
 	if r != nil && (r.only != j.Only || r.unlike(&j)) && r.rest(startsAnew) {
 		r = nil // nor which model its helpers use. One at work first ends its turn; see begin
 	}
@@ -604,7 +609,9 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	}
 	// The message can be older than the conversation: it left the server before
 	// that heard its name, and the agent before this one is gone.
-	if j.Conversation == "" {
+	if j.Anew {
+		h.talks.Delete(j.Session)
+	} else if j.Conversation == "" {
 		j.Conversation = h.talk(j.Session, j.Account.ID)
 	}
 	t.text, t.before = strings.TrimPrefix(t.text, t.before), "" // Begin is asked again
@@ -625,7 +632,11 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		if j.Earlier != "" {
 			said += "\n\n" + EarlierFiles(j.Earlier)
 		}
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
+		why := "This conversation began with another model."
+		if j.Anew {
+			why = "This is a new conversation in the same session, because a conversation of Codex only learns its tools when it begins. The files are as they were."
+		}
+		t.text = why + " This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(&t)
 }
@@ -886,7 +897,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	if r.begun { // else Codex began it by itself, which calls no itself, and what is counted still waits
+	if r.begun { // else nobody saw it begin, and what is counted still waits
 		r.turns = max(r.turns-1, 0)
 	}
 	r.again = nil
@@ -978,6 +989,20 @@ func (h *Host) AnswerWith(session, id string, got Said, here bool) bool {
 // that to who asked. If a person answered just before, that stands.
 func (h *Host) LeaveOut(session, id string) bool {
 	return h.answer(session, id, Said{Nobody: true}, false, false)
+}
+
+// ToolOf gives the Tool of a question that waits for a person, or nothing if that is not open.
+func (h *Host) ToolOf(session, id string) string {
+	r := h.get(session)
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if q, is := r.asks[id]; is && q.got == nil {
+		return q.ev.Tool
+	}
+	return ""
 }
 
 // Offers reports whether an open question of Workmate itself can be answered for

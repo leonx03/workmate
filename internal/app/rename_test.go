@@ -1477,10 +1477,10 @@ func TestWhatIsAtWorkKeepsAFolder(t *testing.T) {
 	})
 	stays("with a command in the background", "background "+id)
 	u.lets("b")
+	// The agent begins a turn by itself once its command is done, and that is work too. Just before it
+	// nothing is in the way for a moment, so the end of that turn counts and not the first quiet look.
+	u.once("slow a", "b", "quick after-b")
 	eventually(t, "it is done", func() bool { return len(u.app.LookAtMove(t.Context(), at, "", "job", false).InWay) == 0 })
-	for _, w := range []string{"slow a"} {
-		u.once(w)
-	}
 	var out Moved
 	if code, text := inWindow(u.app, "POST", "/app/folder/move", map[string]string{"path": at, "name": "job"}, &out); code != 200 || !out.Done {
 		t.Errorf("after that: %d %s", code, text)
@@ -1586,22 +1586,29 @@ func TestAMoveGoesByWhatAPersonSaw(t *testing.T) {
 // Less than a person saw is no reason to ask again, and each thing more is.
 func TestWhatIsMoreThanAPersonSaw(t *testing.T) {
 	saw := ToMove{Others: []wire.HasToo{{Computer: "a", Path: "/w", Sure: true}, {Computer: "b", Path: "/w"}}, Joined: []wire.HasToo{{Computer: "c", Path: "/n"}},
-		Along: GoesAlong{Sessions: 2, Along: wire.Along{Skills: 2}}, Joins: wire.Along{Memory: 1}, Stays: []wire.Stays{{Kind: "start", Folder: "n"}}, Closes: []string{"/w/r"}}
+		Along: GoesAlong{Sessions: 2, Along: wire.Along{Skills: 2}}, Joins: wire.Along{Memory: 1}, Stays: []wire.Stays{{Kind: "start", Folder: "n"}}, Closes: []string{"/w/r"},
+		Tools: []wire.ToolThere{{ID: "t", Name: "Notes"}, {ID: "u", Name: "Mail"}}}
 	for name, c := range map[string]struct {
 		more bool
 		is   func(*ToMove)
 	}{
-		"the same":                  {false, func(*ToMove) {}},
-		"nobody has it any more":    {false, func(x *ToMove) { *x = ToMove{} }},
-		"one may have it, or not":   {false, func(x *ToMove) { x.Others[0].Sure, x.Others[1].Off = false, true }},
-		"more sessions":             {false, func(x *ToMove) { x.Along.Sessions = 9 }},
-		"more that nobody loses":    {false, func(x *ToMove) { x.Others, x.Along.Skills = nil, 5 }},
-		"another one":               {true, func(x *ToMove) { x.Others[1].Computer = "d" }},
-		"one has it after all":      {true, func(x *ToMove) { x.Others[1].Sure = true }},
-		"one loses more":            {true, func(x *ToMove) { x.Along.Files = 1 }},
-		"one has the new name":      {true, func(x *ToMove) { x.Joined[0].Path = "/m" }},
-		"more counts under it":      {true, func(x *ToMove) { x.Joins.Instructions = 1 }},
-		"something else stays":      {true, func(x *ToMove) { x.Stays[0].Kind = "file" }},
+		"the same":                {false, func(*ToMove) {}},
+		"nobody has it any more":  {false, func(x *ToMove) { *x = ToMove{} }},
+		"one may have it, or not": {false, func(x *ToMove) { x.Others[0].Sure, x.Others[1].Off = false, true }},
+		"more sessions":           {false, func(x *ToMove) { x.Along.Sessions = 9 }},
+		"more that nobody loses":  {false, func(x *ToMove) { x.Others, x.Along.Skills = nil, 5 }},
+		"another one":             {true, func(x *ToMove) { x.Others[1].Computer = "d" }},
+		"one has it after all":    {true, func(x *ToMove) { x.Others[1].Sure = true }},
+		"one loses more":          {true, func(x *ToMove) { x.Along.Files = 1 }},
+		"one has the new name":    {true, func(x *ToMove) { x.Joined[0].Path = "/m" }},
+		"more counts under it":    {true, func(x *ToMove) { x.Joins.Instructions = 1 }},
+		"something else stays":    {true, func(x *ToMove) { x.Stays[0].Kind = "file" }},
+		"a tool waits no longer":  {false, func(x *ToMove) { x.Tools = x.Tools[1:] }},
+		"it has another name now": {false, func(x *ToMove) { x.Tools = []wire.ToolThere{{ID: "t", Name: "Jots"}} }},
+		"another tool waits": {true, func(x *ToMove) {
+			x.holds(wire.Moving{Tools: []wire.ToolThere{{ID: "v", Name: "Notes"}}})
+			x.Others, x.Along = saw.Others, saw.Along
+		}},
 		"another opening is closed": {true, func(x *ToMove) { x.Closes = []string{"/w/r", "/w/s"} }},
 	} {
 		x := saw

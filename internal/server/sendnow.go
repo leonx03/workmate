@@ -91,6 +91,7 @@ func (s *Server) pressWaiting(w http.ResponseWriter, r *http.Request, c caller, 
 	if len(orders) > 0 {
 		s.passOrders(sum.ID, orders...)
 	}
+	s.stopsOwn(s.linkOf(sum.Computer), sum.ID) // without the message an earlier Stop can hold again
 	s.rested(sum.ID)
 	if now || len(orders) > 0 {
 		w.WriteHeader(http.StatusAccepted)

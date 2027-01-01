@@ -39,19 +39,20 @@ const (
 
 // ToMove is what a person sees then.
 type ToMove struct {
-	Path   string        `json:"path"`
-	To     string        `json:"to,omitempty"` // empty if it cannot be there
-	Along  GoesAlong     `json:"along"`
-	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
-	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
-	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
-	Stays  []wire.Stays  `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
-	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
-	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
-	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
-	Where  string        `json:"where,omitempty"`  // the folder of the first of those
-	InWay  []Hurdle      `json:"inWay,omitempty"`
-	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+	Path   string           `json:"path"`
+	To     string           `json:"to,omitempty"` // empty if it cannot be there
+	Along  GoesAlong        `json:"along"`
+	Others []wire.HasToo    `json:"others,omitempty"` // each loses what is in wire.Along
+	Joins  wire.Along       `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
+	Joined []wire.HasToo    `json:"joined,omitempty"` // who has that name
+	Tools  []wire.ToolThere `json:"tools,omitempty"`  // that have a choice for the new name already: each waits in the folder for Use here
+	Stays  []wire.Stays     `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
+	Closes []string         `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
+	Long   int              `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
+	Again  int              `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
+	Where  string           `json:"where,omitempty"`  // the folder of the first of those
+	InWay  []Hurdle         `json:"inWay,omitempty"`
+	Unseen []string         `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
 
 	// Of one that gets another folder around it: whether it keeps the rules that count now, what is
 	// something else then, and a sum of the rules that this was worked out from.
@@ -81,6 +82,7 @@ func (x *ToMove) holds(held wire.Moving) {
 	if len(held.Stays) > 0 {
 		x.Stays = held.Stays
 	}
+	x.Tools = held.Tools
 }
 
 // losesMore reports whether somebody loses something, or gets something that counts, that an earlier
@@ -97,6 +99,9 @@ func (x ToMove) losesMore(saw ToMove) bool {
 	return x.moreThan(saw) || who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
 		who(x.Joined, saw.Joined) || what(x.Joins, saw.Joins) ||
 		slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return !slices.Contains(saw.Stays, s) }) ||
+		slices.ContainsFunc(x.Tools, func(t wire.ToolThere) bool {
+			return !slices.ContainsFunc(saw.Tools, func(s wire.ToolThere) bool { return s.ID == t.ID })
+		}) ||
 		slices.ContainsFunc(x.Closes, func(path string) bool { return !slices.Contains(saw.Closes, path) })
 }
 
@@ -282,7 +287,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, g goal) (ToMo
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays, out.before = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays, x.Before
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays, out.before, out.Tools = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays, x.Before, x.Tools
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -1204,7 +1209,7 @@ func hurdlesOf(in []wire.InWay) (list []Hurdle) {
 		case wire.WayStart:
 			h.Text = "New sessions begin with something else in " + x.Folder + " already, on another computer or from before. Make that the same first."
 		case wire.WayTool:
-			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already. Take those away there first, in the Workmate window on a computer, or choose another name or place."
+			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already, and the server is too old to let those wait. Update the server first, or choose another name or place."
 		case wire.WayName:
 			h.Text = "The present name and " + x.Folder + " are in each other, because two linked folders have one name. Choose another name or place."
 		default:

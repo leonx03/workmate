@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -239,7 +240,13 @@ func TestALeadThatAPersonStoppedHearsNothing(t *testing.T) {
 
 // A report that waits for the turn that is stopped does not begin the next one. The lead gets it anew
 // after a message.
-func TestAReportThatWaitedWhenALeadWasStopped(t *testing.T) {
+func TestAReportThatWaitedWhenItsSupervisorWasStopped(t *testing.T) {
+	for _, role := range []string{wire.Lead, wire.Coordinator} {
+		t.Run(role, func(t *testing.T) { reportWaitedAtAStop(t, role) })
+	}
+}
+
+func reportWaitedAtAStop(t *testing.T, role string) {
 	for what, x := range map[string]struct {
 		joins bool
 		ends  func(k *tide, lead, name string)
@@ -255,7 +262,7 @@ func TestAReportThatWaitedWhenALeadWasStopped(t *testing.T) {
 	} {
 		k := newTide(t)
 		k.lets(x.joins)
-		lead := k.gives("", wire.Lead, "d")
+		lead := k.gives("", role, "d")
 		kid := k.gives(lead, "", "d")
 		k.ends(kid)
 		name := store.CommandID(k.s.store.Pending(lead)[0])
@@ -483,7 +490,7 @@ func stoppedAtRest(t *testing.T) (p *tide, boss, lead, kid string) {
 func (p *tide) stays(what, lead, kid string) {
 	p.t.Helper()
 	for _, when := range []string{"at once", "after a new start"} {
-		if x := p.session(lead); busy(x) || x.Limit != nil || !stoppedLead(x) || len(p.reports(lead, kid)) != 0 {
+		if x := p.session(lead); busy(x) || x.Limit != nil || !stoppedByPerson(x) || len(p.reports(lead, kid)) != 0 {
 			p.t.Errorf("%s, %s: %s, waits %+v, stopped by %q, %d reports", what, when, x.State, x.Limit, x.Halter, len(p.reports(lead, kid)))
 		}
 		p.pier.again()
@@ -602,6 +609,181 @@ func TestAStoppedLeadSetsNobodyToWork(t *testing.T) {
 		was := p.lasts()
 		if got, err := p.s.supervised(before, p.l, asks(lead, kid)[do]); err == nil || !strings.Contains(err.Error(), "was stopped") || p.lasts() != was {
 			t.Errorf("%s after Stop: %+v %v", do, got, err)
+		}
+	}
+}
+
+// A stopped lead merges nothing, in no turn. The server is asked just before the merge, so a Stop that
+// comes while it is being asked counts too.
+func TestAStoppedLeadMergesNothing(t *testing.T) {
+	merges := func(p *tide, me wire.Session) string {
+		_, err := p.s.supervised(me, p.l, wire.SupervisorAsk{Session: me.ID, Do: "merge", Repo: "me/shop", Number: 3, Commit: "c1"})
+		if err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	p, boss, lead, kid := stoppedAtRest(t)
+	p.looks(kid, ci(3, "c1", wire.ChecksPassed))
+	p.happen(lead, wire.Event{Kind: wire.Text, Text: "My command has ended."})
+	if why := merges(p, p.session(lead)); !strings.Contains(why, "was stopped") {
+		t.Errorf("in a turn of its own: %q", why)
+	}
+	p.happen(lead, wire.Event{Kind: wire.Done})
+	p.write(lead, "go on")
+	p.takes(lead)
+	if why := merges(p, p.session(lead)); why != "" {
+		t.Errorf("after a message: %q", why)
+	}
+	p.ends(lead) // and what it missed
+	p.write(lead, "and merge it")
+	p.takes(lead)
+
+	before := p.session(lead) // as it was when the request came in
+	p.must("phone", "POST", "/api/sessions/"+lead+"/stop", nil)
+	if why := merges(p, before); !strings.Contains(why, "was stopped") {
+		t.Errorf("stopped while it asked: %q", why)
+	}
+	p.halted(lead)
+	p.write(boss, "let it go on")
+	p.takes(boss)
+	if _, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "send", To: lead, Text: "merge it"}); err != nil {
+		t.Fatal(err)
+	}
+	p.takes(lead)
+	if why := merges(p, p.session(lead)); why != "" {
+		t.Errorf("after a message of its coordinator: %q", why)
+	}
+}
+
+// ownStops gives the Stops on the line that name no message.
+func (p *tide) ownStops() []wire.Command {
+	return slices.DeleteFunc(only(drain(p.l), "stop"), func(c wire.Command) bool { return len(c.Only) > 0 })
+}
+
+// What a stopped lead left in the background can end, and then its agent begins a turn by itself. That
+// is stopped each time, until somebody writes in it.
+func TestWhatAStoppedLeadBeginsItselfIsStopped(t *testing.T) {
+	own := wire.Event{Kind: wire.Text, Text: "My command has ended."}
+	p, boss, lead, _ := stoppedAtRest(t)
+	p.l.hello.Presses = true
+	drain(p.l)
+	stopped := func(what string) {
+		t.Helper()
+		p.happen(lead, wire.Event{Kind: wire.Tool, ID: "sub", Parent: "task", Tool: "Read"})
+		if list := p.ownStops(); len(list) != 0 {
+			t.Errorf("%s: a subagent that still ran was stopped: %+v", what, list)
+		}
+		p.happen(lead, own)
+		list := p.ownStops()
+		if len(list) != 1 || list[0].Session != lead || list[0].ID == "" {
+			t.Fatalf("%s: the app got %+v", what, list)
+		}
+		p.happen(lead, own)
+		p.happen(lead, wire.Event{Kind: wire.Got, ID: "stop:" + list[0].ID})
+		p.happen(lead, own) // it takes a moment to end
+		if list := p.ownStops(); len(list) != 0 {
+			t.Errorf("%s: it is stopped again: %+v", what, list)
+		}
+		p.halted(lead)
+		if x := p.session(lead); x.State != wire.Idle || !stoppedByPerson(x) || x.Halter != "phone" {
+			t.Errorf("%s: %s, stopped by %q", what, x.State, x.Halter)
+		}
+	}
+	stopped("the first time")
+	stopped("once more")
+	p.pier.again()
+	stopped("after a new start")
+	p.write(lead, "go on")
+	p.takes(lead)
+	p.ends(lead)
+	drain(p.l)
+	p.happen(lead, own)
+	if list := p.ownStops(); len(list) != 0 {
+		t.Errorf("after a message: %+v", list)
+	}
+	p.happen(lead, wire.Event{Kind: wire.Done})
+
+	// Its coordinator can stop it too, and lets it go on with a message.
+	p.write(boss, "stop it")
+	p.takes(boss)
+	p.write(lead, "one more thing")
+	p.takes(lead)
+	ask := func(do string) {
+		t.Helper()
+		if _, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: do, To: lead, Text: "go on"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask("stop")
+	p.halted(lead)
+	drain(p.l)
+	p.happen(lead, own)
+	if list := p.ownStops(); len(list) != 1 {
+		t.Errorf("stopped by its coordinator: %+v", list)
+	}
+	p.halted(lead)
+	ask("send")
+	p.takes(lead)
+	p.ends(lead)
+	drain(p.l)
+	p.happen(lead, own)
+	if list := p.ownStops(); len(list) != 0 {
+		t.Errorf("after a message of its coordinator: %+v", list)
+	}
+}
+
+// Who was not stopped goes on by itself as before.
+func TestWhoMayBeginATurnByItself(t *testing.T) {
+	own := wire.Event{Kind: wire.Text, Text: "My command has ended."}
+	p := newTide(t)
+	p.l.hello.Presses = true
+	lead := p.gives("", wire.Lead, "d")
+	kid := p.gives(lead, "", "d")
+	p.ends(lead)
+	drain(p.l)
+	p.happen(lead, own)
+	p.happen(lead, wire.Event{Kind: wire.Done})
+	p.ends(kid)
+	if n := len(p.reports(lead, kid)); n != 1 || !busy(p.session(lead)) {
+		t.Errorf("a lead that was not stopped heard %d times, %s", n, p.session(lead).State)
+	}
+}
+
+// A message can come just when the command of a stopped lead ends. It is never stopped along: either it
+// was first and nothing is stopped, or the app hears of the Stop before the message.
+func TestAMessageJustWhenAStoppedLeadBegins(t *testing.T) {
+	own := []wire.Posted{{Event: wire.Event{Kind: wire.Text, Text: "My command has ended.", Src: "late", N: 1}}}
+	for _, how := range []string{"the message is first", "the turn is first", "together"} {
+		for range map[bool]int{false: 1, true: 30}[how == "together"] {
+			p, _, lead, _ := stoppedAtRest(t)
+			p.l.hello.Presses = true
+			drain(p.l)
+			own[0].Session = lead
+			begins := func() { p.do("pc", "POST", "/api/app/events", own) }
+			writes := func() { p.do("phone", "POST", "/api/sessions/"+lead+"/messages", map[string]string{"text": "go on"}) }
+			switch how {
+			case "the message is first":
+				writes()
+				begins()
+			case "the turn is first":
+				begins()
+				writes()
+			default:
+				var both sync.WaitGroup
+				both.Go(begins)
+				both.Go(writes)
+				both.Wait()
+			}
+			list := only(drain(p.l), "stop", wire.User)
+			at := slices.IndexFunc(list, func(c wire.Command) bool { return c.Type == wire.User && strings.Contains(c.Text, "go on") })
+			stop := slices.IndexFunc(list, func(c wire.Command) bool { return c.Type == "stop" })
+			if at < 0 || stop > at || how == "the message is first" && stop >= 0 || how == "the turn is first" && stop < 0 {
+				t.Errorf("%s: the app got %+v", how, list)
+			}
+			if x := p.session(lead); x.Halter != "" || !busy(x) {
+				t.Errorf("%s: %s, stopped by %q", how, x.State, x.Halter)
+			}
 		}
 	}
 }

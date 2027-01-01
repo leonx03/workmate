@@ -7,12 +7,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/toolbox"
+	outside "github.com/leonx03/workmate/internal/toolbox/made"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -23,8 +26,8 @@ type presses struct {
 	w     http.Handler
 }
 
-func newPresses(t *testing.T) *presses {
-	p := &presses{tooled: newTooled(t), pages: make(chan string, 9)}
+func newPresses(t *testing.T, change ...func(*App)) *presses {
+	p := &presses{tooled: newTooled(t, change...), pages: make(chan string, 9)}
 	p.w = p.app.Window(Desktop{LoginURL: func() string { return "" }, Open: func(page string) { p.pages <- page }})
 	return p
 }
@@ -252,7 +255,7 @@ func TestASignInThatEnds(t *testing.T) {
 	if s := p.signs("failed"); !strings.Contains(s.Why, "a session uses this computer now") {
 		t.Errorf("%+v", s)
 	}
-	for _, x := range [][2]string{{"POST", "/app/tools"}, {"POST", "/app/tools/x"}, {"POST", "/app/tools/x/sign"}, {"POST", "/app/tools/x/same"}, {"POST", "/app/tools/x/try"}, {"DELETE", "/app/tools/x"}} {
+	for _, x := range [][2]string{{"POST", "/app/tools"}, {"POST", "/app/tools/x"}, {"POST", "/app/tools/x/sign"}, {"POST", "/app/tools/x/same"}, {"POST", "/app/tools/x/ended"}, {"POST", "/app/tools/x/try"}, {"DELETE", "/app/tools/x"}} {
 		if code, _ := p.does(x[0], x[1], map[string]string{}, nil); code != 403 {
 			t.Errorf("%s %s while a session has the mouse: %d", x[0], x[1], code)
 		}
@@ -303,6 +306,9 @@ func TestOnlyTheWindowSetsToolsInside(t *testing.T) {
 	if _, code, err := a.fetch(t.Context(), "POST", "/api/tools", strings.NewReader(string(b))); code != 403 {
 		t.Errorf("what an agent can reach: %d %v", code, err)
 	}
+	if _, code, err := a.fetch(t.Context(), "POST", "/api/tools/x/begin", strings.NewReader(`{"back":"http://127.0.0.1:34567/tools/back"}`)); code != 403 {
+		t.Errorf("an agent begins a sign-in: %d %v", code, err)
+	}
 	a.guard(1)
 	if code, _ := inWindow(a, "POST", "/app/tools", add, nil); code != 403 {
 		t.Errorf("while a session has the mouse: %d", code)
@@ -318,4 +324,193 @@ func (p *presses) isHere() toolbox.On {
 	p.t.Helper()
 	got := p.page()
 	return got.Tools[0].On[got.Me]
+}
+
+// Signing in again on one computer is one sign-in for all: the other one goes on with it, and is not asked
+// again. In between nothing goes out.
+// Signing in again from the page, while the old sign-in works and a session uses the tool. What does not come
+// to its end leaves all of it as it was, and only the new one that works ends the old one.
+func TestSigningInAgainWhileItWorks(t *testing.T) {
+	p := newPresses(t)
+	v, _ := p.adds("Notes")
+	p.starts("c", "think")
+	n := 0
+	uses := func(when string) {
+		t.Helper()
+		if r := p.hears(p.uses(seeks, `{"words":"x"}`)); !r.OK {
+			t.Errorf("%s: %+v", when, r)
+		}
+		n++
+		p.calls(n)
+	}
+	first := p.uses(seeks, `{"words":"x"}`)
+	p.says(p.asked(1), true)
+	if r := p.hears(first); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	n++
+	old, good, was := slices.DeleteFunc(p.made.Values(), func(x string) bool { return !p.made.Takes(x) }), p.made.Good(), p.page().Tools[0]
+	if len(old) < 2 || was.State != toolbox.Works {
+		t.Fatal(len(old), was.State)
+	}
+	same := func(when string) {
+		t.Helper()
+		if now := p.page().Tools[0]; !reflect.DeepEqual(now, was) || p.made.Good() != good || slices.ContainsFunc(old, func(x string) bool { return !p.made.Takes(x) }) {
+			t.Errorf("%s: it is not as it was: %+v", when, now)
+		}
+		uses(when)
+	}
+	sign := "/app/tools/" + v.ID + "/sign"
+	begins := func() *url.URL {
+		t.Helper()
+		if code, text := p.does("POST", sign, nil, nil); code != 204 {
+			t.Fatal(code, text)
+		}
+		back, err := p.made.Agree(<-p.pages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := p.page().Sign; s == nil || s.Is != "waits" || s.New || s.Tool != v.ID {
+			t.Errorf("%+v", s)
+		}
+		same("while it waits")
+		return back
+	}
+	stops := func() {
+		t.Helper()
+		p.does("POST", "/app/tools/stop", nil, nil)
+		p.signs("")
+	}
+
+	back := begins()
+	if code, text := p.does("POST", sign, nil, nil); code != 400 || text != errToolBusy.Error() || len(p.pages) != 0 {
+		t.Errorf("a second click: %d %s", code, text)
+	}
+	if s := p.page().Sign; s == nil || s.Is != "waits" {
+		t.Errorf("after a second click: %+v", s)
+	}
+	stops()
+	same("stopped halfway")
+	if code, _ := p.visits(back.String(), ""); code == 200 {
+		t.Error("it still listens after Stop")
+	}
+
+	back = begins()
+	q := back.Query()
+	q.Del("code")
+	q.Set("error", "access_denied")
+	back.RawQuery = q.Encode()
+	p.visits(back.String(), "")
+	if s := p.signs("failed"); s.Why != toolbox.ErrNotYou.Error() {
+		t.Errorf("%+v", s)
+	}
+	same("refused at the service")
+	stops()
+
+	// Neither a phone nor what a session can reach begins one.
+	from := map[string]string{"back": "http://127.0.0.1:34567/tools/back"}
+	if code, _ := p.do(p.phone, "POST", "/api/tools/"+v.ID+"/begin", from, nil); code != 403 {
+		t.Errorf("a phone: %d", code)
+	}
+	if code, _ := p.do(p.phone, "POST", sign, nil, nil); code < 400 {
+		t.Errorf("a phone, as the window: %d", code)
+	}
+	p.app.guard(1)
+	if code, _ := p.does("POST", sign, nil, nil); code != 403 || p.page().Sign != nil || len(p.pages) != 0 {
+		t.Errorf("while a session has the mouse: %d", code)
+	}
+	p.app.guard(-1)
+	same("nobody else began one")
+
+	back = begins()
+	if code, _ := p.visits(back.String(), ""); code != 200 {
+		t.Error(code)
+	}
+	p.signs("done")
+	now := p.page().Tools[0]
+	if now.State != toolbox.Same || now.Old || p.made.Good() != good || slices.ContainsFunc(old, p.made.Takes) {
+		t.Errorf("the old one is not ended: %+v, %d good ones", now, p.made.Good())
+	}
+	p.says200("/app/tools/"+v.ID+"/same", map[string]any{"seen": now.Seq, "same": true})
+	if now = p.page().Tools[0]; now.State != toolbox.Works || p.isHere().Is != toolbox.IsOn {
+		t.Errorf("%+v", now)
+	}
+	p.ends()
+	p.starts("c", "think")
+	last := p.uses(seeks, `{"words":"x"}`)
+	p.says(p.asked(1), true)
+	if r := p.hears(last); !r.OK {
+		t.Errorf("with the new one: %+v", r)
+	}
+}
+
+func TestSigningInAgainWithTwoComputers(t *testing.T) {
+	p := newPresses(t)
+	p.adds("Notes")
+	p.starts("c", "think")
+	o := p.laptop()
+	v := o.sets(func(r *toolbox.Rules) { r.Computers = append(r.Computers, o.id) })
+	good := p.made.Good()
+	uses := func(when string, works bool, calls int) {
+		t.Helper()
+		if r := p.hears(p.uses(seeks, `{"words":"x"}`)); r.OK != works {
+			t.Errorf("%s: %+v", when, r)
+		}
+		p.calls(calls)
+	}
+	first := p.uses(seeks, `{"words":"x"}`)
+	p.says(p.asked(1), true)
+	if r := p.hears(first); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	var once sync.Once
+	in, free := make(chan struct{}), make(chan struct{})
+	p.made.Set(func(s *outside.Service) {
+		s.Meddle = func(w http.ResponseWriter, r *http.Request, _ string) bool {
+			if r.URL.Path == "/revoke" {
+				once.Do(func() { close(in); <-free })
+				w.WriteHeader(403)
+				return true
+			}
+			return false
+		}
+	})
+	signed := make(chan toolbox.View)
+	go func() { signed <- o.signs(p.page().Tools[0].View) }()
+	<-in
+	uses("while the old one is signed out", false, 1)
+	close(free)
+	if v = <-signed; v.State != toolbox.Same || !v.Old {
+		t.Fatalf("%+v", v)
+	}
+	uses("before somebody says which account it is", false, 1)
+	if code, text := o.does("POST", "/api/tools/"+v.ID+"/same", map[string]any{"seen": v.Seq, "same": true}, &v); code != 200 {
+		t.Fatal(code, text)
+	}
+	if p.atHand(unchanged) != 1 {
+		t.Error("the session does not get it back")
+	}
+	again := p.uses(seeks, `{"words":"x"}`)
+	p.says(p.asked(2), true) // of this session: a yes there is for one sign-in
+	if r := p.hears(again); !r.OK {
+		t.Errorf("after it: %+v", r)
+	}
+	p.calls(2)
+	if got := p.isHere(); got.Is != toolbox.IsOn {
+		t.Errorf("it is asked again: %+v", got)
+	}
+	if p.made.Good() != good+1 {
+		t.Errorf("%d good ones", p.made.Good())
+	}
+	// The window says that it is ended, and not while a session has the mouse.
+	now := p.page().Tools[0].View
+	p.app.guard(1)
+	if code, _ := p.does("POST", "/app/tools/"+v.ID+"/ended", map[string]int{"round": now.Round}, nil); code != 403 || !p.page().Tools[0].Old {
+		t.Errorf("while a session has the mouse: %d", code)
+	}
+	p.app.guard(-1)
+	p.says200("/app/tools/"+v.ID+"/ended", map[string]int{"round": now.Round})
+	if p.page().Tools[0].Old {
+		t.Error("the mark stays")
+	}
 }

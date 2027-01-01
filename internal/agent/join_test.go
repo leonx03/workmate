@@ -1241,6 +1241,46 @@ func TestAMessageInATurnOfTheAgent(t *testing.T) {
 	x.rests("after it")
 }
 
+// An agent at rest can begin a turn by itself, because something in the background ended. A Stop
+// without a name ends that one, and a message that comes right after the Stop has a turn of its own.
+func TestAStopReachesATurnOfTheAgentAtRest(t *testing.T) {
+	both(t, func(t *testing.T, kind string) {
+		var x *joining
+		if kind == wire.OpenAI {
+			x = codexAtWork(t, wire.Yes)
+			x.says(codexDone("1"), codexEnds("u", "completed"))
+		} else {
+			x = claudeAtWork(t, wire.Yes)
+			x.says(ran("1"), claudeEnds)
+		}
+		x.heard("its turn is over", "end 1", "done")
+		x.rests("before it")
+		x.collects(&x.in, 1)
+		if kind == wire.OpenAI {
+			x.says(codexBegins("v"))
+		} else {
+			x.says(claudeBegins)
+		}
+		if len(x.h.Live()) != 1 || !x.h.Working("s") {
+			t.Error("its own turn does not count")
+		}
+		x.h.Interrupt("s")
+		if got := x.collects(&x.in, 1); len(got) != 1 || got[0] != "stop" && got[0] != "interrupt" {
+			t.Fatalf("the Stop: %q", got)
+		}
+		x.must("b")
+		if kind == wire.OpenAI {
+			x.says(codexEnds("v", "interrupted"))
+		} else {
+			x.says(claudeBroke)
+		}
+		x.heard("one end, and then the message", "has b back", "done", "begin b")
+		if r := x.run(); r.now.id != "b" || r.halted {
+			t.Errorf("the turn is about %q, stopped %v", r.now.id, r.halted)
+		}
+	})
+}
+
 // Until the app asks for it, all of this is off.
 func TestNothingJoinsWithoutTheApp(t *testing.T) {
 	both(t, func(t *testing.T, kind string) {

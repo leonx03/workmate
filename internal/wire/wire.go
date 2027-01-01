@@ -301,6 +301,10 @@ const (
 	PressedKeep   = "keep"   // bring your state up to date
 
 	PressedTake = "take" // the first message of a Lead that they let take over from another one
+
+	// PressedTool is of an Answer and of the message that Workmate writes after it: a person turned a tool on
+	// with a card, and the session goes on with what it was doing. Detail is the name of the tool.
+	PressedTool = "tool"
 )
 
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
@@ -358,6 +362,7 @@ type Takeover struct {
 	Faults []Fault   `json:"faults,omitempty"`
 	Checks []Checked `json:"checks,omitempty"`
 	Lands  []Land    `json:"lands,omitempty"`
+	Words  []string  `json:"words,omitempty"` // as Event.Words, of what it kept
 }
 
 // ForPage is that without the rest.
@@ -609,7 +614,7 @@ type Event struct {
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
-	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
+	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again, or that Workmate tells again after a Stop took it back: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
 	Pressed  string   `json:"pressed,omitempty"` // of a message of a person: they pressed this, and the text is of Workmate
 	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right
@@ -623,6 +628,9 @@ type Event struct {
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
 	Quiet    *QuietTurn `json:"quiet,omitempty"`
 	Took     *Takeover  `json:"took,omitempty"`
+
+	Card *ToolCard `json:"card,omitempty"` // of an Ask of an agent that misses a tool; no model gets it
+	Anew bool      `json:"anew,omitempty"` // with PressedTool: in a new conversation of the agent
 
 	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
@@ -651,6 +659,12 @@ type Event struct {
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+
+	Along []ToolAlong `json:"along,omitempty"` // of a Created: the tools that the session which started it gave it
+
+	// Words are all sessions of which a message with From can have words: that one, and those that wrote in its
+	// turn when it sent this. A message of before this has none, and then nobody knows. The store writes it.
+	Words []string `json:"words,omitempty"`
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something
@@ -755,6 +769,7 @@ type Session struct {
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
 	Unheard    bool     `json:"unheard,omitempty"`  // made by the server for a page: its computer does not have yet that a person stopped it
+	Halted     bool     `json:"halted,omitempty"`   // made by the server for a page: it is at rest because somebody stopped it, and goes on after a message
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
@@ -790,6 +805,10 @@ type Session struct {
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
+
+	// Along are the tools that the one which started it gave it, from the start; never changed. What it can
+	// do with them, package toolbox says.
+	Along []ToolAlong `json:"along,omitempty"`
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Lead
 	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
@@ -986,6 +1005,8 @@ type SupervisorAsk struct {
 
 	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
 
+	Give []ToolGive `json:"give,omitempty"` // for start and manage: the tools for the new session. An older server gives none
+
 	Form []laid.Question `json:"form,omitempty"` // for AskPrivate: the questions, with their choices
 }
 
@@ -1009,6 +1030,9 @@ type SupervisorAnswer struct {
 	// Over is the Coordinator that started the Lead that wants to merge. The app
 	// goes by the rights of both.
 	Over string `json:"over,omitempty"`
+
+	// Along are the tools that Ask names. After a yes nothing more than these goes along.
+	Along []ToolAlong `json:"along,omitempty"`
 }
 
 // PR is a pull request on GitHub.
@@ -1355,11 +1379,13 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop, a TakeBack or a SendNow: the messages that it is about, each as in a Got; of a stop, empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
-	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
-	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
-	Joins   bool     `json:"joins,omitempty"` // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
-	Twice   bool     `json:"twice,omitempty"` // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
-	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
+	Anew    bool     `json:"anew,omitempty"`   // of a message: a new conversation begins with it, see PressedTool; History is then what was said before
+	Tooled  bool     `json:"tooled,omitempty"` // of a message: a person just turned a tool on, so an agent without it may not take this
+	On      bool     `json:"on,omitempty"`     // of a message: a turn that was cut off or stopped for an update goes on with it
+	Apart   bool     `json:"apart,omitempty"`  // the session has no linked folder; Folder is then its own one, as Apart says
+	Joins   bool     `json:"joins,omitempty"`  // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
+	Twice   bool     `json:"twice,omitempty"`  // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
+	About   int64    `json:"about,omitempty"`  // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
@@ -1371,6 +1397,8 @@ type Command struct {
 	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
 
 	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
+
+	Tool *ToolWord `json:"tool,omitempty"` // of a UseTool
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -2360,7 +2388,7 @@ const (
 	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
-	WayTool    = "tool"    // the new name has choices for tools already
+	WayTool    = "tool"    // the new name has choices for tools already, and the app there does not know that those have to wait
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
 )
 
@@ -2390,6 +2418,16 @@ type Moving struct {
 	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
 
 	Before []HasToo `json:"before,omitempty"` // of that too: who had the old name when the folder lost it
+
+	// Of a look and a hold: the tools that have a choice under the new name already. In the folder each of
+	// them waits for a person in the window of its computer. An older server says WayTool.
+	Tools []ToolThere `json:"tools,omitempty"`
+}
+
+// ToolThere is one of those.
+type ToolThere struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
@@ -2542,7 +2580,102 @@ type State struct {
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
 // that adds a rule for tools. A tool with a rule that one of them does not know is off there.
-const ToolRules = 2
+const ToolRules = 6
+
+// ToolAlong is a tool that a session got from the one that started it. That is no yes: toolbox.May looks at
+// each call whether who gave it still has it.
+type ToolAlong struct {
+	Tool  string `json:"tool"`            // its ID
+	Reads bool   `json:"reads,omitempty"` // only what reads
+}
+
+// ToolGive is a tool that a session wants to give along.
+type ToolGive struct {
+	Name  string `json:"name"`           // as the agent called it
+	Tool  string `json:"tool,omitempty"` // its ID, if the agent has that tool here itself
+	Reads bool   `json:"reads,omitempty"`
+}
+
+// AskTool is the Tool of a question of an agent that misses a tool. Its Text is what the agent called
+// that, and nothing in it says whether there is such a tool.
+const AskTool = "Ask for a tool"
+
+// The kinds of a ToolCard.
+const (
+	CardNeed  = "need"  // the tool is there, and something stops it for this session
+	CardNone  = "none"  // there is no such tool
+	CardCodex = "codex" // it is on, and a conversation of Codex only learns its tools when it begins
+)
+
+// ToolCard is what a person sees when an agent misses a tool. Workmate makes it from its own list and rules.
+// Of the agent are only Said and Why, as one line of plain text.
+type ToolCard struct {
+	Is       string   `json:"is"`
+	Tool     string   `json:"tool,omitempty"`  // its ID
+	Name     string   `json:"name,omitempty"`  // of the tool, or of a service that Workmate knows
+	Said     string   `json:"said"`            // how the agent called it
+	Why      string   `json:"why,omitempty"`   // what the agent wants with it
+	Left     bool     `json:"left,omitempty"`  // it gave something that looks like an address, which was left out
+	Named    string   `json:"named,omitempty"` // whether a person named it in this session: yes, no, or nothing if that cannot be told
+	Led      bool     `json:"led,omitempty"`   // the work of this turn came from another session
+	Computer string   `json:"computer"`        // the name of the one where it can be turned on
+	Folder   string   `json:"folder"`
+	Account  string   `json:"account"`
+	Model    string   `json:"model"`
+	Direct   bool     `json:"direct,omitempty"` // it works outside the sandbox
+	Stops    []string `json:"stops,omitempty"`  // the reasons, as in package toolbox
+	Just     bool     `json:"just,omitempty"`   // a person can turn it on for only this session
+	More     bool     `json:"more,omitempty"`   // and for its folder or this computer
+	Whole    *ToolAll `json:"whole,omitempty"`  // what goes on with it if this computer has no yes for the tool yet
+	Does     []Doing  `json:"does,omitempty"`   // what the session may do with it then
+	Phone    bool     `json:"phone,omitempty"`  // a person can do that on a phone too, with a ToolWord. A plain yes never counts
+	Sum      string   `json:"sum,omitempty"`    // of all that was shown: a yes is for exactly that
+}
+
+// UseTool is the kind of a Command with what a person on a phone wants of a tool in a session: see ToolWord. Only
+// an app that knows ToolRules of 5 gets it, and it answers with a ToolSaid. ID is of this request, and By the
+// name of the phone.
+const UseTool = "tool"
+
+// What a ToolWord does. Turning off is not in it: the server does that itself.
+const (
+	ToolOn   = "on"   // in this session, from the line above its conversation
+	ToolYes  = "yes"  // to a card
+	ToolLook = "look" // it only asks for the card as it is now
+)
+
+// ToolWord is what a person chose on a phone, with what they saw. The app looks at all of it in its own half.
+type ToolWord struct {
+	Do    string   `json:"do"`
+	Tool  string   `json:"tool,omitempty"`  // its ID
+	Seen  int      `json:"seen,omitempty"`  // the number of the tool as they saw it
+	Stops []string `json:"stops,omitempty"` // what stood there as the reason that it is off
+	Ask   string   `json:"ask,omitempty"`   // the ID of the question with the card
+	Sum   string   `json:"sum,omitempty"`   // of the card
+	How   string   `json:"how,omitempty"`   // for this session, or in a new conversation
+}
+
+// ToolSaid is the answer of the app to a UseTool.
+type ToolSaid struct {
+	ID      string    `json:"id"`
+	Code    int       `json:"code"` // of HTTP
+	Problem string    `json:"problem,omitempty"`
+	Card    *ToolCard `json:"card,omitempty"`
+}
+
+// ToolAll is where a tool is on by its rules.
+type ToolAll struct {
+	Folders []string `json:"folders"`
+	Not     []string `json:"not,omitempty"`
+	Who     []string `json:"who"`
+}
+
+// Doing are the actions of one kind with the same choice.
+type Doing struct {
+	Group string   `json:"group"`
+	Use   string   `json:"use"`
+	Names []string `json:"names"`
+}
 
 // ToolCall is one action of a tool that a session wants. The app makes the ID, sends this once,
 // and then only asks how it ended.
@@ -2551,10 +2684,12 @@ type ToolCall struct {
 	Session string          `json:"session"`
 	Tool    string          `json:"tool"`
 	Action  string          `json:"action"`
-	Sum     string          `json:"sum"` // of the action, as the session has it
-	Use     string          `json:"use"` // the choice that the app went by
+	Sum     string          `json:"sum"`             // of the action, as the session has it
+	Use     string          `json:"use"`             // the choice that the app went by
+	Round   int             `json:"round,omitempty"` // of the sign-in in the list that the app went by. An app from before this says none
 	Input   json.RawMessage `json:"input"`
 	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
+	By      []string        `json:"by,omitempty"`    // the sessions to whose half the app looked too, see toolbox.Offer
 	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already
 }
 

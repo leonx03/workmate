@@ -18,6 +18,7 @@ import (
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -51,7 +52,12 @@ var (
 				"skill":  text("Name of a skill that the session begins with."),
 				"model":  text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
 				"effort": text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
-				"place":  map[string]any{"type": "string", "enum": []string{wire.Direct, wire.Sandbox}, "description": "Where it works: directly on the computer, or in the sandbox. Leave it out unless the user asked for a place: it is then the place of this session. Name the sandbox only if the user wants that session in it."},
+				"tools": map[string]any{"type": "array", "description": "Services outside Workmate that the session may use, only of those that you have yourself. Without this it has none, so give what its task needs and nothing else. The answer says what went along.",
+					"items": input([]string{"name"}, map[string]any{
+						"name":         text("The name of the service, or the part before __ in the names of its tools, such as linear."),
+						"only_reading": map[string]any{"type": "boolean", "description": "The session may only read there. Use this unless the task needs more."},
+					})},
+				"place": map[string]any{"type": "string", "enum": []string{wire.Direct, wire.Sandbox}, "description": "Where it works: directly on the computer, or in the sandbox. Leave it out unless the user asked for a place: it is then the place of this session. Name the sandbox only if the user wants that session in it."},
 			})},
 		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
@@ -258,6 +264,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		Options                                                                        []string
 		Advice                                                                         int
 		TakesOver                                                                      string `json:"takes_over"`
+		Tools                                                                          []toolAlong
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -279,6 +286,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	ask := wire.SupervisorAsk{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Lines: q.Lines, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
 		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why, Question: q.Question, Options: q.Options, Advice: q.Advice, File: q.File}
+	if tool == "start_session" {
+		ask.Give = a.toolsAlong(session, q.Tools)
+	}
 	if do == "look" && (q.Archived || strings.TrimSpace(q.Search) != "") {
 		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
 		ask.Do, ask.Text = do, q.Search
@@ -297,6 +307,13 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 			return err.Error(), false
 		}
 		ask.OK = true
+		for i, g := range ask.Give { // the yes is for what stood in the question
+			if j := slices.IndexFunc(got.Along, func(x wire.ToolAlong) bool { return x.Tool == g.Tool }); j < 0 {
+				ask.Give[i].Tool = ""
+			} else if got.Along[j].Reads {
+				ask.Give[i].Reads = true
+			}
+		}
 		got, err = a.askAsSupervisor(ask)
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
@@ -342,6 +359,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	if do == "folders" {
 		return a.foldersFor(session, got.Folder)
+	}
+	if len(ask.Give) > 0 && a.toolRules.Load() < toolbox.FromGiving {
+		got.Text += " It got no tools along: the server is older than Workmate on this computer and cannot do that yet."
 	}
 	return got.Text, true
 }
@@ -644,16 +664,17 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	a.lands.one.Lock() // one merge at a time, also of what waits
 	defer a.lands.one.Unlock()
+	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
+		return err.Error(), false
+	} else if now != was {
+		return "This pull request changed in the meantime. Look at it again.", false
+	}
+	// The server comes last, because a Stop is kept there first.
 	if err := may(was.Head.SHA); err != nil {
 		return err.Error(), false
 	}
 	if !asked && !free {
 		return "The rights changed in the meantime. Try again.", false
-	}
-	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
-		return err.Error(), false
-	} else if now != was {
-		return "This pull request changed in the meantime. Look at it again.", false
 	}
 	if err := a.opt.GitHub.Merge(ctx, q.Repo, q.Number, was.Head.SHA, q.Method); err != nil {
 		return err.Error(), false

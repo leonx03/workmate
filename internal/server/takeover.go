@@ -137,7 +137,23 @@ func (s *Server) takeOver(before, row wire.Session, l *link, first wire.Event, w
 			return no("the server could not store yet what this lead kept last, so no other one can take over from it now; try again later")
 		}
 	}
+	// What a person turned off there stays off, before the new one can begin a turn.
+	row.ID = store.Named(row.ID)
+	_, err = s.store.Session(row.ID)
+	fresh := err != nil
+	if fresh {
+		half, _ := s.toolHalves.get(before.Computer)
+		if err := s.tools.OffToo(before.ID, row.ID, half); err != nil {
+			log.Printf("storage: %v", err)
+			return no("the server could not store which tools are off in this lead, so no other one can take over from it now; try again later")
+		}
+	}
 	id, evs, told, err := s.store.TakeOver(before.ID, row, first)
+	if err != nil && fresh {
+		if err := s.tools.Forget(row.ID); err != nil {
+			log.Printf("storage: %v", err)
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrNoLead), errors.Is(err, store.ErrPassed), errors.Is(err, store.ErrWorks), errors.Is(err, store.ErrWaits), errors.Is(err, store.ErrLimited):
 		return no(err.Error())

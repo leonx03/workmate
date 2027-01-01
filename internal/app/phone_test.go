@@ -374,14 +374,6 @@ func TestAPhoneAndTheNamesOfAnotherComputer(t *testing.T) {
 	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/left", Name: "size", About: "the size", Text: "small"})
 	p.refuses("a note from before", x.pc, shop, wire.Renaming{Name: "left"}, "there is a folder with the name left already")
 
-	// A name for which a tool is on: the folder would get that tool.
-	tools := filepath.Join(x.dir, "tools")
-	ok(t, os.MkdirAll(tools, 0o700))
-	ok(t, os.WriteFile(filepath.Join(tools, "rules.json"), []byte(`{"version": 2, "tools": [{"id": "atool", "name": "Notes", "short": "notes", "address": "https://notes.example/mcp", "folders": ["work/tooled"]}]}`), 0o600))
-	x.open()
-	p.waits()
-	p.refuses("a name with a tool", x.pc, shop, wire.Renaming{Name: "tooled"}, "there is a folder with the name tooled already")
-
 	// The phone said by name what the laptop loses. Without that it is asked first.
 	id := store.NewID()
 	if code, text := p.presses(id, shop, wire.Renaming{Name: "store"}); code != 200 {
@@ -414,6 +406,26 @@ func TestAPhoneAndTheNamesOfAnotherComputer(t *testing.T) {
 	}
 	x.drafts(x.laptop, 0)
 	x.same("on the other computer, after it was put back", filepath.Join(x.there, "shop"), sub(theirs, filepath.Join(x.there, "shop")))
+
+	// A name for which a tool is on is no reason to refuse: that tool waits in the folder, as all do that
+	// a phone gave a name.
+	tools, tooled := filepath.Join(x.dir, "tools"), filepath.Join(x.home, "tooled")
+	ok(t, os.MkdirAll(tools, 0o700))
+	ok(t, os.WriteFile(filepath.Join(tools, "rules.json"), []byte(`{"version": 2, "tools": [{"id": "atool", "name": "Notes", "short": "notes", "address": "https://notes.example/mcp", "folders": ["work/tooled"]}]}`), 0o600))
+	x.open()
+	p.waits()
+	if look := x.pc.LookAtMove(t.Context(), shop, "", "tooled", false); len(look.Tools) != 1 || look.Tools[0].Name != "Notes" {
+		t.Errorf("the look: %+v", look.Tools)
+	}
+	if w := p.renames(shop, wire.Renaming{Name: "tooled"}); w.Phase != wire.WishDone || !there(tooled) {
+		t.Fatalf("a name with a tool: %+v", w)
+	}
+	if ids := x.pc.Config().ByPhone[tooled]; ids["atool"] != -1 {
+		t.Errorf("the tool does not wait: %+v", ids)
+	}
+	if ids, is := x.pc.toolHalf().Made["work/tooled"]; !is || ids["atool"] != -1 {
+		t.Errorf("no session there has to wait for it: %+v", ids)
+	}
 }
 
 // sub keeps the files in one folder.

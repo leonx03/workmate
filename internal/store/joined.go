@@ -89,6 +89,9 @@ func (s *session) isRead(ev wire.Event) {
 	s.drops(ev.ID)
 	s.hearsStruck(msg)
 	b := s.now
+	if !s.halts[ev.ID] && (b == nil || !b.halt) {
+		s.goesWith(msg)
+	}
 	if b == nil && s.sum.Parked {
 		b = s.cut
 	}
@@ -104,8 +107,8 @@ func (s *session) isRead(ev wire.Event) {
 	delete(s.halts, ev.ID)
 	b.turns = append(slices.Clone(b.turns), msg.Seq)
 	b.joined = append(slices.Clone(b.joined), joined{msg, true})
-	b.pure = b.pure && fromPerson(msg)
-	s.mixes(msg, b.pure, false)
+	b.from = allFrom(b.from, s.writers(msg))
+	s.mixes(msg, b.from, false)
 }
 
 // unread gives the messages of a person that wait while the session is at work. The first one

@@ -7,24 +7,19 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// A lead at rest keeps that a person stopped it, once, until somebody writes in it. Any other
-// session has nothing to stop then.
-func TestAStopOfALeadAtRest(t *testing.T) {
+// A session at rest keeps that a person stopped it, once, until somebody writes in it.
+func TestAStopAtRest(t *testing.T) {
 	for _, role := range []string{wire.Lead, wire.Coordinator, ""} {
 		dir := t.TempDir()
 		s := open(t, dir)
 		id, evs, _ := s.Create(wire.Session{Role: role}, "one", "me")
 		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Done})
-		want, by := 0, ""
-		if role == wire.Lead {
-			want, by = 1, "phone"
-		}
-		for i, n := range []int{want, 0} {
+		for i, n := range []int{1, 0} {
 			if got, err := s.Halt(id, "phone"); err != nil || len(got) != n {
 				t.Errorf("%q, press %d: %+v %v", role, i+1, got, err)
 			}
 			s = open(t, dir)
-			if x, _ := s.Session(id); x.Halter != by || x.State != wire.Idle || len(s.Halting(id)) != 0 {
+			if x, _ := s.Session(id); x.Halter != "phone" || x.State != wire.Idle || len(s.Halting(id)) != 0 {
 				t.Errorf("%q, press %d: stopped by %q, %s", role, i+1, x.Halter, x.State)
 			}
 		}
@@ -46,6 +41,53 @@ func TestAStopOfALeadInATurnOfItsOwn(t *testing.T) {
 	add(t, s, id, wire.Event{Kind: wire.Done})
 	if x, _ := s.Session(id); x.Halter != "phone" || x.State != wire.Idle {
 		t.Errorf("stopped by %q, %s", x.Halter, x.State)
+	}
+}
+
+// What the agent begins by itself after the Stop gets a Stop of its own, once for each turn, and who
+// stopped the session stays the same. A message that waits, and that nobody stopped, lets it go on.
+func TestAStopOfWhatAStoppedSessionBegins(t *testing.T) {
+	said, done := wire.Event{Kind: wire.Text, Text: "I go on."}, wire.Event{Kind: wire.Done}
+	for _, role := range []string{wire.Lead, wire.Coordinator, ""} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Role: role}, "one", "me")
+		begins := func(what string, want int, evs ...wire.Event) {
+			t.Helper()
+			add(t, s, id, evs...)
+			s = open(t, dir)
+			for i, n := range []int{want, 0} {
+				if got, err := s.HaltOwn(id); err != nil || len(got) != n || n > 0 && got[0].By != "phone" {
+					t.Errorf("%q, %s, look %d: %+v %v", role, what, i+1, got, err)
+				}
+				s = open(t, dir)
+			}
+		}
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		if _, err := s.Halt(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		begins("the turn that was stopped", 0, said)
+		begins("at rest", 0, done)
+		begins("only a subagent", 0, wire.Event{Kind: wire.Tool, ID: "1", Parent: "task", Tool: "Read"})
+		begins("a turn of its own", 1, said)
+		begins("the app has that Stop", 0, wire.Event{Kind: wire.Got, ID: "stop:" + s.HaltsOwn(id)}, said)
+		begins("the next one", 1, done, said)
+		if x, _ := s.Session(id); x.Halter != "phone" {
+			t.Errorf("%q: stopped by %q", role, x.Halter)
+		}
+		begins("with a message", 0, done, wrote("two"), said)
+	}
+	// Its coordinator stopped the turn, and what a person wrote before that still waits.
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Role: wire.Lead}, "one", "me")
+	add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wrote("two"))
+	if _, err := s.HaltTurn(id, wire.Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, id, done, said)
+	if got, err := s.HaltOwn(id); err != nil || len(got) != 0 {
+		t.Errorf("a message waits: %+v %v", got, err)
 	}
 }
 
@@ -202,7 +244,7 @@ func TestANoteBehindALimitWaitsForAMessage(t *testing.T) {
 // A turn that ended on a limit while a message waited behind it does not wait again once a Stop took
 // that message back.
 func TestAStopOfWhatWaitedBehindALimit(t *testing.T) {
-	for role, waits := range map[string]bool{wire.Lead: false, "": true} {
+	for _, role := range []string{wire.Lead, wire.Coordinator, ""} {
 		s := open(t, t.TempDir())
 		id, evs, _ := s.Create(wire.Session{Role: role, Account: "a", Model: "m"}, "one", "phone")
 		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "I begin."}, wrote("two"))
@@ -213,7 +255,7 @@ func TestAStopOfWhatWaitedBehindALimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		add(t, s, id, wire.Event{Kind: wire.TakeBack, ID: ofUser + "two", OK: true, Why: wire.OrderStopped, Src: "app", N: nextN()})
-		if x, _ := s.Session(id); busyNow(x) || (x.Limit != nil) != waits || x.Halter != "phone" {
+		if x, _ := s.Session(id); busyNow(x) || x.Limit != nil || x.Halter != "phone" {
 			t.Errorf("%q: %s, waits %+v, stopped by %q", role, x.State, x.Limit, x.Halter)
 		}
 	}

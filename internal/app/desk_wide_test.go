@@ -332,11 +332,12 @@ func TestWideEndsWithTheUse(t *testing.T) {
 // shows can be old. No step comes after it. Only with a yes for a program a step can wait for a yes
 // of its own; a Stop also counts while that is on its way, and during the step after it.
 func TestWideEndsHoweverItIsStopped(t *testing.T) {
-	quietFor(t, 2*inTime)
-	deskBusy = time.Millisecond
+	// Each of them waits many times for the app to connect again.
 	for _, wide := range []bool{true, false} {
 		for _, linked := range []bool{true, false} {
-			t.Run(fmt.Sprintf("the computer %v, with a server %v", wide, linked), func(t *testing.T) {
+			sideBySide(t, fmt.Sprintf("the-computer-%v,-with-a-server-%v", wide, linked), func(t *testing.T) {
+				quietFor(t, 2*inTime)
+				deskBusy = time.Millisecond
 				endsHoweverItIsStopped(t, wide, linked)
 			})
 		}

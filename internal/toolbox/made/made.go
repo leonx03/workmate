@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -53,11 +54,14 @@ type Service struct {
 	Open       bool          // it wants no sign-in
 	NoRegister bool          // it wants an app of your own
 	NoRevoke   bool          // it has no way to sign out
+	Ends       string        // what ends with a sign-in that is signed out: only that, or with "client" all of that client, or with "all" everything
 	Life       time.Duration // how long a token is good, an hour if it is 0
 	Issuer     string        // who it says that it is, at the end of a sign-in
 	Actions    []Action
 	// Say gives the whole result of an action. Without it that is a short text.
 	Say func(name, input string) any
+	// Loses has each renewal go through there, while its answer gets lost.
+	Loses bool
 	// Meddle comes before all else, and answers itself if it gives true.
 	Meddle func(w http.ResponseWriter, r *http.Request, method string) bool
 
@@ -71,6 +75,7 @@ type Service struct {
 	codes    map[string]grant
 	access   map[string]time.Time // until when
 	refresh  map[string]string    // the client of each one that is still good
+	whose    map[string]string    // the client of each token that it ever gave out
 	values   []string
 	renewals int
 	names    []string
@@ -99,7 +104,7 @@ func Start() (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Issuer: "https://" + Host, at: l.Addr().String(), roots: x509.NewCertPool(), came: map[string]int{}, clients: map[string]client{}, codes: map[string]grant{}, access: map[string]time.Time{}, refresh: map[string]string{}}
+	s := &Service{Issuer: "https://" + Host, at: l.Addr().String(), roots: x509.NewCertPool(), came: map[string]int{}, clients: map[string]client{}, codes: map[string]grant{}, access: map[string]time.Time{}, refresh: map[string]string{}, whose: map[string]string{}}
 	s.roots.AddCert(cert)
 	s.Actions = []Action{
 		{Name: "search_notes", Title: "Search notes", Text: "Looks for notes with these words.", Input: fields("words"), Marks: map[string]any{"readOnlyHint": true}},
@@ -182,6 +187,13 @@ func (s *Service) Good() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.refresh)
+}
+
+// Takes says whether a token is still good there, for a call or for a renewal.
+func (s *Service) Takes(token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refresh[token] != "" || time.Now().Before(s.access[token])
 }
 
 // Expire makes all tokens old, so that they have to be renewed.
@@ -268,8 +280,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.token(w, form)
 	case "/revoke":
 		s.Set(func(s *Service) {
-			delete(s.access, form.Get("token"))
-			delete(s.refresh, form.Get("token"))
+			was := form.Get("token")
+			ends := func(v string) bool {
+				return v == was || s.Ends == "all" || s.Ends == "client" && s.whose[v] == s.whose[was]
+			}
+			maps.DeleteFunc(s.access, func(v string, _ time.Time) bool { return ends(v) })
+			maps.DeleteFunc(s.refresh, func(v, _ string) bool { return ends(v) })
 		})
 		w.WriteHeader(200)
 	case "/mcp":
@@ -413,6 +429,10 @@ func (s *Service) token(w http.ResponseWriter, q url.Values) {
 		life = time.Hour
 	}
 	access, refresh := s.secret("access"), s.secret("refresh")
-	s.access[access], s.refresh[refresh] = time.Now().Add(life), id
+	s.access[access], s.refresh[refresh], s.whose[access], s.whose[refresh] = time.Now().Add(life), id, id, id
+	if s.Loses && q.Get("grant_type") == "refresh_token" {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	say(w, 200, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(life.Seconds()), "refresh_token": refresh, "scope": "notes"})
 }

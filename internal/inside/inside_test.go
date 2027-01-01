@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -96,7 +97,7 @@ func (h *home) me(by http.RoundTripper, more ...string) (x me) {
 // link connects the app, as it does itself.
 func (h *home) link() {
 	h.t.Helper()
-	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Nobody: true, Keeps: true,
+	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Nobody: true, Keeps: true, Tools: wire.ToolRules,
 		Accounts: []wire.Account{{ID: "a", Name: "A", Kind: wire.Claude, SignedIn: true, Runs: "outside", Models: []wire.Model{{ID: "m"}}}},
 		Rights:   []wire.Folder{{Path: "/x", Direct: true, Who: map[string]wire.Rule{"a": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}})
 	resp, err := h.ask(h.t.Context(), h.App(), "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), "")
@@ -255,7 +256,7 @@ func TestOnlyTheWindowSetsTools(t *testing.T) {
 	}
 	routes := map[string][3]string{
 		"addTool": {"POST", "/api/tools", `{"address":"https://127.0.0.1/mcp","name":"Home"}`}, "finishTool": {"POST", "/api/tools/finish", `{}`},
-		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`},
+		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`}, "oldEnded": {"POST", "/api/tools/x/ended", `{}`},
 		"tryTool": {"POST", "/api/tools/x/try", ""}, "removeTool": {"DELETE", "/api/tools/x", ""},
 	}
 	for name, x := range routes {
@@ -264,6 +265,24 @@ func TestOnlyTheWindowSetsTools(t *testing.T) {
 		}
 		if code, text := h.do(h.Person(), x[0], x[1], x[2]); code == 403 || code >= 500 || code < 400 {
 			t.Errorf("the window, %s: %d %s", name, code, text)
+		}
+	}
+	// Turning a tool on for a session is for its own window here, or for a phone. That way around the window is
+	// shut for both, and everybody may take away: there is no tool here, so that is not found.
+	h.link()
+	id := h.session()
+	for what, x := range map[string][5]string{
+		"on":             {"POST", "/api/tools/x/session", `{"session":"` + id + `","on":true}`, "403", "404"},
+		"for a phone":    {"POST", "/api/tools/x/session", `{"session":"` + id + `","on":true,"for":"x"}`, "403", "409"},
+		"a card":         {"GET", "/api/sessions/" + id + "/tools/card?id=q", "", "403", "403"},
+		"a yes to it":    {"POST", "/api/sessions/" + id + "/tools/card", `{"id":"q","how":"session"}`, "403", "403"},
+		"off":            {"POST", "/api/tools/x/session", `{"session":"` + id + `"}`, "404", "404"},
+		"less of a tool": {"POST", "/api/tools/x/less", `{"name":"x","knows":5}`, "404", "404"},
+	} {
+		for who, by := range map[int]http.RoundTripper{3: h.App(), 4: h.Person()} {
+			if code, text := h.do(by, x[0], x[1], x[2]); strconv.Itoa(code) != x[who] {
+				t.Errorf("%s, %d: %d %s, not %s", what, who, code, text, x[who])
+			}
 		}
 	}
 	// What an app says of its own half is only shown. It changes no tool.

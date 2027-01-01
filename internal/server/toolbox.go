@@ -40,7 +40,7 @@ func toolFail(w http.ResponseWriter, err error) {
 	for _, x := range []struct {
 		err  error
 		code int
-	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}} {
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}, {toolbox.ErrWider, http.StatusForbidden}, {toolbox.ErrPhone, http.StatusForbidden}, {toolbox.ErrOther, http.StatusConflict}} {
 		if errors.Is(err, x.err) {
 			http.Error(w, x.err.Error(), x.code)
 			return
@@ -212,15 +212,19 @@ func (s *Server) changeTool(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	s.moves.turn.Lock() // so that a folder that gets such a name meanwhile knows that this tool has to wait in it
 	for _, f := range slices.Concat(q.Folders, q.Not) {
-		if !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
-			if err := s.moves.named(f); err != nil {
-				fail(w, err)
-				return
-			}
+		if err == nil && !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
+			err = s.moves.named(f)
 		}
 	}
+	if err != nil {
+		s.moves.turn.Unlock()
+		fail(w, err)
+		return
+	}
 	v, err := s.tools.Set(id, by(c), q)
+	s.moves.turn.Unlock()
 	s.toolSays(w, v, err)
 }
 
@@ -255,6 +259,16 @@ func (s *Server) sameTool(w http.ResponseWriter, r *http.Request, c caller) {
 	s.toolSays(w, v, err)
 }
 
+// oldEnded takes the mark away that the old access may still be open: a person ended it at the service.
+func (s *Server) oldEnded(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Round int }
+	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
+		return
+	}
+	v, err := s.tools.OldEnded(r.PathValue("id"), by(c), q.Round)
+	s.toolSays(w, v, err)
+}
+
 // tryTool looks again whether a tool that was away is there.
 func (s *Server) tryTool(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.setsTools(w, c) {
@@ -274,14 +288,8 @@ func (s *Server) removeTool(w http.ResponseWriter, r *http.Request, c caller) {
 
 // siftTools takes computers away from the tools that are not linked any more.
 func (s *Server) siftTools() {
-	gone := map[string]bool{}
-	for _, v := range s.tools.Views() {
-		for _, id := range v.Computers {
-			gone[id] = gone[id] || !s.devices.has(id)
-		}
-	}
-	for id, is := range gone {
-		if is {
+	for _, id := range s.tools.Computers() {
+		if !s.devices.has(id) {
 			if err := s.tools.Unlinked(id); err != nil {
 				log.Printf("storage: %v", err)
 			}
@@ -296,8 +304,50 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 	if err != nil {
 		return toolbox.Session{}, err
 	}
-	turn := s.store.Begun(id)
-	x := toolbox.Session{ID: id, Computer: c.id, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != "" || !s.store.OfPerson(id)}
+	return s.toolAsker(sum, l, s.store.BegunBy(id)...)
+}
+
+// toolAsker is that for any session of a computer that is there, with who gave it its tools. By are the other
+// sessions that began the turn that goes on, if there is one.
+func (s *Server) toolAsker(sum wire.Session, l *link, by ...string) (toolbox.Session, error) {
+	x, err := s.toolStands(sum, l, 0)
+	if err != nil {
+		return x, err
+	}
+	if sum.Asker != "" && !slices.Contains(by, sum.Asker) {
+		by = append(by, sum.Asker)
+	}
+	for _, id := range by {
+		x.From = append(x.From, s.toolGiver(id, l, 0))
+	}
+	return x, nil
+}
+
+// mostAbove is how many sessions can stand above one, which is more than there ever are.
+const mostAbove = 8
+
+// toolGiver is a session that another one got a tool or its words from, as that is now, at work or not. It is
+// nil for one that is gone, or that is not of this computer.
+func (s *Server) toolGiver(id string, l *link, above int) *toolbox.Session {
+	sum, err := s.store.Session(id)
+	if err != nil || sum.Computer != l.id || above > mostAbove {
+		return nil
+	}
+	x, err := s.toolStands(sum, l, above)
+	if err != nil {
+		return nil
+	}
+	return &x
+}
+
+// toolStands is a session by itself, with the one that leads it, all the way up. An earlier lead leads nothing
+// any more, and neither does one that was put away: see store.TakeOver.
+func (s *Server) toolStands(sum wire.Session, l *link, above int) (toolbox.Session, error) {
+	x := toolbox.Session{ID: sum.ID, Computer: sum.Computer, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "", Along: sum.Along}
+	if boss, err := s.store.Session(sum.Parent); x.Led && err == nil && !inArchive(boss) {
+		x.Giver = s.toolGiver(boss.ID, l, above+1)
+	}
+	turn := s.store.Begun(sum.ID)
 	account, model := sum.Account, sum.Model
 	if turn.Account != "" {
 		account, model = turn.Account, cmp.Or(turn.Model, sum.Model)

@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,7 @@ import (
 
 // Version is the number that app and server tell each other. It is one higher with each version
 // that adds a rule, so that a tool with a rule which the other side does not know is off there.
-const Version = 2
+const Version = 6
 
 // Action is one thing that a tool can do, as the service describes it.
 type Action struct {
@@ -71,6 +72,10 @@ type Tool struct {
 	Open      bool     `json:"open,omitempty"`   // it wants no sign-in
 	Port      int      `json:"port,omitempty"`   // of the return address
 	SignedOut bool     `json:"signedOut,omitempty"`
+	Signed    int      `json:"signed,omitempty"` // the number of the sign-in that goes with this: another one that is locked does not count
+	Old       bool     `json:"old,omitempty"`    // the access of an earlier sign-in may still be open at the service
+	Doubt     bool     `json:"doubt,omitempty"`  // a renewal began and its answer is not here, so the service can have given a sign-in that nobody here knows
+	Ended     bool     `json:"ended,omitempty"`  // it is signed out because signing out the old sign-in ended this one too
 	Looked    bool     `json:"looked,omitempty"` // a person looked at the list of actions
 	Again     bool     `json:"again,omitempty"`  // signed in again, and nobody said yet with which account
 	Round     int      `json:"round"`            // of the sign-in: a yes for a session is for one round
@@ -160,7 +165,8 @@ type Box struct {
 	going  map[string]bool     // calls that were written down and did not end yet
 	last   map[string][]Change // the last changes of each tool, the newest first
 	closed bool
-	pause  time.Duration // before it connects a second time
+	pause  time.Duration      // before it connects a second time
+	step   func(string) error // for tests: stops after a step of a sign-in
 
 	all   chan struct{} // a place for each call that goes on
 	works sync.WaitGroup
@@ -172,6 +178,8 @@ type rulesFile struct {
 	Version int      `json:"version"`
 	Shorts  []string `json:"shorts"` // all that were ever given
 	Tools   []*Tool  `json:"tools"`
+
+	Sessions map[string]map[string]*Switch `json:"sessions,omitempty"` // by session and tool
 }
 
 type lockedFile struct {
@@ -242,6 +250,9 @@ func Open(opt Options) *Box {
 		}
 	}
 	b.last = b.changes()
+	for _, t := range b.rules.Tools {
+		b.takesOver(t)
+	}
 	return b
 }
 
@@ -259,6 +270,10 @@ func readFile(path string, v any) error {
 	}
 	if f, ok := v.(*rulesFile); ok && slices.ContainsFunc(f.Tools, func(t *Tool) bool { return t == nil || t.ID == "" }) {
 		return errors.New("a tool without a number")
+	} else if ok {
+		for _, list := range f.Sessions {
+			maps.DeleteFunc(list, func(_ string, x *Switch) bool { return x == nil })
+		}
 	}
 	return nil
 }
@@ -368,7 +383,28 @@ func (b *Box) put(id string, t *Tool, shorts ...string) error { // with b.mu
 
 // keep writes the rules of all tools.
 func (b *Box) keep(tools []*Tool, shorts ...string) error { // with b.mu
-	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), tools}
+	return b.keepAll(tools, b.rules.Sessions, shorts...)
+}
+
+// keepAll writes them with the choices for sessions, as far as those go with these rules.
+func (b *Box) keepAll(tools []*Tool, sessions map[string]map[string]*Switch, shorts ...string) error { // with b.mu
+	find := func(list []*Tool, id string) *Tool {
+		if i := slices.IndexFunc(list, func(t *Tool) bool { return t.ID == id }); i >= 0 {
+			return list[i]
+		}
+		return nil
+	}
+	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), tools, map[string]map[string]*Switch{}}
+	for session, list := range sessions {
+		for id, x := range list {
+			if x = x.follows(find(b.rules.Tools, id), find(tools, id)); x != nil {
+				if next.Sessions[session] == nil {
+					next.Sessions[session] = map[string]*Switch{}
+				}
+				next.Sessions[session][id] = x
+			}
+		}
+	}
 	if err := b.write(rulesName, next); err != nil {
 		return err
 	}
@@ -510,12 +546,14 @@ type signIn struct {
 	resource              string
 	access, renewal       Secret
 	until                 int64 // in ms, 0 if nobody said
+	signed                int   // see Tool
 }
 
 // opened is the same on its way into the lock and out of it, and nowhere else.
 type opened struct {
 	Tool, Address, Issuer, Client, Key, How, Back, Token, Revoke, Resource, Access, Renewal string
 	Until                                                                                   int64
+	Signed                                                                                  int
 }
 
 func (s signIn) values() []Secret { return []Secret{s.access, s.renewal, s.key} }
@@ -545,7 +583,7 @@ func (b *Box) lock(s signIn) error { // with b.mu
 	if err != nil {
 		return err
 	}
-	in, err := json.Marshal(opened{s.tool, s.address, s.issuer, s.client, s.key.show(), s.how, s.back, s.token, s.revoke, s.resource, s.access.show(), s.renewal.show(), s.until})
+	in, err := json.Marshal(opened{s.tool, s.address, s.issuer, s.client, s.key.show(), s.how, s.back, s.token, s.revoke, s.resource, s.access.show(), s.renewal.show(), s.until, s.signed})
 	if err != nil {
 		return err
 	}
@@ -573,7 +611,16 @@ func (b *Box) putLocked(id string, shut []byte) error { // with b.mu
 }
 
 // unlock gives the sign-in of a tool. Whatever is wrong with it, the person signs in again.
-func (b *Box) unlock(t *Tool) (s signIn, err error) { // with b.mu
+func (b *Box) unlock(t *Tool) (signIn, error) { // with b.mu
+	s, err := b.locks(t)
+	if err != nil || s.issuer != t.Issuer || s.signed != t.Signed {
+		return signIn{}, ErrSignIn
+	}
+	return s, nil
+}
+
+// locks gives what is locked for a tool, also if its rules do not go with that yet.
+func (b *Box) locks(t *Tool) (s signIn, err error) { // with b.mu
 	shut := b.locked.Locked[t.ID]
 	if shut == nil {
 		return s, ErrSignIn
@@ -588,10 +635,10 @@ func (b *Box) unlock(t *Tool) (s signIn, err error) { // with b.mu
 	}
 	defer clear(in)
 	var o opened
-	if json.Unmarshal(in, &o) != nil || o.Tool != t.ID || o.Address != t.Address || o.Issuer != t.Issuer {
+	if json.Unmarshal(in, &o) != nil || o.Tool != t.ID || o.Address != t.Address {
 		return s, ErrSignIn
 	}
-	return signIn{o.Tool, o.Address, o.Issuer, o.Client, secret(o.Key), o.How, o.Back, o.Token, o.Revoke, o.Resource, secret(o.Access), secret(o.Renewal), o.Until}, nil
+	return signIn{o.Tool, o.Address, o.Issuer, o.Client, secret(o.Key), o.How, o.Back, o.Token, o.Revoke, o.Resource, secret(o.Access), secret(o.Renewal), o.Until, o.Signed}, nil
 }
 
 // ---- What a page sees ----
@@ -635,6 +682,9 @@ type View struct {
 	State     string   `json:"state"`
 	Looked    bool     `json:"looked"` // a person looked at its actions
 	Port      int      `json:"port,omitempty"`
+	Old       bool     `json:"old,omitempty"`   // the access of an earlier sign-in may still be open at the service
+	Open      bool     `json:"open,omitempty"`  // it wants no sign-in
+	Ended     bool     `json:"ended,omitempty"` // it is signed out because that ended the new sign-in too
 	Computers []string `json:"computers"`
 	Direct    []string `json:"direct"`
 	Folders   []string `json:"folders"`
@@ -648,7 +698,7 @@ type View struct {
 }
 
 func (b *Box) view(t *Tool) View { // with b.mu
-	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
+	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Old: t.Old, Open: t.Open, Ended: t.Ended, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
 	for i := range v.Actions {
 		a := &v.Actions[i]
 		a.Action = a.shown()

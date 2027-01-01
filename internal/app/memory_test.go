@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,11 @@ func TestMain(m *testing.M) {
 		if host, _, err := net.SplitHostPort(at); err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
 			return nil, errors.New("a test asks for " + at)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, at)
+		c, err := (&net.Dialer{}).DialContext(ctx, network, at)
+		if errors.Is(err, noPorts) {
+			log.Print("no port is free: ", whoHasPorts())
+		}
+		return c, err
 	}
 	// And none looks for the sign-in of this computer: that can take 15 seconds.
 	signIn = func(context.Context) (string, error) { return "", github.ErrNoSignIn }
@@ -278,6 +283,7 @@ func answersAsCodex(file string) {
 				Input []struct{ Text string }
 				Items []struct{ Content []struct{ Text string } } // of thread/inject_items
 				Brief string                                      `json:"developerInstructions"`
+				Tools []struct{ Name string }                     `json:"dynamicTools"`
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
@@ -307,6 +313,13 @@ func answersAsCodex(file string) {
 		}
 		if m.Params.Brief != "" {
 			hears(file+".brief", m.Params.Brief)
+		}
+		if m.Method == "thread/start" {
+			names := []string{}
+			for _, t := range m.Params.Tools {
+				names = append(names, t.Name)
+			}
+			hears(file+".tools", strings.Join(names, " "))
 		}
 		result := `{}`
 		if strings.HasPrefix(m.Method, "thread/") {

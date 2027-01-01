@@ -157,7 +157,7 @@ func TestOnlyLinkedDevices(t *testing.T) {
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}, {"GET", "/api/repos"},
 		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"},
-		{"GET", "/api/tools"}, {"POST", "/api/tools"}, {"POST", "/api/tools/finish"}, {"POST", "/api/tools/x"}, {"DELETE", "/api/tools/x"}, {"POST", "/api/tools/x/begin"}, {"POST", "/api/tools/x/same"}, {"POST", "/api/tools/x/try"},
+		{"GET", "/api/tools"}, {"POST", "/api/tools"}, {"POST", "/api/tools/finish"}, {"POST", "/api/tools/x"}, {"DELETE", "/api/tools/x"}, {"POST", "/api/tools/x/ended"}, {"POST", "/api/tools/x/begin"}, {"POST", "/api/tools/x/same"}, {"POST", "/api/tools/x/try"},
 		{"GET", "/api/app/tools"}, {"POST", "/api/app/tools/calls"}, {"GET", "/api/app/tools/calls/x"}, {"DELETE", "/api/app/tools/calls/x"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {

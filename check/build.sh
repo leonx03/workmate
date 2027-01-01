@@ -46,17 +46,22 @@ right_app() { # FILE, and workmate-release
 
 right_server() { # FILE
   below "$1" 30000000
+  line=$(awk 'length > 80 { print; exit }' web/index.html)
+  ! grep -aqF -e "$line" "$1" || { echo "$1 has the page as it is, and not packed" >&2; exit 1; }
   go run ./internal/release/make holds "$release" "$1"
 }
 
-# In the app the page is packed: go takes that file in the place of web/index.html. Any
-# other build has the page as it is, and works the same.
+# In the app and the server the page is packed: go takes that file in the place of
+# web/index.html. The Dockerfile does the same for the image. Any other build has the page
+# as it is, and works the same. page.json is that alone: what drop_methods adds to
+# overlay.json is for the app only.
 pack_page() {
   page=$(mktemp -d) # not in bin, as all in there is handed on
   trap 'rm -rf "$page" wails' EXIT # wails: see drop_methods
   page=$(cygpath -m "$page" 2>/dev/null || echo "$page") # go on Windows does not know /tmp
   gzip -9 -n -c web/index.html > "$page/index.html.gz"
-  echo "{\"Replace\": {\"web/index.html\": \"$page/index.html.gz\"}}" > "$page/overlay.json"
+  echo "{\"Replace\": {\"web/index.html\": \"$page/index.html.gz\"}}" > "$page/page.json"
+  cp "$page/page.json" "$page/overlay.json"
   WORKMATE_TEST_PAGE=packed go test -count=1 -tags "$(cat cmd/workmate/tags)" -overlay "$page/overlay.json" ./web
 }
 
@@ -165,8 +170,8 @@ linux)
   mkdir -p "$out"
   pack_page
   drop_methods linux
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
-  CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
+  CGO_ENABLED=0 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
+  CGO_ENABLED=0 GOARCH=arm64 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
   go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer$name" -o "$out/workmate" ./cmd/workmate
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release

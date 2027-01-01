@@ -37,7 +37,7 @@ type tooled struct {
 	pc   *http.Client
 }
 
-func newTooled(t *testing.T) *tooled {
+func newTooled(t *testing.T, change ...func(*App)) *tooled {
 	t.Helper()
 	m, err := outside.Start()
 	if err != nil {
@@ -48,6 +48,23 @@ func newTooled(t *testing.T) *tooled {
 	toolPause = 10 * time.Millisecond
 	t.Cleanup(func() { toolPause = wait })
 	x := &tooled{made: m, here: t.TempDir()}
+	var apps []*App    // one for each start
+	t.Cleanup(func() { // after they end: an app takes old images away beside its work, and each call makes a file in the folder that goes now
+		eventually(t, "the last call of the made-up Docker", func() bool {
+			cleans := 0
+			for _, a := range apps {
+				s := a.sandboxState()
+				if s["busy"] == true || len(a.boxNames()) > 0 {
+					return false
+				}
+				if s["ready"] == true {
+					cleans++
+				}
+			}
+			b, _ := os.ReadFile(filepath.Join(x.here, "calls"))
+			return strings.Count(string(b), "docker builder prune") >= 2*cleans
+		})
+	})
 	putDocker(t, x.here)
 	for _, name := range []string{"image", "agent"} {
 		putFile(t, filepath.Join(x.here, name))
@@ -57,6 +74,7 @@ func newTooled(t *testing.T) *tooled {
 		k.way = &toolbox.Way{Dial: m.Dial, Roots: m.Roots()}
 		k.open()
 		k.before = func(a *App) {
+			apps = append(apps, a)
 			a.boxes.ready = false
 			a.opt.Sandbox = &box.Engine{}
 			a.keep(func(c *Config) {
@@ -65,6 +83,9 @@ func newTooled(t *testing.T) *tooled {
 			})
 			(&memoryTest{App: a}).names("c", "big", "big-1")
 			(&memoryTest{App: a}).names("d", "big", "big-1")
+			for _, f := range change {
+				f(a)
+			}
 		}
 	})
 	gitIn(t, x.work, "init", "-q", "-b", "main")
@@ -200,9 +221,11 @@ func (x *tooled) rests() {
 const seeks = "notes__search_notes"
 
 // uses is what the agent does, and gives what it gets.
-func (x *tooled) uses(tool, input string) chan agent.Reply {
+func (x *tooled) uses(tool, input string) chan agent.Reply { return x.useIn(x.id, tool, input) }
+
+func (x *tooled) useIn(session, tool, input string) chan agent.Reply {
 	out := make(chan agent.Reply, 1)
-	go func() { out <- x.app.call(x.id, "", tool, json.RawMessage(input)) }()
+	go func() { out <- x.app.call(session, "", tool, json.RawMessage(input)) }()
 	return out
 }
 

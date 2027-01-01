@@ -202,6 +202,19 @@ func (k *keyTest) watch(times keyTimes) {
 
 func (k *keyTest) clock() time.Time { return time.Now().Add(time.Duration(k.later.Load())) }
 
+// counts returns once the app counts how long the question of its keeper is open. That begins just
+// after the question shows, and a clock that is moved in between counts only from there. A word
+// about the question before it is refused by what counts, so then it does, and it changes nothing.
+func (k *keyTest) counts() {
+	k.t.Helper()
+	all := k.a.keys.list()
+	c := all[len(all)-1]
+	c.N--
+	if err := k.a.sayToKeeper(c, speak.Order{Do: speak.Go}); err != errKeyStale || len(k.a.vaults.keepers.running()) != 1 {
+		k.t.Fatalf("no keeper waits with its question: %v", err)
+	}
+}
+
 // restart lets the app go and starts the next one on the same folder.
 func (k *keyTest) restart(between ...func()) {
 	k.t.Helper()
@@ -789,6 +802,7 @@ func TestNobodyWorksDirectlyWhileAKeyChanges(t *testing.T) {
 	if working(50*time.Millisecond) == nil {
 		t.Error("an agent works directly while the keeper waits")
 	}
+	k.counts()
 	k.later.Add(int64(times.Near)) // for that question it waited long enough
 	ok(t, working(10*time.Second))
 	if len(k.a.vaults.keepers.running()) > 0 {
@@ -807,6 +821,7 @@ func TestNobodyWorksDirectlyWhileAKeyChanges(t *testing.T) {
 	if !strings.Contains(k.said(), "which="+oldNumber) {
 		t.Errorf("the second keeper does not hear which: %s", k.said())
 	}
+	k.counts()
 	k.later.Add(int64(times.Near))
 	ok(t, working(10*time.Second))
 	eventually(t, "the question stays", func() bool { return len(k.a.vaults.keepers.running()) == 0 && len(k.now().Needs) > 0 })
