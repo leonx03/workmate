@@ -7209,7 +7209,7 @@ const states = {
   }},
   // ---- A tool that an agent asks for ----
   ...Object.fromEntries(Object.entries({
-    folder: [wantCard(), ['I have no access to Notes here. Turn it on?', 'The agent asks for notes and says: Look up what you wrote about the order button', '✓ You named Notes yourself.', 'This stops it:', 'It is off in the folder webshop.', 'Reading, asks once per session: Search notes'], ['Only this session', 'For the folder webshop', 'Not now']],
+    folder: [wantCard(), ['I have no access to Notes here. Turn it on?', 'The agent asks for notes and says: Look up what you wrote about the order button', '✓ You named Notes yourself.', 'This stops it:', 'It is off in the folder webshop.', 'Reading, asks once per session: Search notes'], ['Only this session', 'For the folder webshop', 'Not now'], 'The choice for the folder also counts on your other computers where Notes is on, after a yes there.'],
     unnamed: [wantCard({named: 'no'}), ['You did not name Notes.', 'such a text can make an agent ask', 'In doubt, choose Not now.'], ['Only this session', 'For the folder webshop', 'Not now']],
     unsure: [wantCard({named: '', why: ''}), ['The agent asks for notes .'], ['Only this session', 'For the folder webshop', 'Not now']],
     address: [wantCard({named: 'no', left: true, said: 'Notes … now'}), ['It also gave an address. Workmate leaves that out'], ['Only this session', 'For the folder webshop', 'Not now']],
