@@ -659,7 +659,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Halt:
 		if ev.ID != "" && s.alone != nil {
-			s.alone.stop = ev.ID
+			s.alone.stop, s.alone.ends = ev.ID, true
 		}
 		if ev.Alone {
 			break

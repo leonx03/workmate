@@ -182,11 +182,23 @@ func hasPR(x wire.Session, q wire.SupervisorAsk) bool {
 	return slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number })
 }
 
+// wasStopped reports whether a session that asks for something was stopped, also if that happened since
+// it asked. In a turn that its agent began by itself there is no message to stop.
+func (s *Server) wasStopped(id string) (bool, error) {
+	now, err := s.store.Session(id)
+	return err == nil && (stoppedLead(now) || len(s.store.Halting(id)) > 0), err
+}
+
 // superviseMerge is pr for a lead. That has a word of its own, because an older app
 // does not hold a lead to the rights of its coordinator.
 func (s *Server) superviseMerge(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	if me.Role != wire.Lead {
 		return wire.SupervisorAnswer{}, errors.New("only a lead asks it this way")
+	}
+	if stopped, err := s.wasStopped(me.ID); err != nil {
+		return wire.SupervisorAnswer{}, err
+	} else if stopped {
+		return wire.SupervisorAnswer{}, errors.New("this session was stopped, so nothing was merged; end your turn")
 	}
 	x, over, err := s.pullOf(me, l, q)
 	if err != nil {
@@ -823,12 +835,9 @@ func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAs
 // the session with this name or to a new one. A lead that only waits for its own
 // sessions is not at work, so leads have a bound of their own.
 func (s *Server) room(me wire.Session, to, role string) error {
-	// It can be stopped since it asked. In a turn that its agent began by itself there is no message to stop.
-	now, err := s.store.Session(me.ID)
-	if err != nil {
+	if stopped, err := s.wasStopped(me.ID); err != nil {
 		return err
-	}
-	if stoppedLead(now) || len(s.store.Halting(me.ID)) > 0 {
+	} else if stopped {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
 	}
 	if me.Alone >= maxAlone {

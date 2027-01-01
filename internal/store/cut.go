@@ -33,6 +33,8 @@ type begun struct {
 	note  string // what the agent has to hear after an update; it did once it does something
 	halt  bool   // a person stopped it
 	stop  string // of what the agent does by itself: the Stop for it that the app did not confirm yet
+	ends  bool   // of that too: there was a Stop for it, also if the app confirmed it
+	main  bool   // of that too: the agent itself did something, and not only a subagent that still ran
 	// unsure: a person stopped it before it began, and its older app does not say whether it still did.
 	unsure bool
 	desk   bool   // it used the desktop
@@ -205,6 +207,7 @@ func (s *session) follow(ev wire.Event) {
 			return
 		}
 	}
+	b.main = b.main || b == s.alone && ev.Parent == "" && ev.Kind != wire.Result
 	if b == s.now && b.unsure && ev.Kind != wire.Result { // the agent got it after all
 		b.unsure = false
 		delete(s.never, b.msg.Seq)
@@ -555,13 +558,34 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 		if (ses.now == nil || ses.now.halt) && len(halt.Names) == 0 {
 			return nil, nil
 		}
-	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
+	} else if !ses.hasMessage() {
 		if halt.ID == "" && !(lead && ses.sum.Halter == "") {
 			return nil, nil
 		}
 		halt.Alone = !lead
 	}
 	return ses.addLocked([]wire.Event{halt})
+}
+
+// HaltOwn keeps a Stop for a turn that the agent of a stopped lead began by itself, once for each. It is
+// no news of who stopped the lead. If a message waits that was not stopped, the lead goes on with that,
+// so then there is none.
+func (s *Store) HaltOwn(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if !ses.stoppedLead() || ses.turns > 0 || ses.alone == nil || ses.alone.ends || !ses.alone.main || ses.hasMessage() {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{{Kind: wire.Halt, ID: NewID(), By: ses.sum.Halter, Alone: true}})
+}
+
+// hasMessage reports whether something waits for the agent that nobody stopped.
+func (s *session) hasMessage() bool {
+	return slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !s.halts[CommandID(p)] })
 }
 
 // HaltsOwn gives the ID of a Stop for a turn that the agent began by itself, as long as that goes on

@@ -1505,6 +1505,25 @@ func (s *Server) stopOne(sum wire.Session, by string) error {
 	return nil
 }
 
+// stopsOwn stops a turn that the agent of a stopped lead began by itself, for example because a command
+// in the background ended: only a message lets that lead go on. No message comes between the look and
+// the Stop, so the app never gets one before a Stop that is not about it.
+func (s *Server) stopsOwn(l *link, id string) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	evs, err := s.store.HaltOwn(id)
+	if err != nil {
+		log.Printf("storage: %v", err) // its next step tries again
+	}
+	if len(evs) == 0 {
+		return
+	}
+	s.pushEvents(id, evs)
+	if l != nil { // else it hears of it once it is linked
+		s.stop(l, id)
+	}
+}
+
 // atWork refuses what cannot be done to a session while its agent works.
 func (s *Server) atWork(w http.ResponseWriter, sum wire.Session) bool {
 	if !s.works(sum) {
@@ -2008,6 +2027,9 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
+		if live { // the server can have ended between that turn and the Stop for it
+			s.stopsOwn(l, sum.ID)
+		}
 		l.first.reaches(sum.ID)
 		s.deliverAgain(sum.ID)
 		s.passOrders(sum.ID)
@@ -2265,6 +2287,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
+		if x, err := s.store.Session(id); err == nil && stoppedLead(x) { // it can be stopped since the first look
+			s.stopsOwn(s.linkOf(c.id), id)
+		}
 		if evs, err := s.store.SettleBare(id); err != nil {
 			log.Printf("storage: %v", err)
 		} else {

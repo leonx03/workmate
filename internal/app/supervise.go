@@ -644,16 +644,17 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	a.lands.one.Lock() // one merge at a time, also of what waits
 	defer a.lands.one.Unlock()
+	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
+		return err.Error(), false
+	} else if now != was {
+		return "This pull request changed in the meantime. Look at it again.", false
+	}
+	// The server comes last, because a Stop is kept there first.
 	if err := may(was.Head.SHA); err != nil {
 		return err.Error(), false
 	}
 	if !asked && !free {
 		return "The rights changed in the meantime. Try again.", false
-	}
-	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
-		return err.Error(), false
-	} else if now != was {
-		return "This pull request changed in the meantime. Look at it again.", false
 	}
 	if err := a.opt.GitHub.Merge(ctx, q.Repo, q.Number, was.Head.SHA, q.Method); err != nil {
 		return err.Error(), false

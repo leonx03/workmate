@@ -897,7 +897,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	if r.begun { // else Codex began it by itself, which calls no itself, and what is counted still waits
+	if r.begun { // else nobody saw it begin, and what is counted still waits
 		r.turns = max(r.turns-1, 0)
 	}
 	r.again = nil

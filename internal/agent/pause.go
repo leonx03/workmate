@@ -889,8 +889,8 @@ func (r *run) givesBack(tell func()) {
 	}()
 }
 
-// itself is told that the agent begins to answer. Without a message that is a
-// turn of its own, because something in the background ended.
+// itself is told that the agent begins to answer, whatever kind of agent it is. Without a message
+// that is a turn of its own, because something in the background ended.
 func (r *run) itself() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
