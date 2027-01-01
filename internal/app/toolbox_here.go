@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"log"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,68 +20,67 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// The rules of a tool are at the server, which cannot tell the window of a computer from a
-// program on it. So each computer also keeps what a person said yes to in its own window, and
-// looks at that before each call. Then neither the server nor another computer can switch a
-// tool on here, or make it wider.
-
-// toolYes is what a person said yes to here: the tool with its address, and all that it was
-// allowed at that moment.
-type toolYes struct {
-	At      string        `json:"at"` // a hash of the address
-	Round   int           `json:"round"`
-	Folders []string      `json:"folders"`
-	Who     []toolbox.Who `json:"who"`
-	Sums    []string      `json:"sums"` // of the actions
-}
+// The half of this computer, in toolbox.json: what a person said yes to in its own window. The app
+// looks at it before each call, so neither the server nor another computer can switch a tool on
+// here, or make it wider. See toolbox.Half for what it allows.
 
 type toolsHere struct {
 	path string
 	mu   sync.Mutex
 }
 
-// toolFile is toolbox.json. Its yeses belong to one server, and to one link with it.
+// toolFile is toolbox.json. It belongs to one server, and to one time that this computer was
+// linked with it.
 type toolFile struct {
-	Link  string             `json:"link"`
-	Tools map[string]toolYes `json:"tools"` // by ID
+	Link  string                 `json:"link"`
+	Since int64                  `json:"since,omitempty"` // when it was linked, as the server says. A file of part 1 has none
+	Tools map[string]toolbox.Yes `json:"tools"`           // by ID
+	All   bool                   `json:"all,omitempty"`   // what is added or changed on another computer may work here too
+	Asked bool                   `json:"asked,omitempty"` // the window asked about that
 }
 
-// read gives the yeses that count for a link. A file that is gone or cannot be read has none.
-func (h *toolsHere) read(link string) map[string]toolYes { // with the lock
+// toolLink is what the file has to be of. Without a name it is not known, and nothing counts.
+type toolLink struct {
+	name  string
+	since int64 // 0 if the server does not say it
+}
+
+// read gives what counts for a link. A file that is gone or cannot be read has nothing.
+func (h *toolsHere) read(l toolLink) toolFile { // with the lock
+	none := toolFile{Link: l.name, Since: l.since, Tools: map[string]toolbox.Yes{}}
 	var f toolFile
 	b, err := os.ReadFile(h.path)
-	if err != nil || link == "" || json.Unmarshal(b, &f) != nil || f.Link != link || f.Tools == nil {
-		return map[string]toolYes{}
+	if err != nil || l.name == "" || json.Unmarshal(b, &f) != nil || f.Link != l.name || f.Tools == nil {
+		return none
 	}
-	return f.Tools
+	// Linked once more a computer can have the same ID, and what it had before is over.
+	if l.since > 0 && f.Since != l.since {
+		if info, err := os.Stat(h.path); f.Since != 0 || err != nil || info.ModTime().UnixMilli() < l.since {
+			return none
+		}
+	}
+	for id, y := range f.Tools {
+		f.Tools[id] = y.Upgraded()
+	}
+	f.Since = max(f.Since, l.since)
+	return f
 }
 
-func (h *toolsHere) get(link, id string) (toolYes, bool) {
+func (h *toolsHere) of(l toolLink) toolFile {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	y, ok := h.read(link)[id]
-	return y, ok
+	return h.read(l)
 }
 
-// of gives all that count for a link.
-func (h *toolsHere) of(link string) map[string]toolYes {
+// change writes what f makes of it, if f says that it is something else.
+func (h *toolsHere) change(l toolLink, f func(*toolFile) bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.read(link)
-}
-
-// set keeps a yes, or takes it away.
-func (h *toolsHere) set(link, id string, y *toolYes) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	all := h.read(link)
-	if _, there := all[id]; y == nil && !there {
+	x := h.read(l)
+	if !f(&x) {
 		return nil
 	}
-	if delete(all, id); y != nil {
-		all[id] = *y
-	}
-	b, err := json.Marshal(toolFile{link, all})
+	b, err := json.Marshal(x)
 	if err != nil {
 		return err
 	}
@@ -87,70 +88,178 @@ func (h *toolsHere) set(link, id string, y *toolYes) error {
 }
 
 // only forgets the yes for each tool that is not there any more.
-func (h *toolsHere) only(link string, ids []string) {
-	h.mu.Lock()
-	all := h.read(link)
-	h.mu.Unlock()
-	for _, id := range slices.Sorted(maps.Keys(all)) {
-		if !slices.Contains(ids, id) {
-			if err := h.set(link, id, nil); err != nil {
-				log.Printf("storage: %v", err)
-			}
-		}
+func (h *toolsHere) only(l toolLink, ids []string) {
+	err := h.change(l, func(f *toolFile) bool {
+		n := len(f.Tools)
+		maps.DeleteFunc(f.Tools, func(id string, _ toolbox.Yes) bool { return !slices.Contains(ids, id) })
+		return len(f.Tools) != n
+	})
+	if err != nil {
+		log.Printf("storage: %v", err)
 	}
 }
 
-// toolLink names the server and the link that this app has with it now. Linked once more, or
-// with another server, it is another one. Empty means that it is not known.
-func (a *App) toolLink() string {
+// toolLink names the server and the link that this app has with it now. With another server, or
+// linked once more, it is another one.
+func (a *App) toolLink() toolLink {
 	a.comes.mu.Lock()
-	own := a.comes.own
+	own, since := a.comes.own, a.comes.since
 	a.comes.mu.Unlock()
 	if own == "" {
-		return ""
+		return toolLink{}
 	}
 	cfg := a.Config()
 	sum := sha256.Sum256([]byte(strings.Join([]string{cfg.Home, cfg.host(), own}, "\n")))
-	return hex.EncodeToString(sum[:])
+	return toolLink{hex.EncodeToString(sum[:]), since}
 }
 
-// sayYes keeps that a person said yes here to a tool as it is now, with what they chose in the
-// window of this computer. It does not take that from the answer of the server.
-func (a *App) sayYes(v toolbox.View, r toolbox.Rules) error {
-	return a.yesHere.set(a.toolLink(), v.ID, &toolYes{At: v.At, Round: v.Round, Folders: r.Folders, Who: r.Who, Sums: r.Reads})
+// toolHalf is what this computer allows now.
+func (a *App) toolHalf() toolbox.Half {
+	cfg, f := a.Config(), a.yesHere.of(a.toolLink())
+	h := toolbox.Half{All: f.All, Tools: f.Tools, Made: map[string]map[string]int{}, Names: []string{}, Accounts: []toolbox.Who{}}
+	for _, x := range cfg.Folders {
+		h.Names = append(h.Names, rights.Name(cfg.Folders, x.Path))
+	}
+	for path, ids := range cfg.ByPhone {
+		name := rights.Name(cfg.Folders, path)
+		if was, both := h.Made[name]; both { // two folders with one name: both have to have the yes
+			ids = maps.Clone(ids)
+			maps.DeleteFunc(ids, func(id string, _ int) bool { _, is := was[id]; return !is })
+			for id := range ids {
+				ids[id] = min(ids[id], was[id])
+			}
+		}
+		if h.Made[name] = ids; ids == nil {
+			h.Made[name] = map[string]int{}
+		}
+	}
+	for _, x := range cfg.Accounts {
+		h.Accounts = append(h.Accounts, toolbox.Who{Kind: x.Kind, Name: x.Name})
+	}
+	return h
 }
 
-// mayHere is the half of this computer: whether a person said yes here to this action, for this
-// folder, account and model, and in the sandbox. The other half is toolbox.May, at the server.
-func (a *App) mayHere(w work, o toolbox.Offer) bool {
-	return a.saysHere(w, func(id string, y toolYes) bool {
-		return id == o.Tool && y.At == o.At && y.Round == o.Round && slices.Contains(y.Sums, o.Action.Sum)
+// saysYes writes what this computer allows after something that a person did, or after another name for
+// a folder. What that is, toolbox.Half.Next says, and nothing else writes a yes.
+func (a *App) saysYes(l toolLink, x toolbox.Act) error {
+	h := a.toolHalf()
+	was := h.Made
+	if err := a.yesHere.change(l, func(f *toolFile) bool {
+		h.All, h.Tools = f.All, f.Tools
+		h = h.Next(x)
+		now := toolFile{Link: f.Link, Since: f.Since, Tools: h.Tools, All: h.All, Asked: f.Asked || x.Switch != nil}
+		same := reflect.DeepEqual(now, *f)
+		*f = now
+		return !same
+	}); err != nil || reflect.DeepEqual(was, h.Made) {
+		return err
+	}
+	return a.keep(func(c *Config) {
+		next := maps.Clone(c.ByPhone)
+		for path := range next {
+			if ids, is := h.Made[rights.Name(c.Folders, path)]; is {
+				next[path] = ids
+			}
+		}
+		c.ByPhone = next
 	})
 }
 
-// anyHere reports whether that can be so for any action. Without one nobody has to ask the server.
-func (a *App) anyHere(w work) bool {
-	return a.saysHere(w, func(_ string, y toolYes) bool { return len(y.Sums) > 0 })
+// mayHere is the half of this computer for an action that the server offers a session. The other
+// half is toolbox.May, at the server.
+func (a *App) mayHere(w work, o toolbox.Offer) toolbox.Choice {
+	s, ok := a.toolAsker(w)
+	if !ok {
+		return toolbox.Off
+	}
+	return a.toolHalf().Lets(o, s)
 }
 
-// saysHere reports whether there is such a yes for this folder, account and model.
-func (a *App) saysHere(w work, is func(id string, y toolYes) bool) bool {
-	if w.guest() || w.Apart || w.Place != wire.Sandbox || w.Folder == "" || w.Real == "" {
+// anyHere reports whether that can be more than nothing for any action. If not, nobody has to ask
+// the server.
+func (a *App) anyHere(w work) bool {
+	s, ok := a.toolAsker(w)
+	if !ok {
 		return false
 	}
-	cfg := a.Config()
-	i := slices.IndexFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == w.Account })
-	if i < 0 || rights.Around(cfg.Folders, w.Folder) == nil || may(a.rules(w), w) != nil {
-		return false
+	h := a.toolHalf()
+	if h.All && s.Sandbox {
+		return true
 	}
-	name := rights.Name(cfg.Folders, w.Folder)
-	for id, y := range a.yesHere.of(a.toolLink()) {
-		in := slices.ContainsFunc(y.Folders, func(f string) bool { return f != "" && (name == f || strings.HasPrefix(name, f+"/")) })
-		if in && is(id, y) && slices.ContainsFunc(y.Who, func(x toolbox.Who) bool {
-			return x.Kind == cfg.Accounts[i].Kind && x.Name == cfg.Accounts[i].Name && slices.Contains(x.Models, w.Real)
-		}) {
+	for _, y := range h.Tools {
+		if _, in := toolbox.Nearest(s.Folder, y.Folders, y.Not); in && len(y.Uses) > 0 && (s.Sandbox || y.Direct) && toolbox.Has(y.Who, s.Kind, s.Account, s.Model) {
 			return true
 		}
 	}
 	return false
+}
+
+// toolAsker is a session as the rules of tools see it, if it can have tools at all.
+func (a *App) toolAsker(w work) (s toolbox.Session, ok bool) {
+	if w.guest() || w.Apart || w.Folder == "" || w.Real == "" {
+		return s, false
+	}
+	cfg := a.Config()
+	i := slices.IndexFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == w.Account })
+	if i < 0 || rights.Around(cfg.Folders, w.Folder) == nil || may(a.rules(w), w) != nil {
+		return s, false
+	}
+	x := cfg.Accounts[i]
+	return toolbox.Session{Folder: rights.Name(cfg.Folders, w.Folder), Kind: x.Kind, Account: x.Name, Model: w.Real, Sandbox: w.Place == wire.Sandbox}, true
+}
+
+// tellTools tells the server the half of this computer, for the pages. An app that starts or links
+// tells it again, because the server only keeps it in memory.
+func (a *App) tellTools(ctx context.Context) {
+	a.tellingTools.Lock()
+	defer a.tellingTools.Unlock()
+	if a.toolRules.Load() < 2 || a.LinkState() != Linked {
+		return
+	}
+	b, err := json.Marshal(a.toolHalf())
+	if err == nil && string(b) != a.toolsTold {
+		if err = a.post(ctx, "/api/app/tools/here", b); err == nil {
+			a.toolsTold = string(b)
+		}
+	}
+	if err != nil {
+		log.Printf("tools: the server does not know yet what this computer allows: %v", err)
+	}
+}
+
+// anewTools forgets what was told: another server, or the same one after a start, knows nothing.
+func (a *App) anewTools(ctx context.Context) {
+	a.tellingTools.Lock()
+	a.toolsTold = ""
+	a.tellingTools.Unlock()
+	a.tellTools(ctx)
+}
+
+// ---- Folders with another name ----
+
+// toolsFollow gives the yeses another name for a folder. If a phone gave that, only what was off
+// keeps up: see madeByPhone. Done twice it is the same as once.
+func (a *App) toolsFollow(x shift) error {
+	list := a.Config().Folders
+	from, to := rights.Name(list, x.From), rights.Name(list, x.To)
+	if from == to {
+		return nil
+	}
+	return a.saysYes(a.toolLink(), toolbox.Act{From: from, To: to, Phone: x.Phone})
+}
+
+// madeByPhone notes that a folder got its name or its place on a phone, or not any more. Then no
+// tool that was chosen for that name works in it until the window of this computer says so.
+func (c *Config) madeByPhone(path string, phone bool) {
+	next := maps.Clone(c.ByPhone)
+	if delete(next, path); phone {
+		if next == nil {
+			next = map[string]map[string]int{}
+		}
+		next[path] = map[string]int{}
+	}
+	if len(next) == 0 {
+		next = nil
+	}
+	c.ByPhone = next
 }

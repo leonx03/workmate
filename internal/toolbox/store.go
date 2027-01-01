@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -27,26 +28,7 @@ import (
 
 // Version is the number that app and server tell each other. It is one higher with each version
 // that adds a rule, so that a tool with a rule which the other side does not know is off there.
-const Version = 1
-
-// Choice is what happens before an action.
-type Choice string
-
-const (
-	Off  Choice = "off"
-	Once Choice = "once" // it asks once per session
-)
-
-// strict says how strict a choice is. What it does not know is the strictest.
-func (c Choice) strict() int {
-	if c == Once {
-		return 1
-	}
-	return 9
-}
-
-// Stricter says whether a choice allows less than another.
-func (c Choice) Stricter(than Choice) bool { return c.strict() > than.strict() }
+const Version = 2
 
 // Action is one thing that a tool can do, as the service describes it.
 type Action struct {
@@ -55,14 +37,17 @@ type Action struct {
 	Text  string          `json:"text,omitempty"`
 	Input json.RawMessage `json:"input"`           // a JSON schema
 	Reads bool            `json:"reads,omitempty"` // so says the service
+	Kind  Group           `json:"kind,omitempty"`  // the group that this suggests
 	Sum   string          `json:"sum"`             // of all that the service says of it
 }
 
 // Rule is an action with what the person chose for it.
 type Rule struct {
 	Action
-	Use   Choice `json:"use"`
-	Fresh bool   `json:"fresh,omitempty"` // new or changed since a person looked, so it is off
+	Group Group   `json:"group,omitempty"`
+	Use   Choice  `json:"use"`
+	Fresh bool    `json:"fresh,omitempty"` // new or changed since a person looked, so it is off
+	Was   *Action `json:"was,omitempty"`   // of a changed one: as a person saw it last
 }
 
 // Who is an account with models. It goes by kind and name, because each computer has its own.
@@ -89,8 +74,11 @@ type Tool struct {
 	Looked    bool     `json:"looked,omitempty"` // a person looked at the list of actions
 	Again     bool     `json:"again,omitempty"`  // signed in again, and nobody said yet with which account
 	Round     int      `json:"round"`            // of the sign-in: a yes for a session is for one round
+	Since     int      `json:"since,omitempty"`  // the round in which this account at the service began: a yes of a computer is for one account
 	Computers []string `json:"computers"`
-	Folders   []string `json:"folders"`
+	Direct    []string `json:"direct,omitempty"` // those of them where it also works outside the sandbox
+	Folders   []string `json:"folders"`          // where it is on, with all in it
+	Not       []string `json:"not,omitempty"`    // but not in these, with all in them
 	Who       []Who    `json:"who"`
 	Actions   []Rule   `json:"actions"`
 	Seq       int      `json:"seq"` // of its changes by a person
@@ -107,7 +95,7 @@ func (t *Tool) rule(action string) *Rule {
 // clone is for a change: what is in the box is never changed itself.
 func (t *Tool) clone() *Tool {
 	c := *t
-	c.Computers, c.Folders, c.Who, c.Actions = slices.Clone(t.Computers), slices.Clone(t.Folders), slices.Clone(t.Who), slices.Clone(t.Actions)
+	c.Computers, c.Direct, c.Folders, c.Not, c.Who, c.Actions = slices.Clone(t.Computers), slices.Clone(t.Direct), slices.Clone(t.Folders), slices.Clone(t.Not), slices.Clone(t.Who), slices.Clone(t.Actions)
 	return &c
 }
 
@@ -122,7 +110,7 @@ func actionOf(x *mcp.Tool) (a Action, ok bool) {
 	if x.Name == "" || len(x.Name) > 200 || schema["type"] != "object" {
 		return a, false
 	}
-	a = Action{Name: x.Name, Title: x.Title, Text: x.Description}
+	a = Action{Name: x.Name, Title: x.Title, Text: x.Description, Kind: kindOf(x.Annotations)}
 	var err error
 	if a.Input, err = json.Marshal(schema); err != nil {
 		return a, false
@@ -167,8 +155,10 @@ type Box struct {
 	sent   sentFile
 	seq    int // of any change that a page can see
 	desks  map[string]*desk
-	tries  map[string]*try // sign-ins that go on, by their state
-	voids  map[string]bool // calls that never came, and that are refused if they still do
+	tries  map[string]*try     // sign-ins that go on, by their state
+	voids  map[string]bool     // calls that never came, and that are refused if they still do
+	going  map[string]bool     // calls that were written down and did not end yet
+	last   map[string][]Change // the last changes of each tool, the newest first
 	closed bool
 	pause  time.Duration // before it connects a second time
 
@@ -225,7 +215,7 @@ func Open(opt Options) *Box {
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	b := &Box{opt: opt, client: newClient(opt.Way), desks: map[string]*desk{}, tries: map[string]*try{}, voids: map[string]bool{}, all: make(chan struct{}, 8), pause: 300 * time.Millisecond}
+	b := &Box{opt: opt, client: newClient(opt.Way), desks: map[string]*desk{}, tries: map[string]*try{}, voids: map[string]bool{}, going: map[string]bool{}, all: make(chan struct{}, 8), pause: 300 * time.Millisecond}
 	b.life, b.end = context.WithCancel(context.Background())
 	for name, v := range map[string]any{rulesName: &b.rules, lockedName: &b.locked, sentName: &b.sent} {
 		if err := readFile(filepath.Join(opt.Dir, name), v); err != nil {
@@ -247,8 +237,11 @@ func Open(opt Options) *Box {
 		b.sent.Calls = map[string]sent{}
 	}
 	for _, t := range b.rules.Tools {
-		b.desks[t.ID] = newDesk()
+		if b.desks[t.ID] = newDesk(); b.rules.Version < 2 {
+			t.upgrade()
+		}
 	}
+	b.last = b.changes()
 	return b
 }
 
@@ -327,6 +320,13 @@ func (b *Box) Seq() int {
 	return b.seq
 }
 
+// News gives another number for something else that a page shows with the tools.
+func (b *Box) News() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq++
+}
+
 func (b *Box) tool(id string) *Tool { // with b.mu
 	if i := slices.IndexFunc(b.rules.Tools, func(t *Tool) bool { return t.ID == id }); i >= 0 {
 		return b.rules.Tools[i]
@@ -351,18 +351,24 @@ func (b *Box) put(id string, t *Tool, shorts ...string) error { // with b.mu
 	if b.broken != nil {
 		return b.broken
 	}
-	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), slices.Clone(b.rules.Tools)}
-	i := slices.IndexFunc(next.Tools, func(t *Tool) bool { return t.ID == id })
+	next := slices.Clone(b.rules.Tools)
+	i := slices.IndexFunc(next, func(t *Tool) bool { return t.ID == id })
 	switch {
 	case t == nil && i < 0:
 		return ErrNoTool
 	case t == nil:
-		next.Tools = slices.Delete(next.Tools, i, i+1)
+		next = slices.Delete(next, i, i+1)
 	case i < 0:
-		next.Tools = append(next.Tools, t)
+		next = append(next, t)
 	default:
-		next.Tools[i] = t
+		next[i] = t
 	}
+	return b.keep(next, shorts...)
+}
+
+// keep writes the rules of all tools.
+func (b *Box) keep(tools []*Tool, shorts ...string) error { // with b.mu
+	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), tools}
 	if err := b.write(rulesName, next); err != nil {
 		return err
 	}
@@ -373,41 +379,64 @@ func (b *Box) put(id string, t *Tool, shorts ...string) error { // with b.mu
 
 // change changes one tool. With seen of 0 or more it is a person who saw it as it was then.
 func (b *Box) change(id string, seen int, f func(*Tool) error) error {
+	_, err := b.changedBy(id, By{}, seen, func(t *Tool) (string, error) { return "", f(t) })
+	return err
+}
+
+// changedBy is change for a person, with what they changed in a few words.
+func (b *Box) changedBy(id string, by By, seen int, f func(*Tool) (what string, err error)) (View, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.broken != nil {
-		return b.broken
+		return View{}, b.broken
 	}
 	t := b.tool(id)
 	if t == nil {
-		return ErrNoTool
+		return View{}, ErrNoTool
 	}
 	if seen >= 0 && seen != t.Seq {
-		return ErrOld
+		return View{}, ErrOld
 	}
 	t = t.clone()
-	if err := f(t); err != nil {
-		return err
+	what, err := f(t)
+	if err != nil {
+		return View{}, err
 	}
 	if seen >= 0 {
 		t.Seq++
 	}
-	return b.put(id, t)
+	if err := b.put(id, t); err != nil {
+		return View{}, err
+	}
+	if what != "" {
+		b.tell(by, t, what)
+	}
+	return b.view(t), nil
 }
 
 // By is who changes something: the number and name of a computer.
 type By struct{ ID, Name string }
 
+// Change is one line of who changed what.
+type Change struct {
+	At   int64  `json:"at"`
+	By   string `json:"by"`
+	Name string `json:"computer"`
+	Tool string `json:"tool"`
+	Of   string `json:"name"`
+	What string `json:"what"`
+}
+
+const (
+	lastChanges = 5         // that a page gets of each tool
+	mostChanges = 512 << 10 // bytes that are read of the list
+)
+
 // tell writes down who changed what. The change itself is there already.
-func (b *Box) tell(by By, t *Tool, what string) {
-	line, _ := json.Marshal(struct {
-		At   int64  `json:"at"`
-		By   string `json:"by"`
-		Name string `json:"computer"`
-		Tool string `json:"tool"`
-		Of   string `json:"name"`
-		What string `json:"what"`
-	}{b.opt.Now().UnixMilli(), by.ID, by.Name, t.ID, t.Name, what})
+func (b *Box) tell(by By, t *Tool, what string) { // with b.mu
+	x := Change{b.opt.Now().UnixMilli(), by.ID, by.Name, t.ID, t.Name, what}
+	b.last[t.ID] = lately(b.last[t.ID], x)
+	line, _ := json.Marshal(x)
 	f, err := os.OpenFile(filepath.Join(b.opt.Dir, changesName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err == nil {
 		_, err = f.Write(append(line, '\n'))
@@ -416,6 +445,31 @@ func (b *Box) tell(by By, t *Tool, what string) {
 	if err != nil {
 		log.Printf("tools: the list of changes cannot be written")
 	}
+}
+
+func lately(list []Change, x Change) []Change {
+	return append([]Change{x}, list[:min(len(list), lastChanges-1)]...)
+}
+
+// changes reads the end of that list. A line that is broken is passed over: it changes no rule.
+func (b *Box) changes() map[string][]Change {
+	out := map[string][]Change{}
+	f, err := os.Open(filepath.Join(b.opt.Dir, changesName))
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	if i, err := f.Stat(); err == nil && i.Size() > mostChanges {
+		f.Seek(-mostChanges, io.SeekEnd)
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, mostChanges))
+	for line := range bytes.Lines(data) {
+		var x Change
+		if json.Unmarshal(line, &x) == nil && b.tool(x.Tool) != nil {
+			out[x.Tool] = lately(out[x.Tool], x)
+		}
+	}
+	return out
 }
 
 func newID() string {
@@ -579,19 +633,29 @@ type View struct {
 	Host      string   `json:"host"`
 	At        string   `json:"at"` // a hash of the address
 	State     string   `json:"state"`
+	Looked    bool     `json:"looked"` // a person looked at its actions
 	Port      int      `json:"port,omitempty"`
 	Computers []string `json:"computers"`
+	Direct    []string `json:"direct"`
 	Folders   []string `json:"folders"`
+	Not       []string `json:"not"`
 	Who       []Who    `json:"who"`
 	Actions   []Rule   `json:"actions"`
 	Seq       int      `json:"seq"`
 	Round     int      `json:"round"`
+	Since     int      `json:"since"`
+	Last      []Change `json:"last"` // changes, the newest first
 }
 
 func (b *Box) view(t *Tool) View { // with b.mu
-	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Port: t.Port, Computers: list(t.Computers), Folders: list(t.Folders), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round}
+	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
 	for i := range v.Actions {
-		v.Actions[i].Action = v.Actions[i].shown()
+		a := &v.Actions[i]
+		a.Action = a.shown()
+		if a.Was != nil {
+			was := a.Was.shown()
+			a.Was = &was
+		}
 	}
 	if u, err := address(t.Address); err == nil {
 		v.Host = u.Host

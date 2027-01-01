@@ -23,8 +23,9 @@ var statePlaces = map[string]string{
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
-	"addrsAt":    isAgain,                       // each app says its own addresses with its hello
-	"toolsThere": isAgain, "toolLists": isAgain, // from the server
+	"addrsAt":   isAgain,                       // each app says its own addresses with its hello
+	"toolRules": isAgain, "toolLists": isAgain, // from the server
+	"toolsTold": isAgain, "tellingTools": isAgain, // each app tells its own half anew with a new line
 	"toolSigns": isAgain, // a sign-in that is open ends with the app, and a person begins again
 	"yesHere":   isAgain, // on disk; a yes for one session is in work.json
 	"wideThere": isAgain, // the server says it with each new line. The yes itself is in desks

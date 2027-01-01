@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -107,15 +106,15 @@ func TestAddingAToolInTheWindow(t *testing.T) {
 	}
 	p.signs("done")
 	got := p.page()
-	if len(got.Tools) != 1 || got.Tools[0].State != toolbox.Look || got.Tools[0].Here || !slices.Equal(got.Tools[0].Computers, []string{got.Me}) {
+	if len(got.Tools) != 1 || got.Tools[0].State != toolbox.Look || got.Tools[0].On[got.Me].Is != toolbox.IsWaits || !slices.Equal(got.Tools[0].Computers, []string{got.Me}) {
 		t.Fatalf("%+v", got.Tools)
 	}
 	v := got.Tools[0].View
-	r := toolbox.Rules{Seen: v.Seq, Name: v.Name, Folders: []string{"work"}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Seat", Models: []string{"big-1"}}}, Reads: []string{v.Actions[0].Sum}}
+	r := rulesOf(v)
 	if code, text := p.does("POST", "/app/tools/"+v.ID, r, &v); code != 200 || v.State != toolbox.Works {
 		t.Fatal(code, text)
 	}
-	if got := p.page().Tools[0]; !got.Here {
+	if got := p.isHere(); got.Is != toolbox.IsOn {
 		t.Error("there is no yes of this computer")
 	}
 	// The page has the name of the computer, and never the whole address.
@@ -140,7 +139,7 @@ func TestAddingAToolInTheWindow(t *testing.T) {
 	if code, text := p.does("POST", "/app/tools/"+v.ID+"/same", map[string]any{"seen": v.Seq, "same": true}, nil); code != 200 {
 		t.Error(code, text)
 	}
-	if got := p.page().Tools[0]; got.State != toolbox.Works || !got.Here {
+	if got := p.page().Tools[0]; got.State != toolbox.Works || p.isHere().Is != toolbox.IsOn {
 		t.Errorf("%+v", got)
 	}
 	if code, text := p.does("POST", "/app/tools/"+v.ID+"/try", nil, nil); code != 200 {
@@ -152,7 +151,7 @@ func TestAddingAToolInTheWindow(t *testing.T) {
 		t.Error(code, gone, p.made.Good())
 	}
 	p.page()
-	if _, ok := p.app.yesHere.get(p.app.toolLink(), v.ID); ok {
+	if _, ok := p.app.yesHere.of(p.app.toolLink()).Tools[v.ID]; ok {
 		t.Error("the yes stays after the tool")
 	}
 }
@@ -265,7 +264,7 @@ func TestASignInThatEnds(t *testing.T) {
 func TestAPageThatIsNotSafe(t *testing.T) {
 	for _, page := range []string{"http://made.example/authorize?state=s", "file:///c:/windows/system32/calc.exe?state=s", "https://me:word@made.example/?state=s", "javascript:alert(1)?state=s", "https:///x?state=s", "https://made.example/authorize", "", "ms-settings:x?state=s"} {
 		a, _ := newApp(t)
-		a.toolsThere.Store(true)
+		a.toolRules.Store(wire.ToolRules)
 		gone := false
 		a.opt.Client = &http.Client{Transport: trip(func(r *http.Request) (*http.Response, error) {
 			out := any(toolbox.View{ID: "one", Name: "Notes", State: toolbox.SignedOut})
@@ -295,7 +294,7 @@ func TestOnlyTheWindowSetsToolsInside(t *testing.T) {
 	if err := a.openHome(); err != nil {
 		t.Fatal(err)
 	}
-	a.toolsThere.Store(true)
+	a.toolRules.Store(wire.ToolRules)
 	add := map[string]string{"address": "http://made.example/mcp", "name": "Notes"}
 	if code, text := inWindow(a, "POST", "/app/tools", add, nil); code != 400 || !strings.Contains(text, "begins with https://") {
 		t.Errorf("the window: %d %s", code, text)
@@ -314,24 +313,9 @@ func TestOnlyTheWindowSetsToolsInside(t *testing.T) {
 	a.guard(-1)
 }
 
-// A yes in this window is for what the person chose here, whatever the server makes of it.
-func TestAYesIsForWhatWasChosenHere(t *testing.T) {
-	p := newPresses(t)
-	v, _ := p.adds("Notes")
-	path := filepath.Join(p.app.opt.Dir, "toolbox.json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if p.page().Tools[0].Here {
-		t.Error("a yes without the file")
-	}
-	wide := v
-	wide.Folders, wide.Who = []string{"work", "everything"}, append(slices.Clone(v.Who), toolbox.Who{Kind: wire.Claude, Name: "Second", Models: []string{"big-1"}})
-	if err := p.app.sayYes(wide, toolbox.Rules{Folders: v.Folders, Who: v.Who, Reads: []string{v.Actions[0].Sum}}); err != nil {
-		t.Fatal(err)
-	}
-	link := p.app.toolLink()
-	if !p.app.saidHere(link, v) || p.app.saidHere(link, wide) {
-		t.Error("the yes covers more than what was chosen")
-	}
+// isHere is how the first tool is on this computer, as its own window says it.
+func (p *presses) isHere() toolbox.On {
+	p.t.Helper()
+	got := p.page()
+	return got.Tools[0].On[got.Me]
 }

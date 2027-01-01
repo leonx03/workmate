@@ -65,6 +65,8 @@ type Server struct {
 
 	toolCalls toolCalls
 
+	toolHalves toolHalves
+
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
@@ -409,6 +411,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/try", s.viewer(s.tryTool))
 	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
+	s.mux.HandleFunc("POST /api/app/tools/here", s.computer(s.hearsTools))
 	s.mux.HandleFunc("POST /api/app/tools/calls", s.computer(s.callTool))
 	s.mux.HandleFunc("GET /api/app/tools/calls/{id}", s.computer(s.toolEnded))
 	s.mux.HandleFunc("DELETE /api/app/tools/calls/{id}", s.computer(s.toolTold))
@@ -604,7 +607,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "anyFiles": anyFiles(c), "private": true, "wide": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "tools": wire.ToolRules, "since": s.devices.since(c.id), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -1670,6 +1673,7 @@ func (s *Server) Remove(id string) error {
 	}
 	s.mu.Unlock()
 	s.siftNotices()
+	s.toolHalves.put(id, nil)
 	if err := s.tools.Unlinked(id); err != nil { // else it goes at the next start
 		log.Printf("storage: %v", err)
 	}

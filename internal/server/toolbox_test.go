@@ -103,7 +103,18 @@ func (n *toolNet) signs(id string) map[string]string {
 }
 
 func (n *toolNet) rules(v toolbox.View, folder string) toolbox.Rules {
-	return toolbox.Rules{Seen: v.Seq, Name: v.Name, Folders: []string{folder}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Work", Models: []string{"big-1"}}}, Reads: []string{v.Actions[0].Sum}}
+	return toolbox.Rules{Seen: v.Seq, Knows: wire.ToolRules, Name: v.Name, Computers: v.Computers, Folders: []string{folder}, Who: []toolbox.Who{{Kind: wire.Claude, Name: "Work", Models: []string{"big-1"}}}, Actions: reading(v)}
+}
+
+// reading is how a tool begins: once for what reads, and the rest off.
+func reading(v toolbox.View) map[string]toolbox.Choice {
+	out := map[string]toolbox.Choice{}
+	for _, x := range v.Actions {
+		if out[x.Sum] = toolbox.Off; x.Kind == toolbox.Reads {
+			out[x.Sum] = toolbox.Once
+		}
+	}
+	return out
 }
 
 // tool adds one that reads in the folder shop.
@@ -150,7 +161,7 @@ func TestToolsOnThePage(t *testing.T) {
 	if n.srv.state().Tools == 0 {
 		t.Error("the page does not hear that something changed")
 	}
-	if code, _ := n.says("laptop", "key2", "POST", "/api/tools/"+v.ID, toolbox.Rules{Seen: 0, Name: "Old", Folders: []string{"shop"}, Who: got.Tools[0].Who, Reads: []string{v.Actions[0].Sum}}, nil); code != 409 {
+	if code, _ := n.says("laptop", "key2", "POST", "/api/tools/"+v.ID, toolbox.Rules{Seen: 0, Knows: wire.ToolRules, Name: "Old", Folders: []string{"shop"}, Who: got.Tools[0].Who}, nil); code != 409 {
 		t.Errorf("a change on an old state: %d", code)
 	}
 	n.again(t)
@@ -168,6 +179,78 @@ func TestToolsOnThePage(t *testing.T) {
 	}
 	if code, text := n.says("pc", "key", "POST", "/api/tools", map[string]string{"address": "https://192.168.1.1/mcp", "name": "Home"}, nil); code != 400 || strings.Contains(text, "192.168") {
 		t.Error(code, text)
+	}
+}
+
+// Two windows that change a tool at once: one of them has to look again.
+func TestTwoWindowsChangeATool(t *testing.T) {
+	n := newToolNet(t)
+	v := n.tool("Notes")
+	codes := make(chan int, 2)
+	for i, who := range [][2]string{{"pc", "key"}, {"laptop", "key2"}} {
+		r := n.rules(v, "shop")
+		r.Name = []string{"One", "Two"}[i]
+		go func() {
+			resp := n.request(t.Context(), who[0], who[1], "POST", "/api/tools/"+v.ID, r)
+			resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
+	}
+	if a, b := <-codes, <-codes; a+b != 200+409 {
+		t.Error(a, b)
+	}
+	got := n.list().Tools[0]
+	if got.Seq != v.Seq+1 || len(got.Last) == 0 || !strings.Contains(got.Last[0].What, "the name") || got.Last[0].Name == "" || got.Last[0].At == 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// What a change of a tool may name, and what an app from before these rules gets.
+func TestWhatAChangeOfAToolMayName(t *testing.T) {
+	n := newToolNet(t)
+	v := n.tool("Notes")
+	places := n.list().Places
+	if len(places) != 2 || places[0].Name != "other" || places[1].Name != "shop" || len(places[1].Computers) != 1 || places[1].Computers[0] != n.pc {
+		t.Errorf("%+v", places)
+	}
+	for name, x := range map[string]struct {
+		code int
+		f    func(*toolbox.Rules)
+	}{
+		"a phone":                      {409, func(r *toolbox.Rules) { r.Computers = append(r.Computers, n.list().Tools[0].Computers[0]+"x") }},
+		"an app from before":           {409, func(r *toolbox.Rules) { r.Knows = 1 }},
+		"directly on another computer": {403, func(r *toolbox.Rules) { r.Computers, r.Direct = []string{n.pc, n.laptop}, []string{n.laptop} }},
+		"a choice that is none":        {400, func(r *toolbox.Rules) { r.Actions[v.Actions[0].Sum] = "always" }},
+		"on and not on":                {400, func(r *toolbox.Rules) { r.Not = r.Folders }},
+	} {
+		r := n.rules(v, "shop")
+		x.f(&r)
+		if code, text := n.says("pc", "key", "POST", "/api/tools/"+v.ID, r, nil); code != x.code || text == "" {
+			t.Errorf("%s: %d %s", name, code, text)
+		}
+	}
+	// One that knows only the first rules goes on with what those can say, and not with more.
+	h := toolHello()
+	h.Tools = 1
+	n.connect("pc", "key", h)
+	id := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	offers := func() int {
+		var out toolbox.Offers
+		if code, text := n.says("pc", "key", "GET", "/api/app/tools?session="+id, nil, &out); code != 200 {
+			t.Fatal(code, text)
+		}
+		return len(out.Offers)
+	}
+	if offers() != 1 {
+		t.Error("an older app lost its tool")
+	}
+	r := n.rules(v, "shop")
+	r.Actions[v.Actions[0].Sum] = toolbox.Each
+	if code, text := n.says("pc", "key", "POST", "/api/tools/"+v.ID, r, &v); code != 200 {
+		t.Fatal(code, text)
+	}
+	if offers() != 0 {
+		t.Error("an older app has a tool with a rule that it does not know")
 	}
 }
 
@@ -303,5 +386,51 @@ func TestADamagedToolFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); string(b) != "{ no" {
 		t.Error("it was written over")
+	}
+}
+
+// What a computer says of its own half is for the pages only: it gives nothing, and it goes when
+// that computer is unlinked.
+func TestWhatAComputerSaysOfItsHalf(t *testing.T) {
+	n := newToolNet(t)
+	v := n.tool("Notes")
+	on := func() toolbox.On { return n.list().Tools[0].On[n.pc] }
+	if got := on(); got.Is != toolbox.IsUnknown {
+		t.Errorf("%+v", got)
+	}
+	half := toolbox.Half{Names: []string{"shop"}, Accounts: []toolbox.Who{{Kind: wire.Claude, Name: "Work"}}}
+	says := func(peer, key string, want int) {
+		t.Helper()
+		if code, text := n.says(peer, key, "POST", "/api/app/tools/here", half, nil); code != want {
+			t.Fatal(peer, code, text)
+		}
+	}
+	seq := n.srv.state().Tools
+	says("phone", "", 403)
+	says("pc", "key", 204)
+	if got := on(); got.Is != toolbox.IsWaits || n.srv.state().Tools == seq {
+		t.Errorf("%+v", got)
+	}
+	r := n.rules(v, "shop")
+	r.Direct = []string{n.pc}
+	half = half.Next(toolbox.Act{Computer: n.pc, Tool: toolbox.View{ID: v.ID, At: v.At, Round: v.Round, Actions: v.Actions}, Chose: r})
+	says("pc", "key", 204)
+	if got := on(); got.Is != toolbox.IsOn || got.Direct {
+		t.Errorf("%+v", got)
+	}
+	// The laptop is not on the list, whatever it says.
+	half.All = true
+	says("laptop", "key2", 204)
+	id := n.working(n.laptop, "/home/me/Shop", "a", "big", wire.Sandbox)
+	var out toolbox.Offers
+	n.says("laptop", "key2", "GET", "/api/app/tools?session="+id, nil, &out)
+	if len(out.Offers) != 0 || len(n.list().Tools[0].On) != 1 {
+		t.Errorf("%+v", out)
+	}
+	if code := n.do("phone", "", "DELETE", "/api/devices/"+n.pc, nil); code != 204 {
+		t.Fatal(code)
+	}
+	if _, ok := n.srv.toolHalves.get(n.pc); ok {
+		t.Error("it stays after unlinking")
 	}
 }

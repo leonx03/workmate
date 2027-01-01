@@ -68,6 +68,13 @@ func rebaseConfig(from, to string, c Config) Config {
 	c.Closing = each(c.Closing, at)
 	// That one was open for a repository does not go along: see rights.Rename.
 	c.Opened = slices.DeleteFunc(slices.Clone(c.Opened), func(path string) bool { return rights.Within(from, path) })
+	if len(c.ByPhone) > 0 {
+		all := map[string]map[string]int{}
+		for path, ids := range c.ByPhone {
+			all[at(path)] = ids
+		}
+		c.ByPhone = all
+	}
 	// Where a deleted folder waits can be in this folder, and where it was around it, or the
 	// other way round.
 	c.Deleted = slices.Clone(c.Deleted)

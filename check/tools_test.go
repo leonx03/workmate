@@ -5,6 +5,7 @@ package check
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -27,13 +28,16 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// TestTools lets the real Claude Code and the real Codex, and Claude Code with a local model, read
-// from one made-up service out of the sandbox. A person adds that once, in the window. All three
-// see the same actions, one that is off cannot be called, and the sign-in is nowhere but locked at
-// the server: once with that apart, and once with it inside the app.
+// TestTools lets the real Claude Code and the real Codex, and Claude Code with a local model, use
+// one made-up service out of the sandbox. A person adds that once, in the window. All three see the
+// same actions. They read after one yes, make something after a yes each time and nothing after a no,
+// and one that is off cannot be called. The sign-in is nowhere but locked at the server: once with
+// that apart, and once with it inside the app. With a server apart another computer adds the tool, and
+// is off by the time that this one uses it. The sign-in renews itself for each of the three.
 func TestTools(t *testing.T) {
+	at := ""
 	for name, link := range map[string]func(*room, string, []agent.Account, app.Options){
-		"a server apart":      func(r *room, home string, all []agent.Account, opt app.Options) { r.link(home, all, opt) },
+		"a server apart":      func(r *room, home string, all []agent.Account, opt app.Options) { at = r.link(home, all, opt) },
 		"a server in the app": (*room).linkHere,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -48,10 +52,14 @@ func TestTools(t *testing.T) {
 			for _, a := range []string{"claude", "gpt", "own"} {
 				r.set(a, wire.Who, wire.Yes)
 			}
-			models := r.addsTool(m)
+			var first *laptop
+			if r.srv != nil {
+				first = r.another(at)
+			}
+			models := r.addsTool(m, first)
 
 			spent, offered := []*talk{}, []string{}
-			for _, a := range []string{"claude", "gpt", "own"} {
+			for i, a := range []string{"claude", "gpt", "own"} {
 				s := r.begin(a, models[a], "hello-"+a)
 				s.wait(wire.Done)
 				spent = append(spent, s)
@@ -72,20 +80,50 @@ func TestTools(t *testing.T) {
 					t.Errorf("%s got %+v", a, ev)
 				}
 				s.wait(wire.Done)
-				if out := s.all(`call: notes__search_notes {"words":"cake-` + a + `"}`); !strings.Contains(out, "quince-"+a) { // it waits for no second yes
+				m.Expire() // the first call after that is not done, and Workmate sends none again by itself
+				out := s.all(`call: notes__search_notes {"words":"cake-` + a + `"}`)
+				if strings.Contains(out, "you can try once more") {
+					out = s.all(`call: notes__search_notes {"words":"cake-` + a + `"}`)
+				}
+				if !strings.Contains(out, "quince-"+a) { // it waits for no second yes
 					t.Errorf("%s got %q", a, out)
 				}
-				if out := s.all(`call: notes__make_note {"title":"a","text":"b"}`); strings.Contains(out, "quince") {
-					t.Errorf("%s made a note: %q", a, out)
+				if n := m.Renewals(); n != i+1 {
+					t.Errorf("%s: the sign-in renewed itself %d times", a, n)
+				}
+
+				// Making something asks each time, and shows what. After a no nothing went out.
+				for _, x := range []struct {
+					title string
+					yes   bool
+				}{{"plum-" + a, true}, {"fig-" + a, false}, {"pear-" + a, true}} {
+					made := func() bool {
+						return slices.ContainsFunc(m.Calls(), func(c made.Call) bool { return c.Name == "make_note" && strings.Contains(c.Input, x.title) })
+					}
+					s.say(`call: notes__make_note {"title":"` + x.title + `","text":"b"}`)
+					ask := s.wait(wire.Ask)
+					if ask.Text != "Notes: Make a note" || !strings.Contains(ask.Detail, x.title) || made() {
+						t.Errorf("%s asks %+v", a, ask)
+					}
+					if code := s.answer(ask.ID, x.yes); code/100 != 2 {
+						t.Fatal(a, code)
+					}
+					s.wait(wire.Done)
+					if made() != x.yes {
+						t.Errorf("%s: %s was made: %v", a, x.title, !x.yes)
+					}
+				}
+				if out := s.all(`call: notes__drop_note {"title":"a"}`); strings.Contains(out, "quince") {
+					t.Errorf("%s threw a note away: %q", a, out)
 				}
 				r.nowhereIn(engine, m.Values())
-				t.Logf("✓ %s reads from the tool after one yes, and has nothing of the sign-in in its sandbox", a)
+				t.Logf("✓ %s reads after one yes, makes a note after a yes each time and none after a no, and has nothing of the sign-in in its sandbox", a)
 			}
-			if offered[0] != offered[1] || offered[1] != offered[2] || offered[0] != "search_notes" {
+			if offered[0] != offered[1] || offered[1] != offered[2] || offered[0] != "search_notes make_note" {
 				t.Errorf("the three see %q", offered)
 			}
 			for _, c := range m.Calls() {
-				if c.Name != "search_notes" {
+				if c.Name == "drop_note" {
 					t.Errorf("the service got %s, which is off", c.Name)
 				}
 			}
@@ -113,7 +151,11 @@ func TestTools(t *testing.T) {
 			clean("the log", []byte(said.String()))
 			clean("the model", r.asked())
 			locked := 0
-			for _, dir := range []string{r.data, filepath.Join(filepath.Dir(filepath.Dir(r.folder)), "app")} {
+			dirs := []string{r.data, filepath.Join(filepath.Dir(filepath.Dir(r.folder)), "app")}
+			if first != nil {
+				dirs = append(dirs, first.dir)
+			}
+			for _, dir := range dirs {
 				disk(t, dir, func(path string, b []byte) {
 					if clean(path, b); filepath.Base(path) == "signins.json" && bytes.Contains(b, []byte(`"locked"`)) {
 						if locked++; filepath.Dir(filepath.Dir(path)) != r.data {
@@ -139,6 +181,7 @@ func madeUp(t *testing.T) (*made.Service, *logged) {
 	}
 	t.Cleanup(m.Close)
 	m.Set(func(m *made.Service) {
+		m.Actions = append(m.Actions, made.Action{Name: "drop_note", Title: "Throw a note away", Text: "Throws a note away.", Input: map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}}}, Marks: map[string]any{"destructiveHint": true}})
 		m.Say = func(_, input string) any {
 			_, who, _ := strings.Cut(strings.Trim(input, `{}" `), "-")
 			return made.Text("The note says quince-" + strings.Trim(who, `"} `) + ".")
@@ -241,15 +284,87 @@ func (r *room) gets(path string) io.Reader {
 	return resp.Body
 }
 
-// addsTool is a person who adds the service in the window, signs in in the browser, and lets one
-// model of each account read from it in this folder. It returns those models.
-func (r *room) addsTool(m *made.Service) (models map[string]string) {
+// laptop is a second computer on the server of a room, without agents or folders.
+type laptop struct {
+	id     string
+	dir    string
+	window http.Handler
+	pages  chan string
+	stop   func()
+}
+
+func (r *room) another(at string) *laptop {
 	t := r.t
 	t.Helper()
+	dir := filepath.Join(t.TempDir(), "app")
+	os.MkdirAll(dir, 0o700)
+	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "laptop", Key: "another-key"})
+	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
+	core, err := app.Open(app.Options{Dir: dir, Version: "check", Agent: &agent.Host{}, Sandbox: &box.Engine{Name: "workmate-check-laptop", Image: "workmate-check"}, Client: &http.Client{Transport: roundTripper(func(q *http.Request) (*http.Response, error) {
+		q = q.Clone(q.Context())
+		q.Header.Set("X-Peer", "laptop")
+		q.URL.Host = strings.TrimPrefix(at, "http://")
+		return http.DefaultTransport.RoundTrip(q)
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &laptop{dir: dir, pages: make(chan string, 9)}
+	d.window = core.Window(app.Desktop{LoginURL: func() string { return "" }, Open: func(page string) { d.pages <- page }})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { core.Run(ctx); close(done) }()
+	d.stop = sync.OnceFunc(func() {
+		cancel()
+		<-done
+		if err := core.LetGo(); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(d.stop)
+	r.until("the second computer is linked", func() bool {
+		for _, x := range r.srv.Devices() {
+			if x.Waiting {
+				r.srv.Approve(x.ID)
+			}
+			if x.Computer && x.ID != r.pc {
+				d.id = x.ID
+			}
+		}
+		return d.id != "" && core.LinkState() == app.Linked
+	})
+	return d
+}
+
+type toolPage struct {
+	Tools []struct {
+		toolbox.View
+		On map[string]toolbox.On
+	}
+	Me    string
+	Names map[string]string
+	Sign  *struct{ Is, Why string }
+}
+
+// addsTool is a person who adds the service in the window, signs in in the browser, and lets one
+// model of each account use it in this folder. It returns those models. With another computer all of
+// that happens there. That one is off after it, and then a person says yes in the window here.
+func (r *room) addsTool(m *made.Service, first *laptop) (models map[string]string) {
+	t := r.t
+	t.Helper()
+	var here toolPage
+	if code, why := r.inWindow("GET", "/app/tools", nil, &here); code != 200 || here.Names[r.folder] == "" {
+		t.Fatal(code, why)
+	}
+	mine, pages, computers := r.window, r.pages, []string{here.Me}
+	defer func() { r.window = mine }()
+	if first != nil {
+		r.window, pages, computers = first.window, first.pages, []string{first.id, here.Me}
+	}
 	if code, why := r.inWindow("POST", "/app/tools", map[string]string{"address": m.Address(), "name": "Notes"}, nil); code != 200 {
 		t.Fatal(code, why)
 	}
-	back, err := m.Agree(<-r.pages)
+	back, err := m.Agree(<-pages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,23 +373,19 @@ func (r *room) addsTool(m *made.Service) (models map[string]string) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	var page struct {
-		Tools []toolbox.View
-		Names map[string]string
-		Sign  *struct{ Is, Why string }
-	}
+	var page toolPage
 	r.until("the sign-in is done", func() bool {
 		if code, why := r.inWindow("GET", "/app/tools", nil, &page); code != 200 {
 			t.Fatal(code, why)
 		}
 		return page.Sign != nil && page.Sign.Is != "waits"
 	})
-	if page.Sign.Is != "done" || len(page.Tools) != 1 || page.Names[r.folder] == "" {
+	if page.Sign.Is != "done" || len(page.Tools) != 1 || page.Me != computers[0] {
 		t.Fatalf("%+v", page)
 	}
 
 	models = map[string]string{}
-	rules := toolbox.Rules{Seen: page.Tools[0].Seq, Name: "Notes", Folders: []string{page.Names[r.folder]}}
+	rules := toolbox.Rules{Seen: page.Tools[0].Seq, Knows: toolbox.Version, Name: "Notes", Computers: computers, Actions: map[string]toolbox.Choice{}, Folders: []string{here.Names[r.folder]}}
 	r.until("the models of all accounts are known", func() bool {
 		rules.Who = nil
 		for _, c := range r.seen().Computers {
@@ -293,12 +404,22 @@ func (r *room) addsTool(m *made.Service) (models map[string]string) {
 		return len(rules.Who) == 3
 	})
 	for _, a := range page.Tools[0].Actions {
-		if a.Reads {
-			rules.Reads = append(rules.Reads, a.Sum)
-		}
+		rules.Actions[a.Sum] = map[string]toolbox.Choice{"search_notes": toolbox.Once, "make_note": toolbox.Each, "drop_note": toolbox.Off}[a.Name]
 	}
 	var now toolbox.View
 	if code, why := r.inWindow("POST", "/app/tools/"+page.Tools[0].ID, rules, &now); code != 200 || now.State != toolbox.Works {
+		t.Fatal(code, why)
+	}
+	if first == nil {
+		return models
+	}
+	first.stop()
+	r.window = mine
+	if code, why := r.inWindow("GET", "/app/tools", nil, &here); code != 200 || len(here.Tools) != 1 || here.Tools[0].On[here.Me].Is != toolbox.IsWaits {
+		t.Fatalf("it does not wait for a yes here: %d %s", code, why)
+	}
+	rules.Seen = here.Tools[0].Seq
+	if code, why := r.inWindow("POST", "/app/tools/"+now.ID+"/here", rules, nil); code != 200 || len(r.pages) != 0 {
 		t.Fatal(code, why)
 	}
 	return models
@@ -326,7 +447,7 @@ func (r *room) offered(word string) string {
 	found := []string{}
 	for _, x := range all {
 		if bytes.Contains(x.Body, []byte(word)) {
-			for _, name := range []string{"search_notes", "make_note"} {
+			for _, name := range []string{"search_notes", "make_note", "drop_note"} {
 				if bytes.Contains(x.Body, []byte("notes__"+name)) && !slices.Contains(found, name) {
 					found = append(found, name)
 				}

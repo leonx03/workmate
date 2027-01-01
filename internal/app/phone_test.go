@@ -374,6 +374,14 @@ func TestAPhoneAndTheNamesOfAnotherComputer(t *testing.T) {
 	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/left", Name: "size", About: "the size", Text: "small"})
 	p.refuses("a note from before", x.pc, shop, wire.Renaming{Name: "left"}, "there is a folder with the name left already")
 
+	// A name for which a tool is on: the folder would get that tool.
+	tools := filepath.Join(x.dir, "tools")
+	ok(t, os.MkdirAll(tools, 0o700))
+	ok(t, os.WriteFile(filepath.Join(tools, "rules.json"), []byte(`{"version": 2, "tools": [{"id": "atool", "name": "Notes", "short": "notes", "address": "https://notes.example/mcp", "folders": ["work/tooled"]}]}`), 0o600))
+	x.open()
+	p.waits()
+	p.refuses("a name with a tool", x.pc, shop, wire.Renaming{Name: "tooled"}, "there is a folder with the name tooled already")
+
 	// The phone said by name what the laptop loses. Without that it is asked first.
 	id := store.NewID()
 	if code, text := p.presses(id, shop, wire.Renaming{Name: "store"}); code != 200 {

@@ -18,7 +18,7 @@ import (
 
 // session may use a tool of ready.
 func (k *kit) session() Session {
-	return Session{ID: "s", Computer: "pc", Folder: "shop", Kind: "claude", Account: "Work", Model: "claude-opus", Sandbox: true, Lets: true}
+	return Session{ID: "s", Computer: "pc", Folder: "shop", Kind: "claude", Account: "Work", Model: "claude-opus", Sandbox: true, Lets: true, Knows: Version}
 }
 
 func (k *kit) ask(v View) Ask {
@@ -52,6 +52,7 @@ func TestMay(t *testing.T) {
 		{NotChanged, nil, func(a *Ask) { a.Sum = strings.Repeat("0", 64) }},
 	}
 	more := append(slices.Clone(all),
+		bad{NotKnown, func(s *Session) { s.Knows = 0 }, nil},
 		bad{NotComputer, func(s *Session) { s.Computer = "" }, nil},
 		bad{NotFolder, func(s *Session) { s.Folder = "" }, nil},
 		bad{NotFolder, func(s *Session) { s.Folder = "sho" }, nil},
@@ -168,10 +169,25 @@ func TestChangedMeanwhile(t *testing.T) {
 	k := newKit(t)
 	for name, change := range map[string]func(v View, s *Session, still *bool){
 		"another folder": func(v View, _ *Session, _ *bool) {
-			k.b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: "Notes", Folders: []string{"other"}, Who: v.Who, Reads: []string{v.Actions[0].Sum}})
+			k.b.Set(v.ID, pc, once(v, "other", v.Actions[0].Sum))
 		},
 		"another action": func(v View, _ *Session, _ *bool) {
-			k.b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: "Notes", Folders: v.Folders, Who: v.Who, Reads: []string{v.Actions[1].Sum}})
+			k.b.Set(v.ID, pc, once(v, "shop", v.Actions[1].Sum))
+		},
+		"stricter": func(v View, _ *Session, _ *bool) {
+			r := once(v, "shop")
+			r.Actions[v.Actions[0].Sum] = Each
+			k.b.Set(v.ID, pc, r)
+		},
+		"off in a folder in it": func(v View, s *Session, _ *bool) {
+			r := once(v, "shop", v.Actions[0].Sum)
+			s.Folder, r.Not = "shop/web", []string{"shop/web"}
+			k.b.Set(v.ID, pc, r)
+		},
+		"another computer": func(v View, _ *Session, _ *bool) {
+			r := once(v, "shop", v.Actions[0].Sum)
+			r.Computers = []string{"laptop"}
+			k.b.Set(v.ID, pc, r)
 		},
 		"unlinked":        func(_ View, _ *Session, _ *bool) { k.b.Unlinked("pc") },
 		"another model":   func(_ View, s *Session, _ *bool) { s.Model = "claude-haiku" },
@@ -313,7 +329,7 @@ func TestHowManyFit(t *testing.T) {
 		for _, a := range v.Actions {
 			reads = append(reads, a.Sum)
 		}
-		if _, err := k.b.Set(v.ID, pc, Rules{Seen: v.Seq, Name: name, Folders: []string{"shop"}, Who: []Who{{"claude", "Work", []string{"claude-opus"}}}, Reads: reads}); err != nil {
+		if _, err := k.b.Set(v.ID, pc, once(v, "shop", reads...)); err != nil {
 			t.Fatal(err)
 		}
 	}

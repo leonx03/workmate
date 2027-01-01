@@ -110,6 +110,9 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if !s.enter() {
+		if err := s.tools.Ended(q.ID, toolbox.NotSent); err != nil {
+			log.Printf("storage: %v", err)
+		}
 		s.toolCalls.end(call, toolbox.Result{Text: "Workmate is closing, so " + view.Name + " did not get this.", End: toolbox.NotSent})
 		http.Error(w, "the server is closing", http.StatusServiceUnavailable)
 		return
@@ -121,10 +124,8 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, c caller) {
 			x, err := s.toolSession(q.Session, c)
 			return x, err == nil && s.devices.has(c.id)
 		})
-		if res.End == toolbox.NotSent || res.End == toolbox.NotDone { // then there is no doubt left
-			if err := s.tools.Told(q.ID); err != nil {
-				log.Printf("storage: %v", err)
-			}
+		if err := s.tools.Ended(q.ID, res.End); err != nil {
+			log.Printf("storage: %v", err)
 		}
 		s.toolCalls.end(call, res)
 		if s.tools.Seq() != seq { // it was away, or its list is another one

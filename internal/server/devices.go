@@ -400,6 +400,24 @@ func (d *devices) has(id string) bool {
 	return x != nil && !x.Waiting
 }
 
+// since says when a device was linked. Its ID is the same if it is linked once more, and this is not.
+func (d *devices) since(id string) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if x := d.all[id]; x != nil {
+		return x.Added.UnixMilli()
+	}
+	return 0
+}
+
+// isComputer reports whether this is a linked computer, so not a phone or a browser.
+func (d *devices) isComputer(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && x.Computer && !x.Waiting
+}
+
 func (d *devices) list() []wire.Device {
 	d.mu.Lock()
 	defer d.mu.Unlock()

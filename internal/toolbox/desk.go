@@ -210,24 +210,6 @@ func (b *Box) list(ctx context.Context, id string, d *desk, l *line) error {
 	return nil
 }
 
-// merge takes over what a service says now, and reports whether that is anything new. An action
-// that is not exactly what the person saw goes off.
-func (t *Tool) merge(now []Action) (news bool) {
-	out := []Rule{}
-	for _, a := range now {
-		r := Rule{a, Off, true}
-		if was := t.rule(a.Name); was != nil && was.Sum == a.Sum {
-			r = *was
-		} else {
-			news = true
-		}
-		out = append(out, r)
-	}
-	news = news || len(out) != len(t.Actions)
-	t.Actions = out
-	return news
-}
-
 // lease uses a connection for one call.
 func (b *Box) lease(id string, l *line, cut func()) (free func(broken bool), ok bool) {
 	b.mu.Lock()

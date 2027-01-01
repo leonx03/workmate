@@ -549,7 +549,7 @@ var moveSteps = []struct {
 	name  string
 	there bool
 }{{"held", false}, {"locked", false}, {"noted", false}, {"mark begun", false}, {"mark", false}, {"marked", false}, {"rules", false},
-	{"renamed", true}, {"sure begun", true}, {"renamed for sure", true}, {"git", true}, {"works", true}, {"files", true}, {"offer", true}, {"setup", true}, {"there", true}, {"server", true}, {"known begun", true}, {"mark gone", true}, {"forgotten", true}}
+	{"renamed", true}, {"sure begun", true}, {"renamed for sure", true}, {"git", true}, {"works", true}, {"files", true}, {"offer", true}, {"tools", true}, {"setup", true}, {"there", true}, {"server", true}, {"known begun", true}, {"mark gone", true}, {"forgotten", true}}
 
 // Whenever the app stops, all is together at one place after the next start, and nobody has to
 // do anything for it.

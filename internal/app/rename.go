@@ -44,6 +44,7 @@ type shift struct {
 	Marked bool     `json:"marked,omitempty"` // the mark is in it; before that nothing moved
 	There  bool     `json:"there,omitempty"`  // it is at the new place, and all here follows that; only the server still has to
 	Back   string   `json:"back,omitempty"`   // the earlier one that it puts back
+	Phone  bool     `json:"phone,omitempty"`  // a person asked it on a phone
 	Anew   bool     `json:"anew,omitempty"`   // the server lost it: a hold by this ID has to be asked, or was, and this app does not know yet what was taken away until then
 
 	// Only of one that gets another folder around it; see place.go.
@@ -581,7 +582,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 	defer leave()
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
-	x := shift{ID: cmp.Or(q.wish, store.NewID()), From: g.path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back, Keep: g.keep}
+	x := shift{ID: cmp.Or(q.wish, store.NewID()), From: g.path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back, Keep: g.keep, Phone: q.wish != ""}
 	held, list := a.holdsMove(life, x, q.wish != "")
 	if len(list) > 0 {
 		return stops(list...)
@@ -1199,6 +1200,12 @@ func (a *App) follows() error {
 	if err := a.notesName(x.At); err != nil {
 		return err
 	}
+	if err := a.toolsFollow(x); err != nil {
+		return err
+	}
+	if err := m.after("tools"); err != nil {
+		return err
+	}
 	old := a.Config().Folders
 	ends := func(on bool) {
 		m.mu.Lock()
@@ -1220,6 +1227,7 @@ func (a *App) follows() error {
 		}
 		*c = rebaseConfig(x.From, x.To, *c)
 		c.Went = x.wentIn(c.Went)
+		c.madeByPhone(x.To, x.Phone)
 		set(true)
 	}); err != nil {
 		ends(false)

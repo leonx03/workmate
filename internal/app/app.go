@@ -70,6 +70,10 @@ type Config struct {
 	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
 	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
 
+	// ByPhone are the folders that a person made or renamed on a phone, with the tools for which the
+	// window said yes since, and the sign-in then; see madeByPhone. An older version drops it.
+	ByPhone map[string]map[string]int `json:"byPhone,omitempty"`
+
 	// Updates is whether the app looks for a release: see updatesOff. An older version drops
 	// it, and then the app looks.
 	Updates string `json:"updates,omitempty"`
@@ -143,29 +147,31 @@ type App struct {
 	files   noteFiles
 	desks   desks
 
-	wideThere  atomic.Bool // the server knows wire.ThisComputer
-	toolsThere atomic.Bool // it knows the rules of tools that this app knows
-	toolLists  toolLists
-	yesHere    toolsHere
-	toolSigns  toolSigning
-	aims       aims
-	clicks     clicks
-	halts      halts
-	runs       runs
-	update     updating
-	lands      landings
-	homes      homes
-	tries      tries
-	through    through
-	vaults     vaults
-	keys       keychanges
-	orders     privateOrders
-	outs       privateOuts
-	yeses      yeses
-	threads    privateThreads
-	ends       privateEnds
-	moves      shifts
-	widths     atomic.Int64 // how often wide looked at the disk, for tests
+	wideThere    atomic.Bool  // the server knows wire.ThisComputer
+	toolRules    atomic.Int64 // the number of the rules of tools that it knows, or 0
+	tellingTools sync.Mutex
+	toolsTold    string // the half that the server has, under that lock
+	toolLists    toolLists
+	yesHere      toolsHere
+	toolSigns    toolSigning
+	aims         aims
+	clicks       clicks
+	halts        halts
+	runs         runs
+	update       updating
+	lands        landings
+	homes        homes
+	tries        tries
+	through      through
+	vaults       vaults
+	keys         keychanges
+	orders       privateOrders
+	outs         privateOuts
+	yeses        yeses
+	threads      privateThreads
+	ends         privateEnds
+	moves        shifts
+	widths       atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
@@ -584,8 +590,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		Waiting  bool
 		Private  bool
 		Privates bool
-		Wide     bool // it knows wire.ThisComputer
-		Tools    int  // the rules of tools that it knows
+		Wide     bool  // it knows wire.ThisComputer
+		Tools    int   // the rules of tools that it knows
+		Since    int64 // when this computer was linked
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -598,9 +605,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 	a.wideThere.Store(me.Wide)
-	a.toolsThere.Store(me.Tools >= wire.ToolRules)
+	a.toolRules.Store(int64(me.Tools))
 	a.comes.mu.Lock()
-	a.comes.own = me.ID
+	a.comes.own, a.comes.since = me.ID, me.Since
 	a.comes.mu.Unlock()
 
 	// What happened before must be told before saying what runs now. A turn can
@@ -665,6 +672,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
+	go a.anewTools(life)
 	a.deskBack(hello.Uses)
 	if a.opt.Admin.Here() {
 		a.tellAdmin() // it can have changed while it connected

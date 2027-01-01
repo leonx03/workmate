@@ -527,26 +527,23 @@ func (b *Box) signedOut(id string) {
 // SameAccount is what a person says after signing in again. With another account every choice of
 // an action goes back to how a new tool begins.
 func (b *Box) SameAccount(id string, by By, seen int, same bool) (View, error) {
-	err := b.change(id, seen, func(t *Tool) error {
+	return b.changedBy(id, by, seen, func(t *Tool) (string, error) {
 		if !t.Again {
-			return ErrOld
+			return "", ErrOld
 		}
-		if t.Again = false; !same {
-			t.Looked = false
-			for i := range t.Actions {
-				t.Actions[i].Use, t.Actions[i].Fresh = Off, true
-			}
+		if t.Again = false; same {
+			return "the same account", nil
 		}
-		return nil
+		// What a computer said yes to was for the account before, also if it said that just now, while
+		// nobody knew yet that this is another one.
+		t.Round++
+		t.Looked, t.Since = false, t.Round
+		for i := range t.Actions {
+			x := &t.Actions[i]
+			x.Use, x.Fresh, x.Was = Off, true, nil
+		}
+		return "another account", nil
 	})
-	if err != nil {
-		return View{}, err
-	}
-	v, err := b.View(id)
-	if err == nil {
-		b.tell(by, &Tool{ID: id, Name: v.Name}, map[bool]string{true: "the same account", false: "another account"}[same])
-	}
-	return v, err
 }
 
 // Gone says how it went at the service when a tool was taken away.

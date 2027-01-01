@@ -49,7 +49,7 @@ func (m *moving) also() {
 // if the server ends after any part of it.
 func TestAFolderIsPutBack(t *testing.T) {
 	for _, joined := range []bool{false, true} {
-		for _, step := range []string{"", "notes", "starts", "files", "cuts", "folders", "sessions"} {
+		for _, step := range []string{"", "notes", "starts", "files", "tools", "cuts", "folders", "sessions"} {
 			t.Run(fmt.Sprint(joined, step), func(t *testing.T) {
 				m := newMoving(t)
 				if joined {

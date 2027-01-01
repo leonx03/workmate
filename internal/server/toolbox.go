@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/toolbox"
@@ -37,7 +40,7 @@ func toolFail(w http.ResponseWriter, err error) {
 	for _, x := range []struct {
 		err  error
 		code int
-	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}} {
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}} {
 		if errors.Is(err, x.err) {
 			http.Error(w, x.err.Error(), x.code)
 			return
@@ -55,15 +58,106 @@ func toolFail(w http.ResponseWriter, err error) {
 
 // ToolList is what a page gets.
 type toolList struct {
-	Tools  []toolbox.View `json:"tools"`
-	Broken string         `json:"broken,omitempty"`
-	Rules  int            `json:"rules"` // the number of the rules that this server knows
-	May    bool           `json:"may"`   // this device may change them, as far as the server can tell
+	Tools  []toolRow   `json:"tools"`
+	Broken string      `json:"broken,omitempty"`
+	Rules  int         `json:"rules"` // the number of the rules that this server knows
+	May    bool        `json:"may"`   // this device may change them, as far as the server can tell
+	Places []toolPlace `json:"places"`
+}
+
+// toolRow is a tool, with how it is on each computer where it is on.
+type toolRow struct {
+	toolbox.View
+	On map[string]toolbox.On `json:"on"`
+}
+
+// toolHalves are what the computers allow, by ID, as each of them said since this server started.
+// Only pages go by it: the app looks at its own half before each call, and May never asks for it.
+type toolHalves struct {
+	mu  sync.Mutex
+	all map[string]toolbox.Half
+}
+
+func (t *toolHalves) get(computer string) (toolbox.Half, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, ok := t.all[computer]
+	return h, ok
+}
+
+func (t *toolHalves) put(computer string, h *toolbox.Half) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if delete(t.all, computer); h == nil {
+		return
+	}
+	if t.all == nil {
+		t.all = map[string]toolbox.Half{}
+	}
+	t.all[computer] = *h
+}
+
+// hearsTools takes what a computer says of its own half.
+func (s *Server) hearsTools(w http.ResponseWriter, r *http.Request, c caller) {
+	var h toolbox.Half
+	if !read(w, r, 1<<20, &h) {
+		return
+	}
+	s.toolHalves.put(c.id, &h)
+	s.tools.News()
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) toolRows() []toolRow {
+	out := []toolRow{}
+	for _, v := range s.tools.Views() {
+		x := toolRow{v, map[string]toolbox.On{}}
+		for _, id := range v.Computers {
+			x.On[id] = toolbox.On{Is: toolbox.IsUnknown}
+			if h, ok := s.toolHalves.get(id); ok {
+				x.On[id] = h.On(v, id)
+			}
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// toolPlace is a linked folder by the name that the rules of a tool have for it. The same name on
+// two computers is one choice.
+type toolPlace struct {
+	Name      string   `json:"name"`
+	Computers []string `json:"computers"`
+}
+
+func (s *Server) toolPlaces() []toolPlace {
+	on := map[string][]string{}
+	for _, d := range s.devices.list() {
+		if !d.Computer || d.Waiting {
+			continue
+		}
+		linked, _, _ := s.devices.places(d.ID)
+		list := []wire.Folder{}
+		for _, p := range linked {
+			list = append(list, wire.Folder{Path: p})
+		}
+		for _, p := range linked {
+			if name := rights.Name(list, p); name != "" && !slices.Contains(on[name], d.ID) {
+				on[name] = append(on[name], d.ID)
+			}
+		}
+	}
+	out := []toolPlace{}
+	for _, name := range slices.Sorted(maps.Keys(on)) {
+		out = append(out, toolPlace{name, on[name]})
+	}
+	return out
 }
 
 // listTools is for every linked device. There is no sign-in and no whole address in it.
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request, c caller) {
-	out := toolList{Tools: s.tools.Views(), Rules: wire.ToolRules, May: s.maySetTools(c)}
+	out := toolList{Tools: s.toolRows(), Rules: wire.ToolRules, May: s.maySetTools(c), Places: s.toolPlaces()}
 	if err := s.tools.Broken(); err != nil {
 		out.Broken = err.Error()
 	}
@@ -105,7 +199,28 @@ func (s *Server) changeTool(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.setsTools(w, c) || !read(w, r, 256<<10, &q) {
 		return
 	}
-	v, err := s.tools.Set(r.PathValue("id"), by(c), q)
+	id := r.PathValue("id")
+	was, err := s.tools.View(id)
+	if err != nil {
+		toolFail(w, err)
+		return
+	}
+	// A computer or a folder that is new in it has to be there now.
+	for _, x := range q.Computers {
+		if !slices.Contains(was.Computers, x) && !s.devices.isComputer(x) {
+			http.Error(w, "one of these computers is not linked any more", http.StatusConflict)
+			return
+		}
+	}
+	for _, f := range slices.Concat(q.Folders, q.Not) {
+		if !slices.Contains(was.Folders, f) && !slices.Contains(was.Not, f) {
+			if err := s.moves.named(f); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+	}
+	v, err := s.tools.Set(id, by(c), q)
 	s.toolSays(w, v, err)
 }
 
@@ -190,7 +305,7 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 	s.mu.Lock()
 	list, accounts, knows := l.hello.Rights, l.hello.Accounts, l.hello.Tools
 	s.mu.Unlock()
-	if knows < wire.ToolRules {
+	if x.Knows = knows; knows < 1 {
 		return x, errors.New("the app on this computer is too old for tools")
 	}
 	own := rights.Around(list, sum.Folder)
