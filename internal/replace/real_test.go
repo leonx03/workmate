@@ -24,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/inside"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/memory"
@@ -346,6 +347,7 @@ func realSetup(work string) int {
 // A slow one goes on until there is a file "go-b". After an update it first does
 // what did not run, and then the rest.
 func worker(dir string) {
+	filetest.NoGC()
 	w := &working{dir: dir, talk: fmt.Sprintf("talk-%d", os.Getpid()), waits: map[string]chan string{}}
 	for _, a := range os.Args {
 		if m := regexp.MustCompile(`talk-\d+`).FindString(a); m != "" {

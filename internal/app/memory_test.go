@@ -93,6 +93,7 @@ func TestMain(m *testing.M) {
 }
 
 func answersAsAgent() {
+	filetest.NoGC()
 	var hog []byte
 	model := "its usual one"
 	for _, x := range os.Args {
@@ -272,6 +273,7 @@ func waitsFor(file string) {
 // answersAsCodex is answersAsAgent for the other kind of agent, as far as the tests of
 // notes need it.
 func answersAsCodex(file string) {
+	filetest.NoGC()
 	joins := &joiningCodex{joiningAgent: joiningAgent{file: file}}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
