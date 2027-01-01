@@ -32,7 +32,7 @@ func (n *toolNet) offers(id string) (out toolbox.Offers) {
 }
 
 func (n *toolNet) call(id string, o toolbox.Offer) wire.ToolCall {
-	return wire.ToolCall{ID: strings.ToLower(store.NewID()) + "0123456789abcdef", Session: id, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(o.Use), Input: []byte(`{"words":"tea"}`)}
+	return wire.ToolCall{ID: strings.ToLower(store.NewID()) + "0123456789abcdef", Session: id, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(o.Use), Round: o.Round, Input: []byte(`{"words":"tea"}`)}
 }
 
 func (n *toolNet) sends(q wire.ToolCall) (int, string) {
@@ -476,5 +476,80 @@ func TestAnUpdateWaitsForACall(t *testing.T) {
 	n.asks("/api/app/pause", wire.Paused{ID: "up", Run: "r1", Phase: wire.UpdateParked})
 	if got := n.srv.updates.get(); got.Phase != wire.UpdateReady {
 		t.Errorf("without one it is %s", got.Phase)
+	}
+}
+
+// signsAgain is a person who does that with the same account, in the window of a computer.
+func (n *toolNet) signsAgain(v toolbox.View) toolbox.View {
+	n.t.Helper()
+	if code, text := n.says("pc", "key", "POST", "/api/tools/finish", n.signs(v.ID), &v); code != 200 {
+		n.t.Fatal(code, text)
+	}
+	if code, text := n.says("pc", "key", "POST", "/api/tools/"+v.ID+"/same", map[string]any{"seen": v.Seq, "same": true}, &v); code != 200 {
+		n.t.Fatal(code, text)
+	}
+	return v
+}
+
+// A call belongs to the sign-in of the list that the app goes by. An app of before this says no number, and
+// then the list that this server gave it counts.
+func TestACallOfAnEarlierSignIn(t *testing.T) {
+	n := newToolNet(t)
+	v := n.tool("Notes")
+	id := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	other := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	sent := 0
+	call := func(name, id string, o toolbox.Offer, round, want int) {
+		t.Helper()
+		q := n.call(id, o)
+		q.Round = round
+		code, text := n.sends(q)
+		if code != want || code == 403 && text != toolOff {
+			t.Errorf("%s: %d %s", name, code, text)
+		}
+		if code == 200 {
+			sent++
+			if res := n.ends(q.ID); !res.OK {
+				t.Errorf("%s: %+v", name, res)
+			}
+			n.says("pc", "key", "DELETE", "/api/app/tools/calls/"+q.ID, nil, nil)
+		}
+		if got := len(n.made.Calls()); got != sent {
+			t.Errorf("%s: %d calls went out, not %d", name, got, sent)
+		}
+	}
+	o := n.offers(id).Offers[0]
+	n.offers(other)
+	call("the sign-in of now", id, o, 1, 200)
+	call("an older app", id, o, 0, 200)
+	n.again(t, id, other)
+	call("an older app after a start, while nobody signed in again", id, o, 0, 200)
+	n.offers(id)
+	n.offers(other)
+
+	v = n.signsAgain(v)
+	call("a list of before it", id, o, 1, 403)
+	call("an older app with such a list", id, o, 0, 403)
+	call("and once more", id, o, 0, 403)
+	if o = n.offers(id).Offers[0]; o.Round != 2 {
+		t.Fatalf("%+v", o)
+	}
+	call("the new list", id, o, o.Round, 200)
+	call("an older app with the new list", id, o, 0, 200)
+	call("an older app, in a session that has no new list", other, o, 0, 403)
+	call("the number of before it", id, o, 1, 403)
+
+	n.again(t, id, other)
+	call("the number is enough after a start", id, o, o.Round, 200)
+	call("an older app after a start: nobody knows which list it has", id, o, 0, 403)
+	n.offers(id)
+	call("and with a new one", id, o, 0, 200)
+	if n.signsAgain(v); len(n.srv.toolRounds.all) != 1 {
+		t.Errorf("%+v", n.srv.toolRounds.all)
+	}
+	call("signed in once more", id, o, 0, 403)
+	n.finish(id, "done")
+	if code, text := n.says("phone", "", "DELETE", "/api/sessions/"+id, nil, nil); code != 204 || len(n.srv.toolRounds.all) != 0 {
+		t.Errorf("a session that is gone: %d %s, %+v", code, text, n.srv.toolRounds.all)
 	}
 }

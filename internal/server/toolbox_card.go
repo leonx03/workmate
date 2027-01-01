@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 
@@ -46,6 +45,7 @@ func (s *Server) wantsTool(w http.ResponseWriter, r *http.Request, c caller) {
 		out.Tool, out.Stops = &v, why
 		out.Known = toolbox.KnownAs(v.Name)
 		out.Named = s.namedIn(q.Session, v.Name, out.Known)
+		out.Phone = s.tools.PhoneMay(v.ID, x)
 	} else {
 		out.Known = toolbox.KnownAs(q.Service)
 		name := out.Known
@@ -84,28 +84,6 @@ func (s *Server) namedIn(session string, names ...string) string {
 	return "no"
 }
 
-// switchTool is the choice of a person for one session, in the window of the computer where that runs.
-func (s *Server) switchTool(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct {
-		Session string
-		On      bool
-		Over    []toolbox.Reason
-	}
-	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
-		return
-	}
-	x, _, err := s.toolsIn(q.Session)
-	if err == nil && x.Computer != c.id {
-		err = errors.New("a tool is only turned on or off for a session in the Workmate window of its computer")
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
-		return
-	}
-	err = s.tools.Switch(r.PathValue("id"), by(c), x, q.On, q.Over)
-	s.toolSays(w, struct{}{}, err)
-}
-
 // toolsIn is a session as it is now, at work or not.
 func (s *Server) toolsIn(id string) (toolbox.Session, wire.Session, error) {
 	sum, err := s.store.Session(id)
@@ -134,6 +112,7 @@ type toolHere struct {
 	Over  []toolbox.Reason `json:"over,omitempty"`  // those of the server
 	Sure  bool             `json:"sure"`            // its computer said what it allows
 	Seq   int              `json:"seq"`
+	Phone bool             `json:"phone,omitempty"` // it is off, and who may approve can turn it on from anywhere
 }
 
 // toolsOf gives the tools of a session for the line above its conversation.
@@ -162,6 +141,15 @@ func (s *Server) toolsOf(w http.ResponseWriter, r *http.Request, c caller) {
 				t.Stops = toolbox.Together(why, half.Stops(v, here))
 			}
 			t.On = len(t.Stops) == 0
+			t.Phone = !t.On && sure && !sum.Archived && s.tools.PhoneMay(v.ID, x) && half.PhoneMay(v, here)
+			out.Tools = append(out.Tools, t)
+		}
+	} else if err != nil && !sum.Apart { // a person can still turn one off
+		for _, v := range s.tools.Views() {
+			t := toolHere{ID: v.ID, Name: v.Name, Seq: v.Seq}
+			if _, no := s.tools.Just(v.ID, toolbox.Session{ID: id}); no {
+				t.Stops = []toolbox.Reason{toolbox.NotNow}
+			}
 			out.Tools = append(out.Tools, t)
 		}
 	}

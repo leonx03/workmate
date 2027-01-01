@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// As it is in the source, or packed: check/build.sh does that, to keep the app small.
+// As it is in the source, or packed: check/build.sh and the Dockerfile do that, to keep the programs small.
 //
 //go:embed index.html
 var embedded []byte

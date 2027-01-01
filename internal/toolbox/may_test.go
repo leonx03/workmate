@@ -22,7 +22,7 @@ func (k *kit) session() Session {
 }
 
 func (k *kit) ask(v View) Ask {
-	return Ask{Tool: v.ID, Action: v.Actions[0].Name, Sum: v.Actions[0].Sum, Session: "s", Input: []byte(`{"words":"tea"}`)}
+	return Ask{Tool: v.ID, Action: v.Actions[0].Name, Sum: v.Actions[0].Sum, Session: "s", Round: v.Round, Input: []byte(`{"words":"tea"}`)}
 }
 
 func TestMay(t *testing.T) {
@@ -50,6 +50,7 @@ func TestMay(t *testing.T) {
 		{NotPlace, func(s *Session) { s.Sandbox = false }, nil},
 		{NotGiven, func(s *Session) { s.Led = true }, nil},
 		{NotChanged, nil, func(a *Ask) { a.Sum = strings.Repeat("0", 64) }},
+		{NotRound, nil, func(a *Ask) { a.Round++ }},
 	}
 	more := append(slices.Clone(all),
 		bad{NotKnown, func(s *Session) { s.Knows = 0 }, nil},
@@ -100,7 +101,7 @@ func TestMay(t *testing.T) {
 	if _, _, why := k.b.May(k.ask(v), k.session()); !slices.Equal(why, []Reason{NotSignedIn}) {
 		t.Error(why)
 	}
-	k.signIn(v.ID)
+	v = k.signIn(v.ID)
 	if _, _, why := k.b.May(k.ask(v), k.session()); !slices.Equal(why, []Reason{NotSame}) {
 		t.Error(why)
 	}
@@ -369,5 +370,43 @@ func TestOnlyMayPermits(t *testing.T) {
 	})
 	if err != nil || len(found) != 1 || found["../../internal/toolbox/may.go"] != 1 {
 		t.Error(found, err)
+	}
+}
+
+// Who signed in again ended all that was asked for before, also with the same account.
+func TestAnActionOfAnEarlierSignIn(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	may := func(a Ask, round int) []Reason {
+		a.Round = round
+		_, _, why := k.b.May(a, k.session())
+		return why
+	}
+	a := k.ask(v)
+	for _, round := range []int{0, 1} { // nobody signed in again, so one without a number is of now
+		if why := may(a, round); len(why) != 0 {
+			t.Error(round, why)
+		}
+	}
+	a.Round = 1
+	p := k.permit(a)
+	now := k.signIn(v.ID)
+	now, err := k.b.SameAccount(v.ID, pc, now.Seq, true)
+	if err != nil || now.Round != 2 {
+		t.Fatal(now.Round, err)
+	}
+	for _, round := range []int{0, 1, 3, -1} {
+		if why := may(a, round); !slices.Equal(why, []Reason{NotRound}) {
+			t.Errorf("%d: %v", round, why)
+		}
+	}
+	if why := may(a, 2); len(why) != 0 {
+		t.Error(why)
+	}
+	if got := k.b.Call(t.Context(), p, a, still(k.session())); got.OK || got.End != NotSent || len(k.s.Calls()) != 0 {
+		t.Errorf("a permit of before it: %+v", got)
+	}
+	if out, _ := k.b.For(k.session()); len(out) != 1 || out[0].Round != 2 {
+		t.Errorf("%+v", out)
 	}
 }

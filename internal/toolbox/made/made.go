@@ -60,6 +60,8 @@ type Service struct {
 	Actions    []Action
 	// Say gives the whole result of an action. Without it that is a short text.
 	Say func(name, input string) any
+	// Loses has each renewal go through there, while its answer gets lost.
+	Loses bool
 	// Meddle comes before all else, and answers itself if it gives true.
 	Meddle func(w http.ResponseWriter, r *http.Request, method string) bool
 
@@ -428,5 +430,9 @@ func (s *Service) token(w http.ResponseWriter, q url.Values) {
 	}
 	access, refresh := s.secret("access"), s.secret("refresh")
 	s.access[access], s.refresh[refresh], s.whose[access], s.whose[refresh] = time.Now().Add(life), id, id, id
+	if s.Loses && q.Get("grant_type") == "refresh_token" {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	say(w, 200, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(life.Seconds()), "refresh_token": refresh, "scope": "notes"})
 }

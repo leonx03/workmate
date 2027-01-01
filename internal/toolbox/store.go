@@ -29,7 +29,7 @@ import (
 
 // Version is the number that app and server tell each other. It is one higher with each version
 // that adds a rule, so that a tool with a rule which the other side does not know is off there.
-const Version = 4
+const Version = 5
 
 // Action is one thing that a tool can do, as the service describes it.
 type Action struct {
@@ -74,6 +74,7 @@ type Tool struct {
 	SignedOut bool     `json:"signedOut,omitempty"`
 	Signed    int      `json:"signed,omitempty"` // the number of the sign-in that goes with this: another one that is locked does not count
 	Old       bool     `json:"old,omitempty"`    // the access of an earlier sign-in may still be open at the service
+	Doubt     bool     `json:"doubt,omitempty"`  // a renewal began and its answer is not here, so the service can have given a sign-in that nobody here knows
 	Ended     bool     `json:"ended,omitempty"`  // it is signed out because signing out the old sign-in ended this one too
 	Looked    bool     `json:"looked,omitempty"` // a person looked at the list of actions
 	Again     bool     `json:"again,omitempty"`  // signed in again, and nobody said yet with which account
@@ -682,6 +683,7 @@ type View struct {
 	Looked    bool     `json:"looked"` // a person looked at its actions
 	Port      int      `json:"port,omitempty"`
 	Old       bool     `json:"old,omitempty"`   // the access of an earlier sign-in may still be open at the service
+	Open      bool     `json:"open,omitempty"`  // it wants no sign-in
 	Ended     bool     `json:"ended,omitempty"` // it is signed out because that ended the new sign-in too
 	Computers []string `json:"computers"`
 	Direct    []string `json:"direct"`
@@ -696,7 +698,7 @@ type View struct {
 }
 
 func (b *Box) view(t *Tool) View { // with b.mu
-	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Old: t.Old, Ended: t.Ended, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
+	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Old: t.Old, Open: t.Open, Ended: t.Ended, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
 	for i := range v.Actions {
 		a := &v.Actions[i]
 		a.Action = a.shown()

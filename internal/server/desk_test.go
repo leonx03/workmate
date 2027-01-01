@@ -243,7 +243,7 @@ func TestInUseTakesOnlyStop(t *testing.T) {
 	n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskLive, Program: "Notes"})
 	at(true)
 	slices.Sort(open)
-	if want := []string{"POST /api/computers/{id}/admin", "POST /api/landings/stop", "POST /api/sessions/{id}/desk", "POST /api/sessions/{id}/stop"}; !slices.Equal(open, want) {
+	if want := []string{"POST /api/computers/{id}/admin", "POST /api/landings/stop", "POST /api/sessions/{id}/desk", "POST /api/sessions/{id}/stop", "POST /api/tools/{id}/less", "POST /api/tools/{id}/session"}; !slices.Equal(open, want) {
 		t.Errorf("open there: %q, want %q", open, want)
 	}
 	// Of those, only what stops something.
@@ -255,6 +255,7 @@ func TestInUseTakesOnlyStop(t *testing.T) {
 	}{{web + "/desk", map[string]string{"do": wire.DeskResume}, 403}, {web + "/desk", map[string]string{"do": wire.DeskTake}, 403},
 		{web + "/desk", map[string]any{"do": wire.DeskApprove, "wait": 1}, 403},
 		{"/api/computers/" + pc + "/admin", wire.AdminWord{Do: wire.AdminTurnOn, Minutes: 60}, 403},
+		{"/api/tools/x/session", map[string]any{"session": id, "on": true}, 403}, {"/api/tools/x/session", map[string]any{"session": id, "on": false}, 404},
 		{web + "/desk", map[string]string{"do": wire.DeskStop}, 204}, {web + "/stop", nil, 204}} {
 		if got := n.do("browser-on-pc", "", "POST", c.path, c.body); got != c.want {
 			t.Errorf("%s %v there: %d, want %d", c.path, c.body, got, c.want)

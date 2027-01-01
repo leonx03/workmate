@@ -63,9 +63,11 @@ type Server struct {
 	desks   desktops
 	tools   *toolbox.Box // the services that a person added
 
-	toolCalls toolCalls
+	toolCalls  toolCalls
+	toolRounds toolRounds
 
 	toolHalves toolHalves
+	toolGrants toolGrants // what phones ask of an app
 
 	arrivals *arrivals
 	updates  *updates
@@ -407,8 +409,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tools/finish", s.viewer(s.finishTool))
 	s.mux.HandleFunc("POST /api/tools/{id}", s.viewer(s.changeTool))
 	s.mux.HandleFunc("DELETE /api/tools/{id}", s.viewer(s.removeTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/less", s.viewer(s.lessTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/session", s.viewer(s.switchTool))
 	s.mux.HandleFunc("GET /api/sessions/{id}/tools", s.viewer(s.toolsOf))
+	s.mux.HandleFunc("GET /api/sessions/{id}/tools/card", s.viewer(s.cardOfTool))
+	s.mux.HandleFunc("POST /api/sessions/{id}/tools/card", s.viewer(s.cardOfTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/begin", s.viewer(s.beginTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/ended", s.viewer(s.oldEnded))
@@ -416,6 +421,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
 	s.mux.HandleFunc("POST /api/app/tools/wanted", s.computer(s.wantsTool))
 	s.mux.HandleFunc("POST /api/app/tools/here", s.computer(s.hearsTools))
+	s.mux.HandleFunc("POST /api/app/tools/said", s.computer(s.saidTool))
 	s.mux.HandleFunc("POST /api/app/tools/calls", s.computer(s.callTool))
 	s.mux.HandleFunc("GET /api/app/tools/calls/{id}", s.computer(s.toolEnded))
 	s.mux.HandleFunc("DELETE /api/app/tools/calls/{id}", s.computer(s.toolTold))
@@ -1637,6 +1643,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.gave.forget(sum.ID)
+	s.toolRounds.forget(sum.ID)
 	s.states.forget(sum.ID)
 	s.endFars(sum.ID)
 	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it

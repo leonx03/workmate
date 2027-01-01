@@ -353,7 +353,7 @@ type before struct {
 	in     signIn
 	left   bool // the service can still take it
 	marked bool // the tool had the mark of an earlier one already
-	doubt  bool // see desk
+	doubt  bool // see Tool
 }
 
 // replace puts a new sign-in, that was proven, in the place of the one before. What is locked decides which
@@ -367,7 +367,7 @@ func (b *Box) replace(id string, d *desk, in signIn, actions []Action, by By) (o
 		return old, ErrNoTool
 	}
 	// One that the service refused is over there already. One that cannot be opened here may not be.
-	old.left, old.marked, old.doubt = !t.Open && !t.SignedOut, t.Old, d.doubt
+	old.left, old.marked, old.doubt = !t.Open && !t.SignedOut, t.Old, t.Doubt && d.unsaved == nil
 	if old.in, err = b.unlock(t); d.unsaved != nil {
 		old.in = *d.unsaved
 	}
@@ -398,7 +398,7 @@ func (b *Box) replace(id string, d *desk, in signIn, actions []Action, by By) (o
 	if err := b.put(id, t); err != nil {
 		return old, err
 	}
-	d.anew, d.stale, d.doubt, d.unsaved, d.fails, d.rounds, d.away = false, false, false, nil, 0, 0, time.Time{}
+	d.anew, d.stale, d.unsaved, d.fails, d.rounds, d.away = false, false, nil, 0, 0, time.Time{}
 	d.cutAll()
 	d.drop()
 	b.tell(by, t, "signed in")
@@ -418,7 +418,7 @@ func (t *Tool) takes(in signIn) {
 	if m := backTo.FindStringSubmatch(in.back); m != nil {
 		port, _ = strconv.Atoi(m[1])
 	}
-	t.Issuer, t.Port, t.Open, t.SignedOut, t.Ended, t.Signed = in.issuer, port, false, false, false, in.signed
+	t.Issuer, t.Port, t.Open, t.SignedOut, t.Ended, t.Doubt, t.Signed = in.issuer, port, false, false, false, false, in.signed
 	t.Round++
 	t.Again = t.Looked
 }
@@ -609,6 +609,7 @@ func (b *Box) current(id string, d *desk) (in signIn, good bool, err error) {
 			return in, false, ErrAway
 		}
 		d.unsaved = nil
+		t = b.sure(t)
 	}
 	if t.SignedOut {
 		return in, false, ErrSignIn
@@ -625,6 +626,14 @@ func (b *Box) renew(id string, d *desk, in signIn) (Secret, error) {
 		b.signedOut(id)
 		return Secret{}, ErrSignIn
 	}
+	// Written down before the service hears of it: a stop, a lost answer or a start later never takes this
+	// away in silence. Without that it does not ask.
+	if err := b.change(id, -1, func(t *Tool) error { t.Doubt = true; return nil }); errors.Is(err, ErrNoTool) {
+		return Secret{}, err
+	} else if err != nil {
+		log.Printf("tools: a sign-in is not renewed, because the rules cannot be written")
+		return Secret{}, ErrAway
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), renewTakes)
 	defer cancel()
 	next, err := b.fetch(ctx, in, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {in.renewal.show()}})
@@ -633,19 +642,34 @@ func (b *Box) renew(id string, d *desk, in signIn) (Secret, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err != nil { // without an answer it stays signed in
-		d.doubt = true
+	if err != nil { // without an answer it stays signed in, and the doubt stays too
 		return Secret{}, err
 	}
-	if b.tool(id) == nil {
+	t := b.tool(id)
+	if t == nil {
 		return Secret{}, ErrNoTool
 	}
-	d.stale, d.doubt = false, false
+	d.stale = false
 	if err := b.lock(next); err != nil {
 		d.unsaved = &next
 		return Secret{}, ErrAway
 	}
+	b.sure(t)
 	return next.access, nil
+}
+
+// sure takes the doubt of a renewal away, now that what it gave is on disk. If that cannot be written the
+// doubt stays, and then there is a warning too many.
+func (b *Box) sure(t *Tool) *Tool { // with b.mu
+	if !t.Doubt {
+		return t
+	}
+	next := t.clone()
+	if next.Doubt = false; b.put(t.ID, next) != nil {
+		log.Printf("tools: a sign-in was renewed, and that cannot be written down")
+		return t
+	}
+	return next
 }
 
 // signedOut notes that a service does not take the sign-in any more. That is so for all computers.
@@ -707,15 +731,19 @@ func (b *Box) Remove(ctx context.Context, id string, by By) (Gone, error) {
 		defer d.let()
 	}
 	b.mu.Lock()
+	if now := b.tool(id); now != nil { // that renewal can have changed it
+		t = now
+	}
 	in, err := b.unlock(t)
+	doubt := t.Doubt
 	if d.unsaved != nil {
-		in, err = *d.unsaved, nil
+		in, doubt, err = *d.unsaved, false, nil
 	}
 	b.mu.Unlock()
 	if !t.Open {
 		out = GoneHere
 	}
-	if err == nil && in.revoke != "" && b.revoked(ctx, in) && !t.Old && !d.doubt {
+	if err == nil && in.revoke != "" && b.revoked(ctx, in) && !t.Old && !doubt {
 		out = GoneThere
 	}
 	b.mu.Lock()

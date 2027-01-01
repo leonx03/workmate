@@ -392,12 +392,15 @@ func (s *Server) deskLet(computer string) {
 const errInUse = "a session uses the desktop of this computer now, so a browser on it can only read and stop. Use the Workmate window there, or another device"
 
 // stopsThere are the routes that stay open for such a browser, because they stop something.
-// What else the last two can do is only for who may approve, so not for that browser.
+// What else those of a desktop, Admin and a session of a tool can do is only for who may approve, so not for
+// that browser.
 var stopsThere = map[string]bool{
 	"POST /api/sessions/{id}/stop":   true,
 	"POST /api/landings/stop":        true,
 	"POST /api/sessions/{id}/desk":   true,
 	"POST /api/computers/{id}/admin": true,
+	"POST /api/tools/{id}/less":      true,
+	"POST /api/tools/{id}/session":   true,
 }
 
 // besideDesk reports whether a page is open on a computer whose desktop is in use. The window

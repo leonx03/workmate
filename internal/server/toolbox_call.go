@@ -31,6 +31,47 @@ type toolCall struct {
 	done                        chan struct{}
 }
 
+// toolRounds are the sign-ins of the tools in the list that a session got last, for an app from before it said
+// that with each call. After a start of the server nobody knows them, until that app gets its list again.
+type toolRounds struct {
+	mu  sync.Mutex
+	all map[string]offeredRounds // by session
+}
+
+type offeredRounds struct {
+	computer string
+	rounds   map[string]int // by tool
+}
+
+func (t *toolRounds) put(session, computer string, offers []toolbox.Offer) {
+	x := offeredRounds{computer, map[string]int{}}
+	for _, o := range offers {
+		x.rounds[o.Tool] = o.Round
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.all == nil {
+		t.all = map[string]offeredRounds{}
+	}
+	t.all[session] = x
+}
+
+// get gives 0 if that is not known.
+func (t *toolRounds) get(session, computer, tool string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if x := t.all[session]; x.computer == computer {
+		return x.rounds[tool]
+	}
+	return 0
+}
+
+func (t *toolRounds) forget(session string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.all, session)
+}
+
 var toolCallID = regexp.MustCompile(`^[a-z0-9]{16,64}$`)
 
 const (
@@ -48,6 +89,7 @@ func (s *Server) offerTools(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	out := toolbox.Offers{Rules: wire.ToolRules}
 	out.Offers, out.Left = s.tools.For(x)
+	s.toolRounds.put(x.ID, c.id, out.Offers)
 	read := map[string]bool{}
 	for _, o := range out.Offers {
 		if !read[o.Tool] {
@@ -78,7 +120,10 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, tryLater, http.StatusConflict)
 		return
 	}
-	a := toolbox.Ask{Tool: q.Tool, Action: q.Action, Sum: q.Sum, Session: q.Session, Input: q.Input, Most: q.Most}
+	if q.Round == 0 {
+		q.Round = s.toolRounds.get(q.Session, c.id, q.Tool)
+	}
+	a := toolbox.Ask{Tool: q.Tool, Action: q.Action, Sum: q.Sum, Session: q.Session, Input: q.Input, Most: q.Most, Round: q.Round}
 	permit, use, why := s.tools.May(a, x)
 	if len(why) > 0 || use.Stricter(toolbox.Choice(q.Use)) {
 		http.Error(w, toolOff, http.StatusForbidden)

@@ -374,7 +374,7 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		if !reads(w, r, &q) {
 			return
 		}
-		code, err := a.answerCard(r.Context(), q)
+		code, err := a.answerCard(r.Context(), q, nil)
 		says(w, code, err, struct{}{})
 	})
 	mux.HandleFunc("POST /app/tools/session", func(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +382,7 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		if !reads(w, r, &q) {
 			return
 		}
-		code, err := a.switchTool(r.Context(), q)
+		code, err := a.switchTool(r.Context(), q, nil)
 		says(w, code, err, struct{}{})
 	})
 	pass := func(method, end string) http.HandlerFunc {

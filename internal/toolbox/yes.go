@@ -85,6 +85,7 @@ type Act struct {
 	// A person answered a card of a session, or used the line with tools above it. Tool is what they had
 	// before them, and Only what they chose for just that session. Without that they chose its folder or
 	// this computer, and Chose is that: what stopped the session counts then, also if the server had it on.
+	// With Phone they did so on a phone, and then it is no more than PhoneMay says.
 	Asker *Session
 	Only  string
 
@@ -156,7 +157,7 @@ func (h Half) nextOnly(a Act) {
 	v, s := a.Tool, *a.Asker
 	x := Only{Off: true}
 	if a.Only == OnHere {
-		if _, waits := h.named(s.Folder, v.ID); waits { // only Use here ends that
+		if _, waits := h.named(s.Folder, v.ID); waits || a.Phone && !h.PhoneMay(v, s) { // only Use here ends that
 			return
 		}
 		x = Only{At: v.At, Round: v.Round, For: s.here(), Uses: map[string]Choice{}}
@@ -546,19 +547,21 @@ func (h Half) Stops(v View, s Session) []Reason {
 	if len(no) > 0 {
 		return no
 	}
-	any := func(uses map[string]Choice, all bool) bool {
-		return slices.ContainsFunc(v.Actions, func(a Rule) bool {
-			return !a.Fresh && a.Use != Off && a.Use.known() && (all || uses[a.Sum] != Off && uses[a.Sum].known())
-		})
-	}
-	if just.At == v.At && just.Round == v.Round && just.For == s.here() && any(just.Uses, false) {
+	if just.At == v.At && just.Round == v.Round && just.For == s.here() && v.anyOf(just.Uses, false) {
 		return nil
 	}
 	uses, all, why := h.holds(v.ID, v.At, v.Since, v.Folders, v.Not, s)
-	if len(why) == 0 && !any(uses, all) {
+	if len(why) == 0 && !v.anyOf(uses, all) {
 		return []Reason{HereOn}
 	}
 	return why
+}
+
+// anyOf reports whether an action is left with these choices of a computer.
+func (v View) anyOf(uses map[string]Choice, all bool) bool {
+	return slices.ContainsFunc(v.Actions, func(a Rule) bool {
+		return !a.Fresh && a.Use != Off && a.Use.known() && (all || uses[a.Sum] != Off && uses[a.Sum].known())
+	})
 }
 
 // Is says how a tool is on a computer.

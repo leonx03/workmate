@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -19,8 +20,8 @@ import (
 )
 
 // An agent that misses a tool can ask for it. It can only ask: Workmate draws the card from its own list and
-// rules, a person answers it in the window of this computer, and the agent never hears whether there is such a
-// tool, or why it is off.
+// rules, a person answers it in the window of this computer, or on a phone if that may give this, and the agent
+// never hears whether there is such a tool, or why it is off.
 
 var askTool = agent.Tool{Name: "ask_for_tool", Always: true,
 	Description: "Asks the user to turn on an outside service, such as a mailbox or a calendar. Use it when the user wants something from a service that you have no tool for, in place of saying that you cannot do it. Workmate asks them in its own words. " +
@@ -53,6 +54,48 @@ var (
 	errCardHow  = errors.New("choose for how long: only this session, or for the folder")
 	errCardElse = errors.New("something else stops this tool now. Look at it again")
 )
+
+// byPhone is a person who chose something on a phone. The server asks this app to do it, and hears the ID back
+// when this app has it switch the tool on. Without one it is the window.
+type byPhone struct{ id, name string }
+
+// toolForPhone does what a person chose on a phone, for one session of this computer. Only what the own half of
+// this computer lets a phone give goes, whatever the server or the phone says. An agent on this computer cannot
+// have pressed it, so a session that has the mouse is not in the way.
+func (a *App) toolForPhone(ctx context.Context, c wire.Command) {
+	x, said, code, err := c.Tool, wire.ToolSaid{ID: c.ID}, http.StatusOK, error(nil)
+	by := &byPhone{c.ID, line(c.By)}
+	ctx, cancel := context.WithTimeout(ctx, silence)
+	defer cancel()
+	switch {
+	case c.ID == "" || c.Session == "":
+		return
+	case x.Do == wire.ToolOn:
+		q := toolInSession{Session: c.Session, Tool: x.Tool, On: true, Seen: x.Seen}
+		for _, r := range x.Stops {
+			q.Stops = append(q.Stops, toolbox.Reason(r))
+		}
+		code, err = a.switchTool(ctx, q, by)
+	case x.Do == wire.ToolYes:
+		code, err = a.answerCard(ctx, cardAnswer{Session: c.Session, ID: x.Ask, Sum: x.Sum, How: x.How}, by)
+	case x.Do == wire.ToolLook && a.isCard(c.Session, x.Ask):
+		var card wire.ToolCard
+		card, _, err = a.cardNow(ctx, c.Session)
+		said.Card = &card
+	default:
+		err = errCardOver
+	}
+	if said.Code = code; err != nil {
+		said.Problem, said.Card = err.Error(), nil
+	}
+	b, err := json.Marshal(said)
+	if err == nil {
+		err = a.post(context.WithoutCancel(ctx), "/api/app/tools/said", b)
+	}
+	if err != nil {
+		log.Printf("tools: the server did not hear what became of a choice on a phone: %v", err)
+	}
+}
 
 // askedCard is a card of a session that brought no yes, by the words of the agent.
 type askedCard struct {
@@ -189,6 +232,7 @@ func (a *App) askForTool(session string, was work, input json.RawMessage) (strin
 	}
 	// A conversation of Codex hears of its tools only when it begins.
 	c.Is, c.Just, c.More, c.Whole, c.Does = wire.CardCodex, false, false, nil, nil
+	c.Phone = a.toolRules.Load() >= 5 // nothing is switched on by it any more
 	c.Sum = toolbox.Sum(c)
 	a.toolCards.set(session, func(x *openCard) { x.codex = &c })
 	if no := asks(c); no != "" {
@@ -253,6 +297,7 @@ func (a *App) cardNow(ctx context.Context, session string) (c wire.ToolCard, x c
 			}
 		}
 	}
+	c.Phone = c.Just && f.Phone && a.toolRules.Load() >= 5 && h.PhoneMay(v, s)
 	c.Sum = toolbox.Sum([]any{c, v.Seq, v.Round, v.At})
 	return c, x, nil
 }
@@ -308,9 +353,9 @@ func (a *App) isCard(session, id string) bool {
 	return a.opt.Agent.ToolOf(session, id) == wire.AskTool
 }
 
-// answerCard is the yes of a person in this window, to exactly what the card showed.
-func (a *App) answerCard(ctx context.Context, q cardAnswer) (code int, err error) {
-	if a.guarded() {
+// answerCard is the yes of a person in this window or on a phone, to exactly what the card showed.
+func (a *App) answerCard(ctx context.Context, q cardAnswer, by *byPhone) (code int, err error) {
+	if by == nil && a.guarded() {
 		return http.StatusForbidden, errors.New(whyGuarded)
 	}
 	a.toolCards.answering.Lock()
@@ -318,7 +363,7 @@ func (a *App) answerCard(ctx context.Context, q cardAnswer) (code int, err error
 	if !a.isCard(q.Session, q.ID) {
 		return http.StatusConflict, errCardOver
 	}
-	if q.How == cardTool {
+	if q.How == cardTool && by == nil {
 		a.toolCards.set(q.Session, func(x *openCard) { x.tool = q.Tool })
 		return http.StatusOK, nil
 	}
@@ -330,13 +375,18 @@ func (a *App) answerCard(ctx context.Context, q cardAnswer) (code int, err error
 		return http.StatusConflict, toolbox.ErrOther
 	}
 	ev := wire.Event{Kind: wire.Answer, ID: q.ID, OK: true, Keep: wire.ThisSession, By: a.Config().Name}
+	if by != nil {
+		ev.By = by.name
+	}
 	switch {
+	case by != nil && (!c.Phone || q.How != cardJust && q.How != cardAnew):
+		return http.StatusForbidden, toolbox.ErrPhone
 	case c.Is == wire.CardCodex && q.How == cardAnew:
 		ev.Pressed, ev.Detail, ev.Anew = wire.PressedTool, c.Name, true
 	case c.Is != wire.CardNeed || !c.Just || q.How != cardJust && (q.How != cardFolder || !c.More):
 		return http.StatusConflict, errCardHow
 	default:
-		if code, err := a.turnOn(ctx, q.Session, x, q.How == cardFolder); err != nil {
+		if code, err := a.turnOn(ctx, q.Session, x, q.How == cardFolder, by); err != nil {
 			return code, err
 		}
 		if c, _, err := a.cardNow(ctx, q.Session); err != nil || len(c.Stops) > 0 {
@@ -364,9 +414,12 @@ func (a *App) answerCard(ctx context.Context, q cardAnswer) (code int, err error
 
 // turnOn takes away what stopped a session, at the server and then here. Nothing that the card did not name
 // changes.
-func (a *App) turnOn(ctx context.Context, session string, x cardState, folder bool) (code int, err error) {
+func (a *App) turnOn(ctx context.Context, session string, x cardState, folder bool, by *byPhone) (code int, err error) {
 	v, link, over := *x.found.Tool, a.toolLink(), x.found.Stops
-	act := toolbox.Act{Tool: v, Asker: &x.who, Only: toolbox.OnHere}
+	act := toolbox.Act{Tool: v, Asker: &x.who, Only: toolbox.OnHere, Phone: by != nil}
+	if by != nil && (folder || !a.toolHalf().PhoneMay(v, x.who)) {
+		return http.StatusForbidden, toolbox.ErrPhone
+	}
 	if folder {
 		r, then, can := a.wider(v, x.who, toolbox.Together(over, x.here))
 		if !can {
@@ -379,12 +432,14 @@ func (a *App) turnOn(ctx context.Context, session string, x cardState, folder bo
 		}
 		act, over = then, slices.DeleteFunc(slices.Clone(over), func(r toolbox.Reason) bool { return !justThere(r) })
 	}
-	if len(over) > 0 {
-		if code, err := a.switchThere(ctx, session, v.ID, true, over); err != nil {
-			return code, err
-		}
-	}
 	if folder || len(x.here) > 0 || len(over) > 0 {
+		// For a phone the server hears it also if only this computer stops the tool: it knows whether that
+		// phone still waits for this, is linked, and may approve.
+		if len(over) > 0 || by != nil {
+			if code, err := a.switchThere(ctx, session, v.ID, true, over, by); err != nil {
+				return code, err
+			}
+		}
 		if a.saysYes(link, act) != nil {
 			return http.StatusInternalServerError, errToolYes
 		}
@@ -394,8 +449,12 @@ func (a *App) turnOn(ctx context.Context, session string, x cardState, folder bo
 	return http.StatusOK, nil
 }
 
-func (a *App) switchThere(ctx context.Context, session, tool string, on bool, over []toolbox.Reason) (code int, err error) {
-	return a.toolAsk(ctx, http.MethodPost, "/api/tools/"+url.PathEscape(tool)+"/session", map[string]any{"session": session, "on": on, "over": over}, nil)
+func (a *App) switchThere(ctx context.Context, session, tool string, on bool, over []toolbox.Reason, by *byPhone) (code int, err error) {
+	q := map[string]any{"session": session, "on": on, "over": over}
+	if by != nil {
+		q["for"] = by.id
+	}
+	return a.toolAsk(ctx, http.MethodPost, "/api/tools/"+url.PathEscape(tool)+"/session", q, nil)
 }
 
 // ---- The line with tools above a conversation ----
@@ -410,8 +469,8 @@ type toolInSession struct {
 }
 
 // switchTool turns a tool on or off for just one session of this computer.
-func (a *App) switchTool(ctx context.Context, q toolInSession) (code int, err error) {
-	if q.On && a.guarded() {
+func (a *App) switchTool(ctx context.Context, q toolInSession, by *byPhone) (code int, err error) {
+	if q.On && by == nil && a.guarded() {
 		return http.StatusForbidden, errors.New(whyGuarded)
 	}
 	a.toolCards.answering.Lock()
@@ -425,7 +484,7 @@ func (a *App) switchTool(ctx context.Context, q toolInSession) (code int, err er
 			return http.StatusInternalServerError, errors.New("this computer cannot write this down, so nothing changed")
 		}
 		a.toolLists.drop(q.Session)
-		code, err = a.switchThere(ctx, q.Session, q.Tool, false, nil)
+		code, err = a.switchThere(ctx, q.Session, q.Tool, false, nil, nil)
 		a.tellTools(ctx) // before the window reads the line again
 		return code, err
 	}
@@ -458,10 +517,14 @@ func (a *App) switchTool(ctx context.Context, q toolInSession) (code int, err er
 	} else if slices.ContainsFunc(why, func(r toolbox.Reason) bool { return !r.Passable() }) {
 		return http.StatusConflict, errCardElse
 	}
-	if code, err = a.turnOn(ctx, q.Session, x, false); err == nil {
-		a.tellTools(ctx)
+	if code, err = a.turnOn(ctx, q.Session, x, false, by); err != nil {
+		return code, err
 	}
-	return code, err
+	a.tellTools(ctx)
+	if by != nil && len(a.toolHalf().Stops(v, s)) > 0 { // the window took its yes back just now
+		return http.StatusConflict, errCardElse
+	}
+	return code, nil
 }
 
 // forgetTools drops what was chosen for a session that is gone.
