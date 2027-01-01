@@ -8033,7 +8033,7 @@ function partFolders(t, r) {
   const on = new Map((tools.places || []).map(p => [p.name, p.computers])); for (const n of [...Object.values(tools.names || {}), ...r.folders, ...r.not]) if (!on.has(n)) on.set(n, []);
   const all = [...on.keys()].sort((a, b) => a.localeCompare(b)), up = n => all.filter(x => n.startsWith(x + '/')).sort((a, b) => b.length - a.length)[0];
   const set = (f, yes) => r => { inList(r.folders, f, false); inList(r.not, f, false); if (toolNear(f, r).yes !== yes) (yes ? r.folders : r.not).push(f) };
-  return [el('p', {}, 'With all that is in it, unless a folder in it has a choice of its own. A folder with the same name on two computers is one choice.'),
+  return [el('p', {}, 'With all that is in it, unless a folder in it has a choice of its own. A folder with the same name on two computers is one choice.' + (toolTakes() ? ' In a folder that you take away, the tool is simply off. It can be turned on there for one session.' : '')),
     el('div', {class: 'models'}, ...all.map(n => {
       const now = toolNear(n, r), around = up(n), deep = all.filter(x => n.startsWith(x + '/')).length, pcs = on.get(n), more = [now.at === n || !around ? '' : 'As ' + toolFolder(now.at || around), pcs.length ? state.computers.length > 1 ? 'on ' + andAll(pcs.map(id => computer(id).name)) : '' : 'not linked now'].filter(Boolean).join(', ');
       const x = toolTick(now.yes, yes => toolEdit(t, 'folders/' + n, set(n, yes))(), 'folders/' + n, el('span', {}, around ? n.slice(around.length + 1) : n), more ? el('span', {}, more) : ''); if (deep) x.classList.add('deep' + Math.min(deep, 3)); return x;

@@ -7195,7 +7195,7 @@ const states = {
   // A phone takes away, and only that: what is off cannot be pressed, and a choice has only what is stricter.
   ...Object.fromEntries(Object.entries({
     computers: ['Computers', async box => { await onlyTicked(box, 2); await box.getByRole('checkbox', {name: /^laptop/}).click() }, r => [r.computers, r.direct], [['c1'], ['c1']]],
-    folders: ['Folders', async box => { await onlyTicked(box, 3); await box.locator('label', {has: box.page().getByText('clients/webshop', {exact: true})}).getByRole('checkbox').click() }, r => [r.folders, r.not], [['work', 'music'], ['work/private/notes', 'work/clients/webshop']]],
+    folders: ['Folders', async box => { await box.getByText('In a folder that you take away, the tool is simply off. It can be turned on there for one session.').waitFor(); await onlyTicked(box, 3); await box.locator('label', {has: box.page().getByText('clients/webshop', {exact: true})}).getByRole('checkbox').click() }, r => [r.folders, r.not], [['work', 'music'], ['work/private/notes', 'work/clients/webshop']]],
     who: ['Who', async box => { await onlyTicked(box, 2); await box.getByRole('checkbox', {name: 'GPT-A'}).click() }, r => r.who, [{kind: 'claude', name: 'personal', models: ['claude-m1']}]],
     place: ['Place', async box => { const on = await box.locator('.opt:enabled').allInnerTexts(); if (on.length !== 1 || !/Only in the sandbox/.test(on[0])) throw new Error('it can press ' + on); await box.getByRole('button', {name: /^Only in the sandbox/}).click() }, r => [r.computers, r.direct], [['c1', 'c2'], []]],
     actions: ['What it may do', async box => {
