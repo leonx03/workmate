@@ -103,6 +103,16 @@ func TestTheGiverOnThisComputer(t *testing.T) {
 			t.Errorf("%s: this computer lets it", what)
 		}
 	}
+	// One that is here, in the same folder, with a model that has no yes on this computer.
+	was := p.app.works.get(boss)
+	p.app.works.change("other", func(w *work) { *w = was })
+	if o.By = []string{"other"}; p.app.mayHere(w, o) == toolbox.Off {
+		t.Error("the same as who gave it, and this computer does not let it")
+	}
+	p.app.works.change("other", func(w *work) { w.Real = "small-1" })
+	if p.app.mayHere(w, o) != toolbox.Off {
+		t.Error("a model without a yes: this computer lets it")
+	}
 	keepYes(t, p.app, v.ID, nil)
 	if r := p.hears(p.uses(seeks, `{}`)); r.OK || r.Text != toolOff {
 		t.Errorf("without a yes here: %+v", r)
