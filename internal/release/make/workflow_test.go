@@ -1054,7 +1054,9 @@ func TestPublishing(t *testing.T) {
 	}
 
 	// Each call fails once: before it is done, after it is done, or with GitHub away from then on.
-	for n := 1; n <= after.Calls; n++ {
+	// Not on Windows: this starts some thousand programs, which takes half a minute there, and
+	// the workflow runs these scripts on Linux only.
+	for n := 1; n <= after.Calls && runtime.GOOS != "windows"; n++ {
 		for _, how := range []string{"before", "after", "gone"} {
 			t.Run(fmt.Sprintf("call %d fails %s", n, how), func(t *testing.T) {
 				t.Parallel()
