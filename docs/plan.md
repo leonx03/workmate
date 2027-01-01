@@ -2856,7 +2856,7 @@ The tests end the app hard at random moments, until 100 times another app went o
 
 ### The proof of a release
 
-**Built, and not used yet.** No build has a key, so each release is refused with "no key", and the app does not look for one: `release.Looks` is off. All of it is in `internal/release`. How the app will look is under [How the app finds a release](#how-the-app-finds-a-release).
+**On.** The app looks for releases by itself: see [How the app finds a release](#how-the-app-finds-a-release). The proof is in `internal/release`. A build without a key refuses each release with "no key", and does not look for one.
 
 A release has one small file, `release.signed`: a line with its form, the name of the key and the signature, and then a list as JSON. In the list are the repository, the version and its number, the commit and its time, what is new, and of each file the name, what it is for, the system, the size and the SHA-256, packed and unpacked. The signature is Ed25519.
 
@@ -2887,7 +2887,7 @@ A release has one small file, `release.signed`: a line with its form, the name o
 | `prove` | The code of the app proves `release.signed` with the keys of this commit, and each file with the list | Read |
 | `publish` | GitHub attests each file: which workflow made it, from which commit. All files go in a draft. If each is there with its hash, the draft becomes the newest release | Write |
 
-- **The key** is a secret of the environment `release` at GitHub, which lets only `main` in. So another branch, a pull request or a fork does not get it. Its public half is in `internal/release/keys.go`, with the name `github`. There is no key yet, and until then the workflow stops before it builds.
+- **The key** is a secret of the environment `release` at GitHub, which lets only `main` in. So another branch, a pull request or a fork does not get it. Its public half is in `internal/release/keys.go`, with the name `github`. Without that half the workflow stops before it builds.
 - **Making it** is done once, with `go run ./cmd/workmate-release-key`, by the owner or by a session after their yes: a command that names it asks a person each time, as for `workmate-release`. It makes the environment, looks whether only `main` gets in, and stops if not, or if there is a key already. Only then it makes the key, in memory, hands it to `gh`, and prints the public half. Nobody has a copy: if it is lost, or replaced with `-replace`, everybody installs once by hand.
 - **The job with the key** has no checkout, installs nothing and starts nothing that was built. The list is only data there. The key goes to `openssl` through a pipe, so it is in no file and on no command line.
 - **What is signed is built with fixed versions**: each action by its full commit, Go by `go.mod`, modules by `go.sum`, images by their hash, and the compiler and libraries for Linux from the archive of Ubuntu as it was on one day. Nothing comes from npm, or from a file or cache of the checks. Only what is on the computers of GitHub itself is their choice, such as Docker, Git and `openssl`. A newer version is a change of those lines.
@@ -2949,7 +2949,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **If it went back**, the line says "The old version is back" and why, and the choices say why the last try did not work. The version stays ready, so that a person can try again or put another one ready.
 - **What is left:** this is as strong as the rights of the person on that computer. A session that works [directly on the computer](#who-goes-on-by-themselves) can write in the settings, or replace the app itself, without any button. The window is closed for developer tools in the releases, and a page that a session made cannot reach the app.
 
-**A signed release can be put ready too**, with `-ready -release FILE`: a `release.signed` with the files of the release beside it. `workmate-update` fetches nothing. The app starts it this way with [a release that it found](#how-the-app-finds-a-release), and a person can do it too. It needs a build with a key, so until there is one every release is refused. An own build needs no key.
+**A signed release can be put ready too**, with `-ready -release FILE`: a `release.signed` with the files of the release beside it. `workmate-update` fetches nothing. The app starts it this way with [a release that it found](#how-the-app-finds-a-release), and a person can do it too. It needs a build with a key: without one every release is refused. Putting an own build ready needs no key.
 
 1. The list is read once and proved, as under [The proof of a release](#the-proof-of-a-release). Until then nothing of the release is unpacked, started or shown.
 2. The number has to be higher than that of the release that runs, and not lower than the highest that was ever proved here. **Equal to that highest one is allowed**, because a release is proved again at each look; only lower is refused. The highest one is in `releases/seen.json` in the settings. If that file is there and cannot be read, every release is refused.
@@ -2968,7 +2968,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 
 #### How the app finds a release
 
-**Built, and switched off.** The code is in `internal/app/releases.go`. As long as `release.Looks` is off, or the build has no key, nothing is asked and Settings has no line for it.
+**On**, with `release.Looks`. The code is in `internal/app/releases.go`. In a build without a key nothing is asked, and Settings has no line for it. As long as there is no release at all, Settings says that GitHub cannot be reached, and the app looks again each hour.
 
 - **Where**: `releases/latest/download/release.signed` of this repository, one small file. No API and no account. The files come from the release that the list names, so one that comes out meanwhile does not mix with it.
 - **When**: 2 to 10 minutes after the start, by chance, then every 6 hours. An hour later if it failed: no connection, a disk that did not take it, a version that cannot be put ready here, or an update that is not over. **Look now** in Settings can be pressed once a minute. It goes by the clock of the computer, so time that it slept counts.
@@ -2989,6 +2989,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **Switched off**, a download stops, and a release that is ready goes away with its files. If an update was cut off halfway, that is ended first. `seen.json` stays. An own build that is ready stays too.
 - **Kept on disk** are the switch and what is ready, and nothing of a session. So a next app, also one that goes on with sessions, looks anew.
 - **One release is kept.** Packed files go once it is ready, but for the image, which the update needs.
+- **Tried with the real program** by `TestRealUpdate`, on Windows at GitHub: a made-up release on that computer itself, found by an own build, and Update pressed in the window. Also one that does not start, an older one, one of another key, and a release that a second key signed, which the release before it trusts. It runs nowhere without `WORKMATE_TEST_INSTALL=1`.
 - **No setting and no variable leads elsewhere.** A test build has its own address and key, through `-ldflags -X`. A proxy of the system or of `HTTPS_PROXY` is followed, as some networks have no other way out: it changes neither the address nor the key, and https and the signature hold behind it.
 
 #### An update that was cut off

@@ -47,11 +47,18 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Administrator rights on Windows
 
-Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download, and Workmate takes no other one. Read [what it does not stop](docs/plan.md#safety) first.
+Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same release or build, and Workmate takes no other one. Read [what it does not stop](docs/plan.md#safety) first.
 
 ### Get the app
 
-The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get a program that works the same as the one from there. It is larger, because its page is not packed (0.4 MB) and, on Windows, it keeps methods that nothing calls (6.9 MB):
+Download it from [the newest release](https://github.com/leonx03/workmate/releases/latest) and open it: `workmate.exe` on Windows, which asks whether it may be [put on the computer](docs/plan.md#the-first-install-on-windows), and `workmate` on Linux, which you first make executable with `chmod +x workmate`. After that the app [finds new versions by itself](#with-a-release).
+
+At the first start Windows says "Windows protected your PC", because it does not know who made the program: it has no paid signature.
+Choose **More info** and then **Run anyway**. That is once, for the download.
+
+Is there no release on that page yet? Then take the app from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed.
+
+You can also build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get a program that works the same as the one that people download. It is larger, because its page is not packed (0.4 MB) and, on Windows, it keeps methods that nothing calls (6.9 MB):
 
 | | Command |
 | --- | --- |
@@ -75,7 +82,7 @@ Once a linked device has opened the page on https, browsers that open it by name
 
 ## Update it while sessions are at work
 
-`workmate-update` replaces the app, the server or both. It waits until each session is at a safe point, replaces, and the sessions go on by themselves. If the new version does not work, it puts the old one back. It is in the same download as the app, for Windows and Linux.
+`workmate-update` replaces the app, the server or both. It waits until each session is at a safe point, replaces, and the sessions go on by themselves. If the new version does not work, it puts the old one back. With [a release](#with-a-release) the app fetches and starts it by itself. For a build of your own it is in the same download as that build, for Windows and Linux.
 
 Both have to know this already. An app or server from before it is replaced by hand once, with all sessions quiet.
 
@@ -139,7 +146,9 @@ Good to know:
 
 ### With a release
 
-There is none yet. Later the app finds one by itself and puts it ready; that is built, and [switched off](docs/plan.md#how-the-app-finds-a-release) until there is a key to sign with. By hand you give its `release.signed`, with the files of the release beside it, and no commands:
+You do nothing for it until the button **Update** is there. The app [looks at GitHub](docs/plan.md#how-the-app-finds-a-release) some minutes after its start and then every 6 hours, and takes only what is signed with the key of Workmate. The button says what is new. In **Settings**, under **Updates**, you can look at once with **Look now**, or switch it off: then nothing is asked of GitHub. A build of your own takes a release only if that is newer.
+
+By hand you give its `release.signed`, with the files of the release beside it, and no commands:
 
 ```
 workmate-update -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready
@@ -153,7 +162,7 @@ Your conversations are never put back to an older state. The settings of the app
 
 Only for the owner of the project. GitHub builds, signs and publishes a release. Press **Run workflow** at [the workflow release](https://github.com/leonx03/workmate/actions/workflows/release.yml), or run `gh workflow run release.yml`. The checks of the newest `main` have to be green. After that first one it also releases at night, if something changed for people.
 
-- **It needs a key**, and there is none yet. Make it once, from your own copy of `main`: `go run ./cmd/workmate-release-key`. It needs [`gh`](https://cli.github.com), signed in as the owner. The private half goes straight to GitHub and nobody has a copy. Put the line that it prints in `internal/release/keys.go`.
+- **It needs a key**, which is made once, from your own copy of `main`: `go run ./cmd/workmate-release-key`. It needs [`gh`](https://cli.github.com), signed in as the owner. The private half goes straight to GitHub and nobody has a copy. Put the line that it prints in `internal/release/keys.go`.
 - **It failed?** Nothing is released then. The run says why, and you can start it again.
 - **No release of the night?** The run says why. Mostly nothing changed for people, or the checks were not green.
 - **Who can act as you at GitHub can release**, also an agent that uses your account. So keep that account safe.
