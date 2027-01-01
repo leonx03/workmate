@@ -70,6 +70,18 @@ func TestStartALeadThatTakesOver(t *testing.T) {
 	}
 }
 
+// A lead may merge for the sessions that came along with a takeover too, and for no other. Both texts that
+// it reads say so, as the server goes by.
+func TestLeadHearsWhichSessionsItMergesFor(t *testing.T) {
+	const which = "of a session that you started, or that came to you when you took over, "
+	if !strings.Contains(roleNote(wire.Lead), which+"with merge_pull_request, and no other") {
+		t.Error("the text on the role does not say it")
+	}
+	if text := ownMerging().Description; !strings.Contains(text, which+"and of no other") {
+		t.Errorf("the tool does not say it: %s", text)
+	}
+}
+
 // The text for a lead says when it builds itself and when it divides, and where a decision goes.
 func TestLeadHearsWhenItBuildsItself(t *testing.T) {
 	for _, x := range []string{"at most three tasks that touch the same part of the code", "build it yourself", "give each task to a session of its own, with start_session", "and not again in the plan"} {

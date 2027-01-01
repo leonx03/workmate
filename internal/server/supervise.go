@@ -212,7 +212,7 @@ func (s *Server) pullOf(me wire.Session, l *link, q wire.SupervisorAsk) (x wire.
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
 		return x.ID != me.ID && x.Parent != me.ID && !slices.Contains(earlier, x.ID) && hasPR(x, q)
 	}) {
-		return x, "", errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
+		return x, "", errors.New("a session that you did not start, and that did not come to you when you took over, works on that pull request too, so it is not yours to merge; say so in your report")
 	}
 	return list[i], me.Parent, nil
 }

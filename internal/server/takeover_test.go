@@ -512,7 +512,7 @@ func TestTakeoverOfAPullRequestOfBoth(t *testing.T) {
 	p.takes(next)
 	p.says("the new one", p.may(landing(3), next, ""), wire.LandGo, "")
 	p.begin("", "", "/w", "c", 3)
-	p.says("with somebody else on it", p.may(landing(3), next, ""), wire.LandOver, "did not start")
+	p.says("with somebody else on it", p.may(landing(3), next, ""), wire.LandOver, "a session that you did not start, and that did not come to you when you took over, works on that pull request too")
 }
 
 // Stop and Archive with those below go by who leads now, and a deleted lead takes nothing along.
