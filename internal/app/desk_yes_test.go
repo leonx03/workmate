@@ -185,6 +185,13 @@ func (d *cardDriver) Look(ctx context.Context, _ desk.Rect) (desk.Picture, error
 	}
 	var tells error
 	d.c.set(func() { tells = d.c.tells })
+	// The app kills DeskDive first and ends ctx a moment later, so each of them can be seen here
+	// alone. What DeskDive says came before both.
+	select {
+	case <-d.gone:
+		return desk.Picture{}, cmp.Or(tells, errors.New("DeskDive stopped"))
+	default:
+	}
 	if ctx.Err() != nil {
 		return desk.Picture{}, cmp.Or(tells, ctx.Err())
 	}

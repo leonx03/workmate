@@ -321,16 +321,28 @@ func (x *twoApps) storeOf(home string) string {
 	return filepath.Join(home, "store")
 }
 
+// movesRest waits until nothing of a move is left and the next one can begin. An app that just started, or
+// that just finished one, still asks the server to let go of what it holds. Until that is answered it has
+// the turn, and who asks for another name meanwhile hears to try it again.
+func movesRest(t *testing.T, a *App) {
+	t.Helper()
+	m := &a.moves
+	eventually(t, "nothing waits any more", func() bool {
+		m.mu.Lock()
+		rests := m.now == nil && !m.frees
+		m.mu.Unlock()
+		if !rests || a.LinkState() != Linked || !m.turn.TryLock() {
+			return false
+		}
+		m.turn.Unlock()
+		return true
+	})
+}
+
 // settled waits until nothing of a move is left, on both sides.
 func (x *renaming) settled() {
 	x.t.Helper()
-	eventually(x.t, "nothing waits any more", func() bool {
-		_, is := x.app.moves.get()
-		x.app.moves.mu.Lock()
-		frees := x.app.moves.frees
-		x.app.moves.mu.Unlock()
-		return !is && !frees && x.app.LinkState() == Linked
-	})
+	movesRest(x.t, x.app)
 	if there(filepath.Join(x.app.opt.Dir, "move.json")) {
 		x.t.Error("move.json is still there")
 	}
@@ -1149,7 +1161,7 @@ func TestAFolderIsUnlinkedWhileAMoveWaits(t *testing.T) {
 		}
 	}
 	ok(t, os.Rename(parked, x.to))
-	eventually(t, "it is done", func() bool { _, is := x.app.moves.get(); return !is })
+	movesRest(t, x.app)
 	if list := x.app.Config().Folders; len(list) != len(x.linked(x.to))-2 {
 		t.Errorf("the folders are %+v", list)
 	}

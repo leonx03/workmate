@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/release"
@@ -68,6 +69,7 @@ type worker struct {
 }
 
 func workingAgent(dir string) {
+	filetest.NoGC()
 	w := &worker{dir: dir, talk: fmt.Sprintf("talk-%d", os.Getpid()), waits: map[string]chan json.RawMessage{}, stops: map[string]chan struct{}{}}
 	for _, a := range os.Args {
 		if m := regexp.MustCompile(`talk-\d+`).FindString(a); m != "" {

@@ -91,7 +91,7 @@ func (x *mover) went(code int, out Moved, from, to string) Moved {
 
 func (x *mover) over() {
 	x.t.Helper()
-	eventually(x.t, "nothing waits any more", func() bool { _, is := x.app.moves.get(); return !is && x.app.LinkState() == Linked })
+	movesRest(x.t, x.app)
 }
 
 // waitsAt has a move stop after a step, and its disk is away when the app begins again. at is where the
