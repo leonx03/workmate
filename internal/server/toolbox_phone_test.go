@@ -2,11 +2,11 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/toolbox"
@@ -400,12 +400,18 @@ func TestAPhoneGivesNoMore(t *testing.T) {
 // An app that answers too late, or for a phone that is gone, changes nothing.
 func TestAPhoneThatIsGone(t *testing.T) {
 	was := toolTime
-	toolTime = 200 * time.Millisecond
+	over := make(chan context.CancelFunc, 1)
+	toolTime = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(ctx)
+		over <- cancel
+		return ctx, cancel
+	}
 	defer func() { toolTime = was }()
 	n := newPhoneNet(t)
 	id := n.working(n.pc, "/home/me/Other", "a", "big", wire.Sandbox)
 	got := n.wantsOn("phone", "", id, toolbox.NotFolder)
 	c := n.asked()
+	(<-over)() // its time is over
 	if x := <-got; x.code != 504 {
 		t.Errorf("%+v", x)
 	}

@@ -23,7 +23,9 @@ const (
 )
 
 // toolTime is how long a phone waits for the app, which asks the server a few times before it answers.
-var toolTime = 20 * time.Second
+var toolTime = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 20*time.Second)
+}
 
 // toolGrant is one request of a phone. As long as it waits, the app can switch on what it is about, once.
 type toolGrant struct {
@@ -240,7 +242,7 @@ func (s *Server) asksTool(w http.ResponseWriter, r *http.Request, c caller, sum 
 	s.toolGrants.put(key, x)
 	defer s.toolGrants.end(key)
 	l.send(wire.Command{Type: wire.UseTool, ID: id, Session: sum.ID, By: c.name, Tool: &word})
-	ctx, cancel := context.WithTimeout(r.Context(), toolTime)
+	ctx, cancel := toolTime(r.Context())
 	defer cancel()
 	select {
 	case said := <-x.answer:

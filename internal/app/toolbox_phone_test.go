@@ -8,8 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
@@ -245,53 +245,69 @@ func TestAnswersOfAPhoneAndTheWindowAtOnce(t *testing.T) {
 
 // The cards that stay one for the window of the computer.
 func TestACardThatIsNotForAPhone(t *testing.T) {
-	for name, x := range map[string]struct {
-		service string
-		does    func(p *presses, v toolbox.View)
-	}{
-		"no such tool": {"Banana", nil},
-		"no yes of this one": {"Notes", func(p *presses, v toolbox.View) {
-			ok(p.t, p.app.yesHere.change(p.app.toolLink(), func(f *toolFile) bool { f.Tools = map[string]toolbox.Yes{}; return true }))
-		}},
-		"outside the sandbox": {"Notes", func(p *presses, v toolbox.View) { p.app.works.change(p.id, directly) }},
-		"it waits for Use here": {"Notes", func(p *presses, v toolbox.View) {
-			p.app.keep(func(c *Config) { c.ByPhone = map[string]map[string]int{p.work: {v.ID: -1, toolbox.ByName: 1}} })
-		}},
-		"a server of part 3": {"Notes", func(p *presses, v toolbox.View) { p.app.toolRules.Store(4) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newCards(t)
-			v := p.offers("Notes", noFolder)
-			p.starts("c", "think (waits)")
-			if x.does != nil {
-				x.does(p, v)
-			}
-			got := p.wants(x.service, "")
-			ev := p.asked(1)
-			c := p.card(ev)
-			if c.Phone || !ev.Here {
-				t.Errorf("%+v", c)
-			}
-			for _, how := range []string{cardJust, cardAnew, cardFolder} {
-				p.orders(wire.ToolWord{Do: wire.ToolYes, Ask: ev.ID, Sum: c.Sum, How: how})
-				if code, _ := p.answersThere(ev, c.Sum, how); code < 400 {
-					t.Errorf("a phone said yes: %d", code)
-				}
-			}
-			if code, _ := p.do(p.phone, "POST", "/api/sessions/"+p.id+"/answer", map[string]any{"id": ev.ID, "ok": true}, nil); code != 403 {
-				t.Errorf("a plain yes: %d", code)
-			}
-			if _, is := p.only(v.ID); is || !p.app.isCard(p.id, ev.ID) {
-				t.Error("it is on, or the card is gone")
-			}
-			if code, _ := p.do(p.phone, "POST", "/api/sessions/"+p.id+"/answer", map[string]any{"id": ev.ID, "ok": false}, nil); code != 204 {
-				t.Errorf("a no: %d", code)
-			}
-			if r := p.hears(got); r.OK || r.Text != toolNotOn {
-				t.Errorf("%+v", r)
-			}
-		})
+	p := newCards(t)
+	v := p.offers("Notes", noFolder)
+	// One card, and each time something else that a phone does not get past.
+	p.starts("c", "think (waits)")
+	got := p.wants("Notes", "")
+	ev := p.asked(1)
+	if c := p.card(ev); !c.Phone {
+		t.Fatalf("there is nothing to take away: %+v", c)
 	}
+	not := func(name string, ev wire.Event) {
+		t.Helper()
+		c := p.card(ev)
+		if c.Phone || !ev.Here {
+			t.Errorf("%s: %+v", name, c)
+		}
+		for _, how := range []string{cardJust, cardAnew, cardFolder} {
+			p.orders(wire.ToolWord{Do: wire.ToolYes, Ask: ev.ID, Sum: c.Sum, How: how})
+			if code, _ := p.answersThere(ev, c.Sum, how); code < 400 {
+				t.Errorf("%s: a phone said yes: %d", name, code)
+			}
+		}
+		if code, _ := p.do(p.phone, "POST", "/api/sessions/"+p.id+"/answer", map[string]any{"id": ev.ID, "ok": true}, nil); code != 403 {
+			t.Errorf("%s: a plain yes: %d", name, code)
+		}
+		if _, is := p.only(v.ID); is || !p.app.isCard(p.id, ev.ID) {
+			t.Errorf("%s: it is on, or the card is gone", name)
+		}
+	}
+	link := p.app.toolLink()
+	here := p.app.yesHere.of(link).Tools[v.ID]
+	sandboxed := p.app.works.get(p.id)
+	for _, x := range []struct {
+		name     string
+		do, undo func()
+	}{
+		{"no yes of this one", func() { keepYes(t, p.app, v.ID, nil) }, func() { keepYes(t, p.app, v.ID, &here) }},
+		{"outside the sandbox", func() { p.app.works.change(p.id, directly) }, func() { p.app.works.change(p.id, func(w *work) { *w = sandboxed }) }},
+		{"it waits for Use here", func() {
+			p.app.keep(func(c *Config) { c.ByPhone = map[string]map[string]int{p.work: {v.ID: -1, toolbox.ByName: 1}} })
+		}, func() { p.app.keep(func(c *Config) { c.ByPhone = nil }) }},
+		{"a server of part 3", func() { p.app.toolRules.Store(4) }, func() { p.app.toolRules.Store(wire.ToolRules) }},
+	} {
+		x.do()
+		not(x.name, ev)
+		x.undo()
+		if c := p.card(ev); !c.Phone {
+			t.Fatalf("after %s: %+v", x.name, c)
+		}
+	}
+	no := func(got chan agent.Reply, ev wire.Event) {
+		t.Helper()
+		if code, _ := p.do(p.phone, "POST", "/api/sessions/"+p.id+"/answer", map[string]any{"id": ev.ID, "ok": false}, nil); code != 204 {
+			t.Errorf("a no: %d", code)
+		}
+		if r := p.hears(got); r.OK || r.Text != toolNotOn {
+			t.Errorf("%+v", r)
+		}
+	}
+	no(got, ev)
+	got = p.wants("Banana", "")
+	ev = p.asked(2)
+	not("no such tool", ev)
+	no(got, ev)
 }
 
 // A session that a coordinator started gets the tool on a phone too, for itself alone.
@@ -427,8 +443,10 @@ func TestAPhoneAndAPrivateThread(t *testing.T) {
 		t.Fatal("it is no private thread")
 	}
 	p.app.do(t.Context(), word)
-	time.Sleep(50 * time.Millisecond)
-	if _, is := p.only(v.ID); is || said.Load() != 0 {
+	word.ID, word.Session, word.Tool = "another", "other", &wire.ToolWord{Do: wire.ToolLook, Ask: "none"} // what comes later is answered
+	p.app.do(t.Context(), word)
+	eventually(t, "the later one is answered", func() bool { return said.Load() > 0 })
+	if _, is := p.only(v.ID); is || said.Load() != 1 {
 		t.Errorf("a yes for a private thread, and %d answers", said.Load())
 	}
 	ok(t, p.app.ends.book.Put(id, privateOver))
