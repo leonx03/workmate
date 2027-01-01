@@ -762,6 +762,7 @@ type Session struct {
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
 	Unheard    bool     `json:"unheard,omitempty"`  // made by the server for a page: its computer does not have yet that a person stopped it
+	Halted     bool     `json:"halted,omitempty"`   // made by the server for a page: it is at rest because somebody stopped it, and goes on after a message
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
