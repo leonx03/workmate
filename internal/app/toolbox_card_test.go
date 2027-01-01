@@ -20,6 +20,12 @@ func newCards(t *testing.T, change ...func(*App)) *presses {
 	t.Helper()
 	p := newPresses(t, change...)
 	ok(t, os.WriteFile(filepath.Join(p.here, "agent"), []byte(filepath.Join(p.dir, "heard")), 0o600))
+	t.Cleanup(func() { // the app takes old images away beside its work, and each call makes a file in a folder that goes now
+		eventually(t, "the last call of the made-up Docker", func() bool {
+			b, _ := os.ReadFile(filepath.Join(p.here, "calls"))
+			return strings.Count(string(b), "docker builder prune") >= 2 && strings.Contains(string(b), "/opt/box/enter login")
+		})
+	})
 	return p
 }
 
@@ -407,7 +413,7 @@ func TestACardUnderACoordinator(t *testing.T) {
 func TestToolOnAndOffInOneSession(t *testing.T) {
 	p := newCards(t)
 	v := p.offers("Notes", func(*toolbox.Rules) {})
-	p.starts("c", "think")
+	p.starts("c", "think (waits)")
 	line := func() (out struct {
 		Tools []struct {
 			ID    string
@@ -453,6 +459,8 @@ func TestToolOnAndOffInOneSession(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	p.calls(0)
+	p.ends()
+	p.rests()
 }
 
 // A name that has no tool yet: a person adds it from the card, and then the card is about that.
