@@ -35,7 +35,7 @@ func (y Yes) Upgraded() Yes {
 }
 
 // Act is one thing by which the yes of a computer changes: what a person did in its window, or a
-// folder there that got another name. It is one of three.
+// folder there that got another name. It is one of four.
 type Act struct {
 	Computer string // this one
 
@@ -52,6 +52,11 @@ type Act struct {
 	// A folder got another name or place. Nobody says yes for this computer on a phone.
 	From, To string
 	Phone    bool
+
+	// Folders were unlinked or an account was removed there. This is what stays.
+	Stays    bool
+	Names    []string
+	Accounts []Who
 }
 
 // next is the rule of a yes, for each thing apart that a tool may be allowed: what a person makes
@@ -82,6 +87,8 @@ func (h Half) Next(a Act) Half {
 	switch {
 	case a.To != "":
 		h.renamed(a.From, a.To, a.Phone)
+	case a.Stays:
+		h.stays(a.Names, a.Accounts)
 	case a.Switch != nil:
 		h.All = *a.Switch
 		for _, v := range a.Tools {
@@ -178,6 +185,17 @@ func (h Half) nextMade(v View, seen, chosen []string) {
 		} else if !yes {
 			ids[v.ID] = v.Round
 		}
+	}
+}
+
+// stays takes what is not on this computer any more out of each yes. Another folder or account that
+// gets the same name later waits for a yes of its own.
+func (h Half) stays(names []string, accounts []Who) {
+	now := Half{Names: names, Accounts: accounts}
+	for id, y := range h.Tools {
+		y.Folders = slices.DeleteFunc(slices.Clone(y.Folders), func(f string) bool { return h.has(f) && !now.has(f) })
+		y.Who = slices.DeleteFunc(slices.Clone(y.Who), func(w Who) bool { return h.knows(w) && !now.knows(w) })
+		h.Tools[id] = y
 	}
 }
 

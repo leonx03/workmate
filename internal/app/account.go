@@ -76,7 +76,11 @@ func (a *App) RemoveAccount(id string) error {
 	}
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders); a.recheckDesk() }(a.Config().Folders)
+	cfg := a.Config()
+	if err := a.toolsStay(cfg.Folders, slices.DeleteFunc(slices.Clone(cfg.Accounts), func(x agent.Account) bool { return x.ID == id })); err != nil {
+		return err
+	}
+	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders); a.recheckDesk() }(cfg.Folders)
 	return a.change(func(c *Config) {
 		c.Accounts = slices.DeleteFunc(slices.Clone(c.Accounts), func(x agent.Account) bool { return x.ID == id })
 		c.Apart = slices.DeleteFunc(slices.Clone(c.Apart), func(x string) bool { return x == id })
