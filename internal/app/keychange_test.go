@@ -1079,6 +1079,282 @@ func TestNoVaultIsOpenWhileAYesWaits(t *testing.T) {
 	}
 }
 
+// waitingYes is a yes that waits for an agent at work, and how it ends.
+type waitingYes struct {
+	k     *keyTest
+	c     wire.KeyChange
+	first chan error
+	leave func()
+}
+
+// waitsFor gives the yes of a person while an agent works, and returns once it waits.
+func (k *keyTest) waitsFor(do string, more wire.KeyWord, typed keyTyped) *waitingYes {
+	k.t.Helper()
+	x := &waitingYes{k: k, c: k.now(), first: make(chan error, 1)}
+	leave, err := k.a.vaults.enter(k.t.Context())
+	ok(k.t, err)
+	x.leave = leave
+	more.ID, more.N, more.Do = x.c.ID, x.c.N, do
+	typed.here, typed.password = true, vaultWord
+	go func() { x.first <- k.a.keyWord(more, typed) }()
+	eventually(k.t, "the yes waits", func() bool { return vaultsIn(k.t, k.a).Busy == "changing" || len(x.first) > 0 })
+	if len(x.first) > 0 {
+		k.t.Fatalf("it does not wait: %v", <-x.first)
+	}
+	return x
+}
+
+// back says that the yes did not count, while that agent is still at work, and that no keeper
+// with this task starts once it is done.
+func (x *waitingYes) back(how, task string) {
+	x.k.t.Helper()
+	defer x.leave()
+	tasks := strings.Count(x.k.said(), "task "+task)
+	select {
+	case err := <-x.first:
+		if err != errKeyTaken {
+			x.k.t.Errorf("%s: who said yes hears: %v", how, err)
+		}
+	case <-time.After(10 * time.Second):
+		x.k.t.Errorf("%s: the yes still waits", how)
+	}
+	x.leave()
+	time.Sleep(4 * gateLook) // for what would start one
+	if len(x.k.a.vaults.keepers.running()) > 0 || strings.Count(x.k.said(), "task "+task) != tasks {
+		x.k.t.Errorf("%s: a keeper starts all the same\n%s", how, x.k.said())
+	}
+	if !x.k.directly() {
+		x.k.t.Errorf("%s: agents still wait", how)
+	}
+}
+
+// While a yes waits for an agent at work, a person on another device and the thread that asked
+// can take it back. That ends the wait at once, and no keeper starts.
+func TestAYesThatWaitsIsTakenBack(t *testing.T) {
+	times := quickKeys
+	times.Kept, times.Near = time.Minute, usualKeyTimes.Near
+	word := func(k *keyTest, c wire.KeyChange, do string) error { // from another device
+		return k.a.keyWord(wire.KeyWord{ID: c.ID, N: c.N, Do: do}, keyTyped{})
+	}
+	start := func(k *keyTest) wire.KeyWord {
+		return wire.KeyWord{Card: "cloudflare", Vault: k.a.Config().Vaults[0].ID, Item: managerAt, Which: oldName}
+	}
+	revokes := func(t *testing.T) (*keyTest, *waitingYes) {
+		k := newKeyTest(t, true, times)
+		k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		return k, k.waitsFor(wire.KeyRevoke, wire.KeyWord{Yes: k.until(wire.KeyRevokes).Old}, keyTyped{})
+	}
+
+	t.Run("keep", func(t *testing.T) {
+		k, x := revokes(t)
+		if err := word(k, x.c, wire.KeyKeep); err != nil {
+			t.Errorf("keep: %v", err)
+		}
+		x.back("keep", speak.Revoke)
+		if c := k.now(); c.State != wire.KeyOver || c.End != laiddown.StillWorks {
+			t.Errorf("%+v", c)
+		}
+	})
+	t.Run("stop leaves the question about revoking", func(t *testing.T) {
+		k, x := revokes(t)
+		if err := word(k, x.c, wire.KeyStop); err != nil {
+			t.Errorf("stop: %v", err)
+		}
+		x.back("stop", speak.Revoke)
+		if c := k.now(); c.State != wire.KeyRevokes || c.N != x.c.N {
+			t.Errorf("the question is another one: %+v", c)
+		}
+		// And a yes after that is a new one, which counts.
+		k.must(wire.KeyRevoke, map[string]any{"yes": x.c.Old, "password": vaultWord})
+		if c := k.until(wire.KeyOver); c.End != laiddown.Revoked {
+			t.Errorf("%+v", c)
+		}
+	})
+	t.Run("a thread stops no revoking", func(t *testing.T) {
+		k, x := revokes(t)
+		go k.a.stopKey(x.c.ID)
+		time.Sleep(4 * gateLook)
+		if len(x.first) > 0 {
+			t.Errorf("the yes of a person ends: %v", <-x.first)
+		}
+		x.leave()
+		if c := k.until(wire.KeyOver); c.End != laiddown.Revoked {
+			t.Errorf("%+v", c)
+		}
+	})
+	t.Run("keep that cannot be written down", func(t *testing.T) {
+		k, x := revokes(t)
+		k.fullDisk(true)
+		if err := word(k, x.c, wire.KeyKeep); err != errKeyWrite {
+			t.Errorf("keep: %v", err)
+		}
+		k.fullDisk(false)
+		x.back("keep", speak.Revoke)
+		if c := k.now(); c.State != wire.KeyRevokes || c.N != x.c.N {
+			t.Errorf("the question is another one: %+v", c)
+		}
+	})
+	t.Run("what is no taking back", func(t *testing.T) {
+		k, x := revokes(t)
+		old := x.c
+		old.N--
+		if err := word(k, old, wire.KeyKeep); err != errKeyStale {
+			t.Errorf("keep of an older question: %v", err)
+		}
+		if err := word(k, x.c, wire.KeyRefuse); err != errKeyStale {
+			t.Errorf("refuse: %v", err)
+		}
+		if err := word(k, x.c, wire.KeyLeave); err != errKeyBusy {
+			t.Errorf("another word: %v", err)
+		}
+		k.asked("another key")
+		if err := word(k, k.now(), wire.KeyRefuse); err != errKeyBusy {
+			t.Errorf("a word about another one: %v", err)
+		}
+		x.leave()
+		if err := <-x.first; err != nil {
+			t.Errorf("the yes: %v", err)
+		}
+	})
+	for _, how := range []string{wire.KeyRefuse, wire.KeyStop, "the thread"} {
+		t.Run("start, and "+how, func(t *testing.T) {
+			k := newKeyTest(t, true, times)
+			k.plays(plays{speak.Change: {goodChange()}})
+			k.asked("the key of the shop")
+			x := k.waitsFor(wire.KeyStart, start(k), keyTyped{})
+			if how == "the thread" {
+				go k.a.stopKey(x.c.ID)
+			} else if err := word(k, x.c, how); err != nil {
+				t.Errorf("%s: %v", how, err)
+			}
+			x.back(how, speak.Change)
+			if c := k.until(wire.KeyOver); c.End != laiddown.DidNotStart || !slices.Equal(k.hears(), []string{laiddown.DidNotStart.String()}) {
+				t.Errorf("%+v, %q", c, k.hears())
+			}
+		})
+	}
+	for _, how := range []string{wire.KeyStop, "the thread"} {
+		t.Run("an answer, and "+how, func(t *testing.T) {
+			k := newKeyTest(t, true, times)
+			k.plays(plays{speak.Change: {{aboutAt(1), stepAt(2), asksAt(2, laiddown.WhichKey, speak.WhichKey, oldKey)}, goodChange()}})
+			k.asked("the key of the shop")
+			k.must(wire.KeyStart, k.starting())
+			k.until(wire.KeyWaits)
+			k.counts()
+			k.later.Add(int64(times.Near)) // so its keeper goes, and the question stays
+			eventually(t, "the question stays", func() bool { return len(k.a.vaults.keepers.running()) == 0 && len(k.now().Needs) > 0 })
+			x := k.waitsFor(wire.KeyPick, wire.KeyWord{Number: oldNumber}, keyTyped{})
+			if how == "the thread" {
+				go k.a.stopKey(x.c.ID)
+			} else if err := word(k, x.c, how); err != nil {
+				t.Errorf("%s: %v", how, err)
+			}
+			x.back(how, speak.Change)
+			at2, _ := laiddown.StoppedAt(2)
+			if c := k.until(wire.KeyOver); c.End != at2 || c.Why != speak.Stopped {
+				t.Errorf("%+v", c)
+			}
+		})
+	}
+}
+
+// A word that takes a yes back can come at the last moment: once the wait is over and before the
+// keeper starts, or just after that. Who hears that it is taken back can be sure of it.
+func TestAYesIsTakenBackAsTheKeeperStarts(t *testing.T) {
+	ready := func(t *testing.T, p plays) (*keyTest, wire.KeyWord) {
+		k := newKeyTest(t, true)
+		k.plays(p)
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		c := k.until(wire.KeyRevokes)
+		return k, wire.KeyWord{ID: c.ID, N: c.N, Do: wire.KeyRevoke, Yes: c.Old}
+	}
+	here := keyTyped{here: true, password: vaultWord}
+
+	for _, do := range []string{wire.KeyKeep, wire.KeyStop} {
+		t.Run(do+" before it", func(t *testing.T) {
+			k, yes := ready(t, plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+			var opens int
+			var back error
+			k.a.vaults.opened = func([]byte) { // the second time nobody is at work any more
+				if opens++; opens == 2 {
+					back = k.a.keyWord(wire.KeyWord{ID: yes.ID, N: yes.N, Do: do}, keyTyped{})
+				}
+			}
+			err := k.a.keyWord(yes, here)
+			if opens != 2 || back != nil || err != errKeyTaken {
+				t.Errorf("opened %d times; who takes it back hears %v, and who said yes %v", opens, back, err)
+			}
+			time.Sleep(4 * gateLook)
+			if strings.Contains(k.said(), "task revoke") || !k.directly() {
+				t.Errorf("a keeper starts all the same\n%s", k.said())
+			}
+		})
+	}
+
+	// The first keeper of that yes clears up, and hears no stop. So the second may not start.
+	t.Run("stop while it clears up first", func(t *testing.T) {
+		clears := asksAt(6, laiddown.NoVault, speak.VaultAway) // it stands still here
+		k, yes := ready(t, plays{speak.Change: {append(goodChange()[:len(goodChange())-1], withLeft(endsAt(laiddown.StillWorks, "", 7)))},
+			speak.Mend: {{clears, endsAt(laiddown.StillWorks, "", 7)}}, speak.Revoke: {goodRevoke()}})
+		ok(t, k.a.keyWord(yes, here))
+		c := k.until(wire.KeyWaits)
+		ok(t, k.a.keyWord(wire.KeyWord{ID: c.ID, N: c.N, Do: wire.KeyStop}, keyTyped{}))
+		if c := k.until(wire.KeyRevokes); strings.Contains(k.said(), "task revoke") {
+			t.Errorf("%+v\n%s", c, k.said())
+		}
+	})
+
+	// The keeper is there. Either it hears the stop in time, or who says it hears that it is late.
+	t.Run("stop just after it", func(t *testing.T) {
+		k, yes := ready(t, plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+		for i := range 12 {
+			ok(t, k.a.keyWord(yes, here))
+			time.Sleep(time.Duration(i) * 10 * time.Millisecond)
+			stop := k.a.keyWord(wire.KeyWord{ID: yes.ID, N: yes.N, Do: wire.KeyStop}, keyTyped{})
+			eventually(t, "it ends", func() bool { s := k.now().State; return s == wire.KeyRevokes || s == wire.KeyOver })
+			c := k.now()
+			if revoked := c.End == laiddown.Revoked; revoked != (stop != nil) {
+				t.Fatalf("%d: who stops it hears %v, and it is %+v\n%s", i, stop, c, k.said())
+			}
+			if c.State == wire.KeyOver {
+				return
+			}
+			yes.N, yes.Yes = c.N, c.Old
+			eventually(t, "its keeper is gone", func() bool { return k.directly() })
+		}
+	})
+}
+
+// A yes that cannot be written down did not begin anything, so the next one does not wait for it.
+func TestAYesAfterOneThatCouldNotBeWritten(t *testing.T) {
+	k := newKeyTest(t, true)
+	k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+	k.asked("the key of the shop")
+	k.fullDisk(true)
+	if code, text := k.says(wire.KeyStart, k.starting()); code != http.StatusBadRequest || text != errKeyWrite.Error() {
+		t.Errorf("%d %s", code, text)
+	}
+	if c := k.now(); c.State != wire.KeyAsked || !k.directly() {
+		t.Errorf("something began: %+v", c)
+	}
+	k.fullDisk(false)
+	k.must(wire.KeyStart, k.starting())
+	c := k.until(wire.KeyRevokes)
+	yes := map[string]any{"yes": c.Old, "password": vaultWord}
+	k.fullDisk(true)
+	if code, text := k.says(wire.KeyRevoke, yes); code != http.StatusBadRequest || text != errKeyWrite.Error() {
+		t.Errorf("%d %s", code, text)
+	}
+	k.fullDisk(false)
+	k.must(wire.KeyRevoke, yes)
+	if c := k.until(wire.KeyOver); c.End != laiddown.Revoked || strings.Count(k.said(), "task revoke") != 1 {
+		t.Errorf("%+v\n%s", c, k.said())
+	}
+}
+
 // However a keeper goes that did not say its end, the next one needs the password again, and
 // nobody who works directly.
 func TestEndingALiveKeeperStartsNoOther(t *testing.T) {
