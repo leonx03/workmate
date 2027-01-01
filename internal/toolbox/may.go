@@ -44,6 +44,7 @@ const (
 	NotGiven    Reason = "given"
 	NotChanged  Reason = "changed"
 	NotOn       Reason = "off"
+	NotNow      Reason = "session" // a person switched it off for this session
 )
 
 // Ask is one action that a session wants.
@@ -86,9 +87,28 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 	if d := b.desks[a.Tool]; t == nil || b.broken != nil || d == nil || d.over {
 		return Off, []Reason{NotThere}
 	}
+	why := b.stops(t, s, b.rules.Sessions[s.ID][t.ID])
+	if (s.ID == "" || a.Session != s.ID) && !slices.Contains(why, NotGiven) { // no choice for a session is for another one
+		why = append(why, NotGiven)
+	}
+	r := t.rule(a.Action)
+	switch {
+	case r == nil || r.Fresh || r.Sum != a.Sum:
+		why = append(why, NotChanged)
+	case r.Use == Off || !r.Use.known():
+		why = append(why, NotOn)
+	}
+	if len(why) > 0 {
+		return Off, why
+	}
+	return r.Use, nil
+}
+
+// stops is all that holds the whole tool back for a session, but for what its switch lets pass.
+func (b *Box) stops(t *Tool, s Session, x *Switch) []Reason { // with b.mu
 	why := []Reason{}
 	no := func(bad bool, r Reason) {
-		if bad {
+		if bad && !x.passes(t, s, r) {
 			why = append(why, r)
 		}
 	}
@@ -102,24 +122,14 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 	no(!t.Looked, NotLooked)
 	no(s.Knows < t.needs(), NotKnown)
 	no(s.Private, ForPrivate)
-	no(s.Computer == "" || !slices.Contains(t.Computers, s.Computer), NotComputer)
-	_, in = Nearest(s.Folder, t.Folders, t.Not)
-	no(!in, NotFolder)
-	no(!Has(t.Who, s.Kind, s.Account, s.Model), NotWho)
+	for _, r := range []Reason{NotComputer, NotFolder, NotWho} {
+		no(t.lacks(r, s.whom()), r)
+	}
 	no(!s.Lets, NotLet)
-	no(!s.Sandbox && (s.Computer == "" || !slices.Contains(t.Direct, s.Computer)), NotPlace)
-	no(s.Led || s.ID == "" || a.Session != s.ID, NotGiven)
-	r := t.rule(a.Action)
-	switch {
-	case r == nil || r.Fresh || r.Sum != a.Sum:
-		no(true, NotChanged)
-	default:
-		no(r.Use == Off || !r.Use.known(), NotOn)
-	}
-	if len(why) > 0 {
-		return Off, why
-	}
-	return r.Use, nil
+	no(t.lacks(NotPlace, s.whom()), NotPlace)
+	no(s.Led, NotGiven)
+	no(x != nil && x.Off, NotNow)
+	return why
 }
 
 // Offer is an action that a session may use, with all that the app needs to look for itself.
@@ -202,7 +212,7 @@ func (r *Rules) valid() error {
 	if r.Name == "" || utf8.RuneCountInString(r.Name) > 60 {
 		return ErrName
 	}
-	if r.Knows < Version { // it would take away what it does not show, or call it reading
+	if r.Knows < 2 { // it would take away what it does not show, or call it reading
 		return ErrOldApp
 	}
 	bad := slices.ContainsFunc(slices.Concat(r.Computers, r.Direct), func(c string) bool { return c == "" }) ||
@@ -273,7 +283,12 @@ func (b *Box) Set(id string, by By, r Rules) (View, error) {
 // Unlinked takes a computer away from all tools. What it still wanted to send is dropped by who
 // asked for it. The tools stay, for the other computers.
 func (b *Box) Unlinked(computer string) error {
-	return b.changeAll(func(t *Tool) bool {
+	return b.changeAll(func(x *Switch) *Switch {
+		if !x.Off && x.For.Computer == computer {
+			return nil
+		}
+		return x
+	}, func(t *Tool) bool {
 		if !slices.Contains(t.Computers, computer) && !slices.Contains(t.Direct, computer) {
 			return false
 		}
@@ -283,9 +298,9 @@ func (b *Box) Unlinked(computer string) error {
 	})
 }
 
-// changeAll changes the tools for which f says yes, with one write. A page that shows them as they
-// were has to look again.
-func (b *Box) changeAll(f func(*Tool) bool) error {
+// changeAll changes the tools for which f says yes, with one write, and the choices for
+// sessions with each. A page that shows them as they were has to look again.
+func (b *Box) changeAll(each func(*Switch) *Switch, f func(*Tool) bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.broken != nil {
@@ -298,10 +313,11 @@ func (b *Box) changeAll(f func(*Tool) bool) error {
 			next[i], any = t, true
 		}
 	}
-	if !any {
+	all, other := b.switches(func(_, _ string, x *Switch) *Switch { return each(x) })
+	if !any && !other {
 		return nil
 	}
-	return b.keep(next)
+	return b.keepAll(next, all)
 }
 
 // FolderChoice is a choice for one folder and what is in it, of one tool.
@@ -322,7 +338,14 @@ func (b *Box) Folders() (out []FolderChoice) {
 // Renamed gives the choices for a folder, and for those in it, its new name, but for those that
 // stay. Done twice it is the same as once.
 func (b *Box) Renamed(from, to string, stays func(FolderChoice) bool) error {
-	return b.changeAll(func(t *Tool) bool {
+	return b.changeAll(func(x *Switch) *Switch {
+		if rest, in := inName(from, x.For.Folder); in && from != to {
+			y := *x
+			y.For.Folder = to + rest
+			return &y
+		}
+		return x
+	}, func(t *Tool) bool {
 		all := func(names []string) (out []string) {
 			for _, f := range names {
 				if rest, in := inName(from, f); in && !stays(FolderChoice{t.ID, t.Name, f}) {

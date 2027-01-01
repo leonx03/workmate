@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,7 @@ import (
 
 // Version is the number that app and server tell each other. It is one higher with each version
 // that adds a rule, so that a tool with a rule which the other side does not know is off there.
-const Version = 2
+const Version = 3
 
 // Action is one thing that a tool can do, as the service describes it.
 type Action struct {
@@ -172,6 +173,8 @@ type rulesFile struct {
 	Version int      `json:"version"`
 	Shorts  []string `json:"shorts"` // all that were ever given
 	Tools   []*Tool  `json:"tools"`
+
+	Sessions map[string]map[string]*Switch `json:"sessions,omitempty"` // by session and tool
 }
 
 type lockedFile struct {
@@ -259,6 +262,10 @@ func readFile(path string, v any) error {
 	}
 	if f, ok := v.(*rulesFile); ok && slices.ContainsFunc(f.Tools, func(t *Tool) bool { return t == nil || t.ID == "" }) {
 		return errors.New("a tool without a number")
+	} else if ok {
+		for _, list := range f.Sessions {
+			maps.DeleteFunc(list, func(_ string, x *Switch) bool { return x == nil })
+		}
 	}
 	return nil
 }
@@ -368,7 +375,28 @@ func (b *Box) put(id string, t *Tool, shorts ...string) error { // with b.mu
 
 // keep writes the rules of all tools.
 func (b *Box) keep(tools []*Tool, shorts ...string) error { // with b.mu
-	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), tools}
+	return b.keepAll(tools, b.rules.Sessions, shorts...)
+}
+
+// keepAll writes them with the choices for sessions, as far as those go with these rules.
+func (b *Box) keepAll(tools []*Tool, sessions map[string]map[string]*Switch, shorts ...string) error { // with b.mu
+	find := func(list []*Tool, id string) *Tool {
+		if i := slices.IndexFunc(list, func(t *Tool) bool { return t.ID == id }); i >= 0 {
+			return list[i]
+		}
+		return nil
+	}
+	next := rulesFile{Version, append(slices.Clone(b.rules.Shorts), shorts...), tools, map[string]map[string]*Switch{}}
+	for session, list := range sessions {
+		for id, x := range list {
+			if x = x.follows(find(b.rules.Tools, id), find(tools, id)); x != nil {
+				if next.Sessions[session] == nil {
+					next.Sessions[session] = map[string]*Switch{}
+				}
+				next.Sessions[session][id] = x
+			}
+		}
+	}
 	if err := b.write(rulesName, next); err != nil {
 		return err
 	}
