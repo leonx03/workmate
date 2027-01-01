@@ -4527,9 +4527,10 @@ function putAway(id) {
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), wideKey(s, () => box.close()), ...quietKey(() => box.close(), id), busy ? el('p', {}, asks ? 'This thread is still at work. Archive asks whether to stop it. To delete it, stop it first.' : s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
     stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
-    ...nextKey(s, () => box.close()),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (mayWipe() ? files : alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
-    el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+    el('div', {class: 'ops'}, stuck ? '' : archive, remove),
+    ...nextKey(s, () => box.close()), // under Archive: above it a double press on that would reach Cancel in the question
+    el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
 }
 // ---- A new lead takes over ----
