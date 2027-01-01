@@ -33,6 +33,10 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "gh: Not Found (HTTP 404)")
 			os.Exit(1)
 		}
+		if slices.Contains(os.Args, "reads") {
+			io.Copy(os.Stdout, os.Stdin)
+			os.Exit(0)
+		}
 		os.Stdout.Write([]byte{0, 1, '\n', 0xff})
 		os.Exit(0)
 	}
@@ -1221,6 +1225,13 @@ func TestGitHubProgram(t *testing.T) {
 	}
 	if !has("GH_PROMPT_DISABLED=1") || !has("GH_TOKEN=made up") {
 		t.Errorf("gh gets %q", started[1])
+	}
+	out.Reset()
+	if err := GitHubReads(t.Context(), strings.NewReader("handed over"), &out, "reads"); err != nil || out.String() != "handed over" {
+		t.Errorf("gh reads %q, %v", &out, err)
+	}
+	if b, err := os.ReadFile(to); err != nil || bytes.Contains(b, []byte("handed over")) {
+		t.Errorf("it is in an argument or in the environment: %v", err)
 	}
 	if err := GitHub(t.Context(), io.Discard, "fail"); !missing(err) {
 		t.Errorf("%v", err)

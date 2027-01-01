@@ -12,7 +12,7 @@ import (
 )
 
 // Workflow is the name of the key with which .github/workflows/release.yml signs. Its private
-// half is only a secret of the environment release at GitHub.
+// half is only a secret of the environment release at GitHub, see cmd/workmate-release-key.
 const Workflow = "github"
 
 // keys are the public keys that may sign a release, each as name:base64, with a comma

@@ -100,7 +100,7 @@ func ours() (release.Keys, error) {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 	if keys[release.Workflow] == nil {
-		return nil, fmt.Errorf("there is no key %q in %s, so no app would take this release", release.Workflow, where)
+		return nil, fmt.Errorf("there is no key %q in %s, so no app would take this release; workmate-release-key makes one", release.Workflow, where)
 	}
 	return keys, nil
 }

@@ -153,7 +153,7 @@ Your conversations are never put back to an older state. The settings of the app
 
 Only for the owner of the project. GitHub builds, signs and publishes a release. Press **Run workflow** at [the workflow release](https://github.com/leonx03/workmate/actions/workflows/release.yml), or run `gh workflow run release.yml`. The checks of the newest `main` have to be green. After that first one it also releases at night, if something changed for people.
 
-- **It needs a key**, and there is none yet. The private half is a secret of the environment `release` at GitHub, and the public half goes in `internal/release/keys.go`.
+- **It needs a key**, and there is none yet. Make it once, from your own copy of `main`: `go run ./cmd/workmate-release-key`. It needs [`gh`](https://cli.github.com), signed in as the owner. The private half goes straight to GitHub and nobody has a copy. Put the line that it prints in `internal/release/keys.go`.
 - **It failed?** Nothing is released then. The run says why, and you can start it again.
 - **No release of the night?** The run says why. Mostly nothing changed for people, or the checks were not green.
 - **Who can act as you at GitHub can release**, also an agent that uses your account. So keep that account safe.
