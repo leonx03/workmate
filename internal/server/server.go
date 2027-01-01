@@ -290,6 +290,7 @@ func New(opt Options) (_ *Server, err error) {
 	for _, x := range st.List() { // and what ended or began while it was not told
 		if x.Role == wire.Coordinator {
 			s.markAsks(x.ID)
+			s.countsBack(x.ID)
 		}
 	}
 	s.choicesGone()
@@ -707,6 +708,9 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
+	if slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack && ev.OK }) {
+		s.countsBack(id)
+	}
 	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
 		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
 	}) {
@@ -723,7 +727,7 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past, wire.WasAsked}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past, wire.WasAsked, wire.Counted}, ev.Kind) {
 			if ev.Took != nil {
 				ev.Took = ev.Took.ForPage()
 			}
@@ -733,7 +737,7 @@ func visible(evs []wire.Event) []wire.Event {
 			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Words = "", 0, "", nil, false, nil
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Counts, ev.Words = "", 0, "", nil, false, false, nil
 			out = append(out, ev)
 		}
 	}
@@ -1158,6 +1162,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	var counted []string
 	evs, err := func() ([]wire.Event, error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -1201,7 +1206,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		case again.Pressed == wire.PressedAsk:
 			return s.store.Press(id, ev, pressAgain)
 		}
-		return s.store.Say(id, ev)
+		// Only what a person wrote or answered themselves, from where they may also let a session go on.
+		ev.Counts = sum.Role == wire.Coordinator && ev.Via == "" && ev.Pressed == "" && s.mayPress(c, "do") == nil
+		evs, err := s.store.Say(id, ev)
+		if err == nil && evs != nil && ev.Counts {
+			counted = s.countUnder(id, ev.ID)
+		}
+		return evs, err
 	}()
 	if err != nil {
 		s.backFiles(c, id, brought)
@@ -1212,6 +1223,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		s.dropFiles(id, brought)
 	}
 	s.pushEvents(id, evs)
+	for _, lead := range counted {
+		s.pushRow(lead)
+	}
 	s.deliver(id, evs)
 	// After a reply that session stays with who leads it, but not with another one that wrote there.
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
@@ -2172,7 +2186,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.GaveBack, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past, wire.WasAsked, wire.Took, wire.Passed}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past, wire.WasAsked, wire.Took, wire.Passed, wire.Counted}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -2254,7 +2268,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				ev.Fine, ev.Quiet, ev.Closes = false, nil, nil // only the server says that
+				ev.Fine, ev.Counts, ev.Quiet, ev.Closes = false, false, nil, nil // only the server says that
 				evs = append(evs, s.aboutWaiting(id, ev))
 				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++

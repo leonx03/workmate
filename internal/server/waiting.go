@@ -233,6 +233,7 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 		} else if ofMessage(ev) {
 			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true, Closes: ev.Closes})
 		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
+			ev.Counts = false // also with an answer, that visible does not get
 			out = append(out, s.choiceStep(me, ev)...)
 		} else {
 			if ev.Kind == wire.TakeBack {
@@ -507,6 +508,51 @@ func (s *Server) lastSaid(x wire.Session) string {
 		before = evs[0].Seq
 	}
 	return ""
+}
+
+// countsIn says whether a message of a person to a coordinator counts in this session too, as it is now:
+// a lead right under it that is not locked, with something to count. What was stopped, put away or taken
+// over stays as it is, and so does what is on a local model.
+func countsIn(boss string, x wire.Session) bool {
+	return x.Role == wire.Lead && x.Parent == boss && x.Alone > 0 && x.Alone < maxAlone &&
+		x.Halter == "" && !x.Archived && x.Next == "" && !x.Own
+}
+
+// countUnder lets a message of a person to a coordinator count in its leads, and gives those. It starts
+// nothing there, and lifts no lock.
+func (s *Server) countUnder(boss, message string) (leads []string) {
+	may := func(x wire.Session) bool { return countsIn(boss, x) }
+	for _, x := range s.store.List() {
+		if !may(x) {
+			continue
+		}
+		if evs, err := s.store.Count(x.ID, message, may); err != nil {
+			log.Printf("storage: %v", err)
+		} else if len(evs) > 0 {
+			leads = append(leads, x.ID)
+		}
+	}
+	s.countsBack(boss) // a person can have taken it back meanwhile
+	return leads
+}
+
+// countsBack makes the counts in the leads of a coordinator again what they would be without the messages
+// that a person took back from it. It compares, so it does not matter how often it runs.
+func (s *Server) countsBack(boss string) {
+	gone := s.store.Uncounted(boss)
+	if len(gone) == 0 {
+		return
+	}
+	for _, x := range s.store.List() {
+		if x.Role != wire.Lead || x.Parent != boss {
+			continue
+		}
+		if evs, err := s.store.Uncount(x.ID, gone); err != nil {
+			log.Printf("storage: %v", err)
+		} else if len(evs) > 0 {
+			s.pushRow(x.ID)
+		}
+	}
 }
 
 const showWaiting = "show_waiting"

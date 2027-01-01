@@ -33,7 +33,9 @@ type presses struct {
 
 	heardYet map[string][2]int64 // by its question, an answer from a phone that the agent may not have heard yet: the place of that, and of the question
 	void     map[int64]int64     // of those that it never heard; see Withdrawn
-	signs    []sign              // each message, and each answer of a person to a question; see counts
+	signs    []sign              // each message, each answer of a person to a question, and each wire.Counted; see counts
+
+	uncounted map[string]bool // of a coordinator, by ID: messages that counted for its leads, and that a person took back
 }
 
 // addressed is a message, and what the row said before it that a message changes.
@@ -51,16 +53,75 @@ type addressed struct {
 	looked, anew, whole int64
 }
 
-// sign is a step that says whether a person is there: a message, or their answer to a question.
+// sign is a step that says whether a person is there: a message, or their answer to a question. Of is the ID
+// of a message to the coordinator that counts here too.
 type sign struct {
 	seq    int64
 	person bool
+	of     string
 }
 
 // counts takes such a step for the number of messages in a row that did not come from a person.
 func (s *session) counts(seq int64, person bool) {
-	s.signs = append(s.signs, sign{seq, person})
+	s.signs = append(s.signs, sign{seq: seq, person: person})
 	s.inARow()
+}
+
+// counted takes that a message to the coordinator counts here too, or no more.
+func (s *session) counted(ev wire.Event) {
+	if ev.ID == "" {
+		return
+	}
+	if ev.OK {
+		s.signs = append(s.signs, sign{ev.Seq, true, ev.ID})
+	} else {
+		s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.of == ev.ID })
+	}
+	s.inARow()
+}
+
+// Count writes in a lead that this message to its coordinator counts there too, once, if may says so of how
+// the lead is at that moment.
+func (s *Store) Count(id, message string, may func(wire.Session) bool) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if slices.ContainsFunc(ses.signs, func(x sign) bool { return x.of == message }) || !may(s.row(ses)) {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{{Kind: wire.Counted, ID: message, OK: true}})
+}
+
+// Uncount writes in a lead that these messages to its coordinator count no more, as far as they did.
+func (s *Store) Uncount(id string, messages map[string]bool) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	var evs []wire.Event
+	for _, x := range ses.signs {
+		if messages[x.of] {
+			evs = append(evs, wire.Event{Kind: wire.Counted, ID: x.of})
+		}
+	}
+	return ses.addLocked(evs)
+}
+
+// Uncounted gives the messages to a coordinator, by their ID, that counted for its leads until a person took
+// them back.
+func (s *Store) Uncounted(id string) map[string]bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.uncounted)
 }
 
 // uncounts is for a step that counts for nothing any more: a message that no model gets, or an
@@ -318,6 +379,12 @@ func (s *session) isBack(msg, ev wire.Event) {
 			s.removed = map[int64]bool{}
 		}
 		s.removed[msg.Seq] = true
+		if msg.Counts {
+			if s.uncounted == nil {
+				s.uncounted = map[string]bool{}
+			}
+			s.uncounted[msg.ID] = true
+		}
 		s.asIfNever(msg.Seq)
 		s.reopens(msg.Seq, ev.Seq)
 	} else if !s.halts[name] {
