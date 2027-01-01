@@ -696,6 +696,7 @@ func TestAModelThatChoosesBesideDirectWork(t *testing.T) {
 	}
 	h.plays(plays{speak.Change: {asksWhich(), goodChange()}})
 	x := h.chooses()
+	h.counts()
 	h.later.Store(int64(9 * time.Minute))
 	h.untilTrue("a person chooses", func() bool { c := h.now(); return c.State == wire.KeyWaits && c.Help.Why == helpSlow })
 	h.later.Store(int64(11 * time.Minute))
