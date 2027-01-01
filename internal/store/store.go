@@ -79,9 +79,11 @@ type session struct {
 	said   []string         // the names of the last messages
 	asked  int64            // place of the last message
 	itself int64            // place of the last thing that the agent said in a turn that it began by itself; see Itself
+	texts  []text           // what was said since the last message; see says
 	whole  int64            // place of the message since which all that is said here is for the same one; see turnsTo
 	heard  map[string]int64 // which message the last report was about, by the session that it came from
 	upto   map[string]int64 // the last step that can be in it, if it says so
+	lately map[string]int64 // when it last heard what one said by itself; see HeardItself
 	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
 	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
 	told   map[wire.Fault]bool
@@ -466,7 +468,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Text, wire.Tool:
 		s.follow(ev)
 		if ev.Kind == wire.Text && ev.Tool == "" && ev.Parent == "" {
-			s.saysItself(ev.Seq)
+			s.says(ev.Seq, ev.Text)
 		}
 		if ev.Tool == wire.Self && !s.atWork() {
 			break // Workmate tidies up after a turn, and nothing follows that ends it
@@ -717,7 +719,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		ends := s.endsReplies(ev)
 		beside, own := s.isBeside(ev)
 		if ev.Text != "" && !beside {
-			s.saysItself(ev.Seq)
+			s.says(ev.Seq, ev.Text)
 		}
 		undone := s.withoutPresses(s.undoes(ev))
 		if s.now != nil && s.now.unsure { // now it is certain
@@ -1020,7 +1022,7 @@ func (s *Store) Press(id string, ev wire.Event, words func(Missed, *wire.Event) 
 
 // Unheard returns the place of the last message of a session, if the session
 // that it came from did not hear yet how that ended, or what the agent said by
-// itself after that. Else it returns 0.
+// itself after that, if that is not what it heard last. Else it returns 0.
 func (s *Store) Unheard(id string) int64 {
 	ses, err := s.get(id)
 	if err != nil {
@@ -1034,8 +1036,17 @@ func (s *Store) Unheard(id string) int64 {
 		return 0
 	}
 	supervisor.mu.Lock()
-	defer supervisor.mu.Unlock()
-	if supervisor.heard[id] >= asked && supervisor.upto[id] >= itself {
+	heard, upto := supervisor.heard[id], supervisor.upto[id]
+	supervisor.mu.Unlock()
+	if heard < asked {
+		return asked
+	}
+	if upto >= itself {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.saysAgain(upto) {
 		return 0
 	}
 	return asked

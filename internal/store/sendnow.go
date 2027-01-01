@@ -100,7 +100,9 @@ func (s *session) turnsTo(ev wire.Event) {
 		x.Wrote = !ev.Reply() && (ev.From == "" || x.Wrote && !s.givesWork(ev))
 	}
 	if !x.Aside { // else the end of the work before it still has to be told
-		s.asked = ev.Seq
+		if s.asked = ev.Seq; ev.Cut == "" {
+			s.texts = nil
+		}
 	}
 	if (ev.Cut == "" || ev.Cut == wire.CutLimit) && ev.Account != x.Account {
 		x.Context = nil // the other one starts anew

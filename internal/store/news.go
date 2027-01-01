@@ -33,6 +33,12 @@ func (s *session) hearsNews(ev wire.Event) {
 		if s.heard == nil {
 			s.heard, s.upto = map[string]int64{}, map[string]int64{}
 		}
+		if s.heard[ev.From] == ev.About { // the same work, so it is about what the agent did by itself
+			if s.lately == nil {
+				s.lately = map[string]int64{}
+			}
+			s.lately[ev.From] = ev.At
+		}
 		s.heard[ev.From], s.upto[ev.From] = ev.About, ev.Upto
 	}
 	if x.wait {
@@ -90,6 +96,7 @@ func (s *session) unhears(seq int64) {
 		return nil
 	}
 	if x.about {
+		delete(s.lately, x.from) // so it can be told again soon
 		if y := next(func(y news) bool { return y.about }); y != nil {
 			y.heard, y.upto = x.heard, x.upto
 		} else {

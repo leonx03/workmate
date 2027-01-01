@@ -1642,6 +1642,10 @@ func (s *Server) tellOf(x wire.Session, why string) error {
 		return s.tellOrHold(ending{supervisor: x.Asker, work: x, wait: w.Seq})
 	}
 	about := s.unheard(x.ID)
+	if about != 0 && why == "" && s.lulls(x, about) {
+		return nil
+	}
+	delete(s.late, x.ID)
 	if about == 0 {
 		return nil
 	}
@@ -1669,6 +1673,9 @@ func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
 		r.said = s.ending(x.ID, work, from)
 	} else {
 		r.said = s.said(x.ID, maxReport, from)
+	}
+	if r.turns == nil && from > 0 {
+		r.rounds = rounds(s.spoke(x.ID, work, from))
 	}
 	r.left = s.leftOut(x, asked != nil || itself > 0)
 	for i, z := range r.left {
@@ -1778,6 +1785,7 @@ type ending struct {
 	supervisor string
 	about      int64 // the message that gave the work
 	upto       int64 // the last step that can be in it
+	rounds     int   // how many turns said something since the report before it, if it also tells of one that the agent began by itself
 	itself     int64 // what the agent said by itself since the report before it, or 0; see store.Itself
 	work       wire.Session
 	said       string
@@ -2096,6 +2104,9 @@ func (s *Server) tell(r ending) error {
 	out, err := s.write(r.supervisor, l, func(me wire.Session) wire.Event {
 		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
+		if r.itself > 0 {
+			ev.At = s.now().UnixMilli() // the next one goes by it; see lulls
+		}
 		ev.Under = s.deafTo(x.ID)
 		for _, z := range r.left { // steps of sessions under a lead stand in its report
 			if z.of != "" && !slices.Contains(ev.Words, z.of) {
@@ -2171,6 +2182,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	if r.why != "" {
 		text += r.why + "\n\n"
 	}
+	if r.rounds > 1 {
+		text += fmt.Sprintf("It went on by itself: there were %d turns since you last heard of it, and the newest text comes last.\n\n", r.rounds)
+	}
 	text += leftText(me, r.left)
 	if private(me, x) {
 		text += "What it said does not come here: " + errPrivate.Error() + "."
@@ -2212,6 +2226,17 @@ const userSees = "The user sees this answer in this conversation. Do not repeat 
 type spoken struct {
 	text  string
 	wrong bool
+	end   int64 // the step that ended its turn, or 0
+}
+
+// rounds counts the turns that these are of.
+func rounds(list []spoken) (n int) {
+	for i, x := range list {
+		if i == 0 || x.end != list[i-1].end {
+			n++
+		}
+	}
+	return n
 }
 
 // spoke gives what an agent said since the last message, and how that ended,
@@ -2219,10 +2244,11 @@ type spoken struct {
 // person who wrote after it. A limit that ended a turn which went on after that is no
 // end, so it is not in it. With from it is all after that step, whatever messages came since.
 func (s *Server) spoke(id string, work, from int64) (list []spoken) {
-	evs, err := s.store.Events(id, from, 0, 2000)
+	evs, err := s.store.Events(id, 0, 0, 2000) // the last ones, also of a longer stretch
 	if err != nil {
 		return nil
 	}
+	evs = slices.DeleteFunc(evs, func(ev wire.Event) bool { return ev.Seq <= from })
 	later := func(ev wire.Event) bool { return work > 0 && ev.Seq > work && ev.Kind == wire.User && ev.Cut == "" }
 	aside := map[string]bool{}
 	for i, ev := range evs {
@@ -2234,7 +2260,7 @@ func (s *Server) spoke(id string, work, from int64) (list []spoken) {
 		}
 	}
 	goes, limited, more := false, false, false // more: a turn began after this
-	limit := ""                                // what the agent can have said as a text too
+	limit, end := "", int64(0)                 // what the agent can have said as a text too, and where the turn ended
 	for _, ev := range slices.Backward(evs) {
 		switch ev.Kind {
 		case wire.Got:
@@ -2256,8 +2282,9 @@ func (s *Server) spoke(id string, work, from int64) (list []spoken) {
 				continue
 			}
 			limit = ""
-			list = append(list, spoken{text: ev.Text})
+			list = append(list, spoken{text: ev.Text, end: end})
 		case wire.Done, wire.Stopped:
+			end = ev.Seq
 			was := limited && ev.Kind == wire.Done
 			if limited, limit = false, ""; was {
 				limit = ev.Text
@@ -2265,7 +2292,7 @@ func (s *Server) spoke(id string, work, from int64) (list []spoken) {
 			if ev.Kind == wire.Stopped && goes || was && more {
 				goes = false
 			} else if ev.Text != "" {
-				list = append(list, spoken{"It stopped: " + ev.Text, true})
+				list = append(list, spoken{"It stopped: " + ev.Text, true, end})
 			}
 		}
 	}
@@ -2299,7 +2326,7 @@ func (s *Server) said(id string, limit int, from int64) string {
 func (s *Server) ending(id string, work, from int64) string {
 	list, parts := s.spoke(id, work, from), []string{}
 	for _, wrong := range []bool{false, true} { // the reason comes last
-		if i := slices.IndexFunc(list, func(x spoken) bool { return x.wrong == wrong }); i >= 0 {
+		if i := slices.IndexFunc(list, func(x spoken) bool { return x.wrong == wrong }); i == 0 || i > 0 && !(wrong && from > 0) { // what a later turn made good does not count
 			parts = append(parts, list[i].text)
 		}
 	}
