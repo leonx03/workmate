@@ -141,7 +141,10 @@ const farBack = async (page, what) => {
 // until asks the page again and again, also for what it has to fetch. waitForFunction does not wait
 // for that: a promise counts as a yes, so it goes on at once.
 const until = async (page, what, is, arg, most = 20000) => {
-  for (const end = Date.now() + most; !await page.evaluate(is, arg); await page.waitForTimeout(300)) if (Date.now() > end) throw new Error('it never came: ' + what);
+  for (const end = Date.now() + most; ; await page.waitForTimeout(300)) {
+    const it = await page.evaluate(is, arg); if (it) return it;
+    if (Date.now() > end) throw new Error('it never came: ' + what);
+  }
 };
 // answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
 // yes in the card, and one no in the list above the message box. The page stays with the coordinator:
@@ -414,10 +417,15 @@ const sends = async (page, text) => { await page.getByRole('textbox', {name: 'Me
 const withoutLine = async (page, must, shot, errors) => {
   const strip = page.locator('.wm'), send = text => sends(page, text);
   const posts = /\/api\/sessions\/\w+\/messages$/, all = url => url.pathname.startsWith('/api/'), names = [];
-  // is waits until the session rests, and compares what the server has and what the page shows of these.
+  // is waits until the session rests, and compares what the server has and what the page shows of these. After a new
+  // connection the steps can be there before the rows that belong to them, and then an old row says that it rests. So
+  // the row and the steps on the page have to be as new as the last message, and all is read in the same moment.
   const is = async (what, ...texts) => {
-    await until(page, what, async texts => rowOf(ses.id).state === 'idle' && (await call('GET', `/api/sessions/${ses.id}/events`)).events.some(e => e.kind === 'user' && e.text === texts.at(-1)) && !document.querySelector('.wm').checkVisibility(), texts);
-    const [kept, shown] = await page.evaluate(async texts => [(await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.kind === 'user' && texts.includes(e.text)).map(e => e.text), [...document.querySelectorAll('#log > .u')].filter(e => e.checkVisibility()).map(e => e.textContent).filter(t => texts.includes(t))], texts);
+    const [kept, shown] = await until(page, what, async texts => {
+      const has = (await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.kind === 'user' && texts.includes(e.text)), last = has.at(-1), row = rowOf(ses.id);
+      if (!has.some(e => e.text === texts.at(-1)) || row.state !== 'idle' || row.last < last.seq || ses.last < last.seq || document.querySelector('.wm').checkVisibility()) return null;
+      return [has.map(e => e.text), [...document.querySelectorAll('#log > .u')].filter(e => e.checkVisibility()).map(e => e.textContent).filter(t => texts.includes(t))];
+    }, texts);
     must(kept.join('|') === texts.join('|') && shown.join('|') === texts.join('|'), `${what}: the server has ${kept.join(', ')}, and the page shows ${shown.join(', ')}`);
   };
   const cut = async () => { await page.route(all, r => r.abort()); await page.evaluate(() => { connect() }); await page.waitForFunction(() => !online) }, back = async () => { await page.unroute(all); await page.waitForFunction(() => online && ses.synced) };
