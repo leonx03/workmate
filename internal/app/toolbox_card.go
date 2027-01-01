@@ -432,12 +432,14 @@ func (a *App) turnOn(ctx context.Context, session string, x cardState, folder bo
 		}
 		act, over = then, slices.DeleteFunc(slices.Clone(over), func(r toolbox.Reason) bool { return !justThere(r) })
 	}
-	if len(over) > 0 {
-		if code, err := a.switchThere(ctx, session, v.ID, true, over, by); err != nil {
-			return code, err
-		}
-	}
 	if folder || len(x.here) > 0 || len(over) > 0 {
+		// For a phone the server hears it also if only this computer stops the tool: it knows whether that
+		// phone still waits for this, is linked, and may approve.
+		if len(over) > 0 || by != nil {
+			if code, err := a.switchThere(ctx, session, v.ID, true, over, by); err != nil {
+				return code, err
+			}
+		}
 		if a.saysYes(link, act) != nil {
 			return http.StatusInternalServerError, errToolYes
 		}

@@ -503,3 +503,92 @@ func TestAPhoneAndWhatWaitsForThisComputer(t *testing.T) {
 		})
 	}
 }
+
+// Only this computer stops the tool, so the server has nothing to switch. The app asks it all the same, right
+// before it turns something on: a phone that heard that it failed, or that may no more, gets nothing.
+func TestAPhoneWhileOnlyThisComputerStopsIt(t *testing.T) {
+	p := newCards(t)
+	v := p.offers("Notes", func(*toolbox.Rules) {})
+	p.starts("c", "think (waits)")
+	s, is := p.app.toolAsker(p.app.works.get(p.id))
+	if !is {
+		t.Fatal("no session that can have tools")
+	}
+	off := func() {
+		ok(t, p.app.saysYes(p.app.toolLink(), toolbox.Act{Tool: toolbox.View{ID: v.ID}, Asker: &s, Only: toolbox.OffHere}))
+		p.app.toolLists.drop(p.id)
+		p.app.tellTools(t.Context())
+	}
+	off()
+	x := p.line()
+	if !x.Phone || !slices.Equal(x.Stops, []toolbox.Reason{toolbox.NotNow}) || p.atHand(unchanged) != 0 {
+		t.Fatalf("%+v", x)
+	}
+	got := p.wants("Notes", "")
+	ev := p.asked(1)
+	sum := p.card(ev).Sum
+	on := map[string]any{"session": p.id, "on": true, "seen": x.Seq, "stops": x.Stops}
+	stays := func(name string) {
+		t.Helper()
+		p.app.toolCards.answering.Lock() // the app is ready with it
+		p.app.toolCards.answering.Unlock()
+		if now, is := p.only(v.ID); !is || !now.Off || p.atHand(unchanged) != 0 || !p.app.isCard(p.id, ev.ID) {
+			t.Errorf("%s: it is on, or the card is gone: %+v", name, now)
+			off()
+		}
+	}
+	p.orders(wire.ToolWord{Do: wire.ToolOn, Tool: v.ID, Seen: x.Seq, Stops: []string{string(toolbox.NotNow)}})
+	stays("late, in the line")
+	p.orders(wire.ToolWord{Do: wire.ToolYes, Ask: ev.ID, Sum: sum, How: cardJust})
+	stays("late, on the card")
+
+	// And now the server asked the app, and something happens before the app turns it on.
+	phone := func() string {
+		for _, d := range p.srv.Devices() {
+			if d.Name == "phone" {
+				return d.ID
+			}
+		}
+		t.Fatal("no phone is linked")
+		return ""
+	}
+	line := func() (int, string) { return p.do(p.phone, "POST", "/api/tools/"+v.ID+"/session", on, nil) }
+	for _, way := range []struct {
+		name, hears string // what the app asks first
+		asks        func() (int, string)
+	}{
+		{"the line", "/api/sessions/" + p.id + "/tools", line},
+		{"the card", "/api/app/tools/wanted", func() (int, string) { return p.answersThere(ev, sum, cardJust) }},
+	} {
+		during := func(name string, does func()) {
+			t.Helper()
+			var done atomic.Bool
+			p.loses.Store(func(path string) bool {
+				if path == way.hears && done.CompareAndSwap(false, true) {
+					does()
+				}
+				return false
+			})
+			if code, text := way.asks(); code < 400 || !done.Load() {
+				t.Errorf("%s, %s: %d %s", way.name, name, code, text)
+			}
+			stays(way.name + ", " + name)
+		}
+		o := p.laptop()
+		during("it may not approve any more", func() { // it turns out to be a browser beside agents
+			if code, text := o.does("POST", "/api/app/ping", wire.Ping{Addrs: []string{"addr-of-phone"}}, nil); code != 204 {
+				t.Error(code, text)
+			}
+		})
+		o.stop()
+		ok(t, p.srv.Remove(o.id))
+		during("unlinked meanwhile", func() { ok(t, p.srv.Remove(phone())) })
+		p.do(p.phone, "GET", "/api/me", nil, nil)
+		p.approveAll()
+	}
+	if code, text := line(); code != 200 || p.atHand(unchanged) != 1 {
+		t.Error("a phone in time:", code, text)
+	}
+	p.refuses(ev)
+	p.hears(got)
+}
