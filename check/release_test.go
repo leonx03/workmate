@@ -165,6 +165,8 @@ type install struct {
 	control *testcontrol.Server
 	files   map[string][]byte // each program and image once, packed
 	first   same
+	pcs     []string // what is on the network besides the server
+	yaml    string   // compose.yaml, as it is at first
 }
 
 // same is what no update may change.
@@ -230,7 +232,7 @@ func (w *install) now(container string) (s same) {
 		}
 	}
 	for _, n := range w.control.AllNodes() {
-		if n.Hostinfo.Hostname() != installNet {
+		if !slices.Contains(w.pcs, n.Hostinfo.Hostname()) {
 			s.Node += fmt.Sprintf("%s %s ", n.StableID, n.Name)
 		}
 	}
@@ -425,21 +427,15 @@ func (w *install) id(image string) string {
 	return w.must("", "image", "inspect", "--format", "{{.Id}}", image)
 }
 
-func TestInstall(t *testing.T) {
-	if os.Getenv(installMay) != "1" {
-		t.Skipf("it replaces a server in the real Docker of this computer, so it only runs on one that is thrown away. The job linux-install at GitHub has %s=1", installMay)
-	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("the job for this is on Linux")
-	}
-	madeup.Listens(t)
-	step := func(format string, a ...any) { t.Helper(); t.Logf("✓ "+format, a...) }
-
+// newInstall is a made-up network, and on it the folder of a person with the server. Nothing
+// runs yet.
+func newInstall(t *testing.T) *install {
+	t.Helper()
 	real, err := exec.LookPath("docker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &install{t: t, dir: t.TempDir(), running: "2000.01.01", files: map[string][]byte{}}
+	w := &install{t: t, dir: t.TempDir(), running: "2000.01.01", files: map[string][]byte{}, pcs: []string{installNet}}
 	t.Logf("Docker %s, with its images in %s", w.must("", "version", "--format", "{{.Server.Version}}"), w.must("", "info", "--format", "{{.Driver}} {{.DriverStatus}}"))
 	t.Logf("Compose %s", w.must("", "compose", "version", "--short"))
 	ip := w.must("", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
@@ -472,25 +468,85 @@ func TestInstall(t *testing.T) {
 		text = strings.Replace(text, x[0], x[1], 1)
 	}
 	at := filepath.Join(w.dir, "server", "compose.yaml")
-	writes := func(path, text string, mode os.FileMode) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		} else if err := os.WriteFile(path, []byte(text), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writes(at, text, 0o600)
-	writes(filepath.Join(w.dir, "bin", "docker"), strings.NewReplacer("REAL", real, "AT", filepath.Join(w.dir, "cut"), "PROJECT", installProject).Replace(installCut), 0o700)
+	w.yaml = text
+	w.writes(at, text, 0o600)
+	w.writes(filepath.Join(w.dir, "bin", "docker"), strings.NewReplacer("REAL", real, "AT", filepath.Join(w.dir, "cut"), "PROJECT", installProject).Replace(installCut), 0o700)
 	home := filepath.Join(w.dir, "home")
-	writes(filepath.Join(home, "about.txt"), "the home of the app", 0o600)
+	w.writes(filepath.Join(home, "about.txt"), "the home of the app", 0o600)
 	w.env = append(os.Environ(), "PATH="+filepath.Join(w.dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+home, "XDG_CONFIG_HOME="+home,
 		"DOCKER_CONFIG="+cmp.Or(os.Getenv("DOCKER_CONFIG"), filepath.Join(os.Getenv("HOME"), ".docker")), // where the parts of docker can be, such as Compose
 		"WORKMATE_CONTROL_URL="+w.control.HTTPTestServer.URL, "TS_AUTHKEY=check", installKey+"="+hex.EncodeToString(pub))
+	return w
+}
+
+// writes makes a file, and its folder.
+func (w *install) writes(path, text string, mode os.FileMode) {
+	w.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		w.t.Fatal(err)
+	} else if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// clean takes away all of the test in Docker.
+func (w *install) clean() {
+	w.docker("", w.compose("down", "--volumes")...)
+	for _, tag := range w.names() {
+		w.docker("", "image", "rm", "--force", installServer+":"+tag)
+	}
+}
+
+// starts builds the server of before, and starts it. It gives the ID of its image.
+func (w *install) starts(commit string) string {
+	w.t.Helper()
+	w.t.Setenv("WORKMATE_COMMIT", commit)
+	w.must("", w.compose("up", "--build", "--detach")...)
+	w.t.Setenv("WORKMATE_COMMIT", "") // what a person gave then is not there any more
+	return w.must("", "container", "inspect", "--format", "{{.Image}}", w.containers()[0])
+}
+
+// builds makes the image of a version from this source, or from the lines that it gets.
+func (w *install) builds(version, from string, more ...string) string {
+	w.t.Helper()
+	name, where := installServer+":"+version, "-"
+	if from == "" {
+		var err error
+		if where, err = filepath.Abs(".."); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	w.must(from, slices.Concat([]string{"build", "--quiet", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "--tag", name}, more, []string{where})...)
+	return w.id(name)
+}
+
+// saved is the image of a version as docker save gives it.
+func (w *install) saved(version string) ([]byte, error) {
+	w.t.Helper()
+	tar := filepath.Join(w.dir, version+".tar")
+	w.must("", "save", "--output", tar, installServer+":"+version)
+	return os.ReadFile(tar)
+}
+
+// commit is a made-up one.
+func commit(n int) string { return strings.Repeat(strconv.Itoa(n), 40) }
+
+func TestInstall(t *testing.T) {
+	if os.Getenv(installMay) != "1" {
+		t.Skipf("it replaces a server in the real Docker of this computer, so it only runs on one that is thrown away. The job linux-install at GitHub has %s=1", installMay)
+	}
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the job for this is on Linux")
+	}
+	madeup.Listens(t)
+	step := func(format string, a ...any) { t.Helper(); t.Logf("✓ "+format, a...) }
+
+	w := newInstall(t)
+	text, at := w.yaml, filepath.Join(w.dir, "server", "compose.yaml")
 
 	// The programs, before anything is started: Linux starts no file that is open to write.
 	w.app, w.update = filepath.Join(w.dir, "app", "workmate"), filepath.Join(w.dir, "workmate-update")
-	writes(w.app, "", 0o700)
+	w.writes(w.app, "", 0o700)
 	w.play(w.app, "one")
 	w.play(w.update, "update")
 	const five, six = "five", "six"
@@ -499,14 +555,7 @@ func TestInstall(t *testing.T) {
 	}
 
 	// Two servers from this source, with other commits. The others are made of the second.
-	commit := func(n int) string { return strings.Repeat(strconv.Itoa(n), 40) }
-	clean := func() {
-		w.docker("", w.compose("down", "--volumes")...)
-		for _, tag := range w.names() {
-			w.docker("", "image", "rm", "--force", installServer+":"+tag)
-		}
-	}
-	clean()
+	w.clean()
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", w.compose("logs", "--tail", "40")...).CombinedOutput()
@@ -515,29 +564,16 @@ func TestInstall(t *testing.T) {
 			t.Logf("the server:\n%s\nthe app:\n%s\nreplace.json:\n%s", out, b[max(0, len(b)-4000):], how)
 		}
 		exec.Command("pkill", "-9", "-f", w.app).Run()
-		clean()
+		w.clean()
 	})
-	t.Setenv("WORKMATE_COMMIT", commit(1))
-	w.must("", w.compose("up", "--build", "--detach")...)
-	t.Setenv("WORKMATE_COMMIT", "") // what a person gave then is not there any more
-	old := w.must("", "container", "inspect", "--format", "{{.Image}}", w.containers()[0])
+	old := w.starts(commit(1))
 	w.must("", "tag", old, installServer+":mine") // a person did this
-	builds := func(version, from string, more ...string) string {
-		t.Helper()
-		name := installServer + ":" + version
-		where := "-" // the lines that it gets
-		if from == "" {
-			where = root
-		}
-		w.must(from, slices.Concat([]string{"build", "--quiet", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "--tag", name}, more, []string{where})...)
-		return w.id(name)
-	}
-	ids := map[string]string{"2000.01.05": builds("2000.01.05", "", "--build-arg", "COMMIT="+commit(5), "--build-arg", "RELEASE=2000.01.05")}
+	ids := map[string]string{"2000.01.05": w.builds("2000.01.05", "", "--build-arg", "COMMIT="+commit(5), "--build-arg", "RELEASE=2000.01.05")}
 	from := "FROM " + installServer + ":2000.01.05\n"
-	ids["2000.01.02"] = builds("2000.01.02", from+"ENTRYPOINT [\"/no-such-program\"]\n")
-	ids["2000.01.03"] = builds("2000.01.03", from+"ENTRYPOINT [\"/usr/bin/workmate-server\", \"no-such-word\"]\n")
-	ids["2000.01.04"] = builds("2000.01.04", from+"LABEL made-for=four\n")
-	ids["2000.01.06"] = builds("2000.01.06", from+"LABEL made-for=six\n")
+	ids["2000.01.02"] = w.builds("2000.01.02", from+"ENTRYPOINT [\"/no-such-program\"]\n")
+	ids["2000.01.03"] = w.builds("2000.01.03", from+"ENTRYPOINT [\"/usr/bin/workmate-server\", \"no-such-word\"]\n")
+	ids["2000.01.04"] = w.builds("2000.01.04", from+"LABEL made-for=four\n")
+	ids["2000.01.06"] = w.builds("2000.01.06", from+"LABEL made-for=six\n")
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	packs := func(name string, b []byte, err error) {
@@ -553,9 +589,7 @@ func TestInstall(t *testing.T) {
 		})
 	}
 	for version := range ids {
-		tar := filepath.Join(w.dir, version+".tar")
-		w.must("", "save", "--output", tar, installServer+":"+version)
-		b, err := os.ReadFile(tar)
+		b, err := w.saved(version)
 		packs(version, b, err)
 	}
 	for name, path := range map[string]string{"update": w.update, installBroken: "", five: "", six: ""} {
@@ -591,14 +625,14 @@ func TestInstall(t *testing.T) {
 	step("an app and a server from before the release work")
 
 	// One that does not fit any more.
-	writes(at, strings.Replace(text, "mem_limit: 256m", "mem_limit: 200m", 1), 0o600)
+	w.writes(at, strings.Replace(text, "mem_limit: 256m", "mem_limit: 200m", 1), 0o600)
 	if code, said := w.offers("2000.01.02", commit(2), w.files[five], w.files["2000.01.02"]); code != 2 || !strings.Contains(said, "does not have the limits that") {
 		t.Fatalf("other limits in compose.yaml: %d\n%s", code, said)
 	}
 	if _, err := os.Stat(filepath.Join(w.dir, "settings", "offer.json")); err == nil {
 		t.Fatal("it was put ready all the same")
 	}
-	writes(at, text, 0o600)
+	w.writes(at, text, 0o600)
 	step("with other limits in compose.yaml nothing is put ready")
 
 	// More than it had when it was made: before it is ready, and after that.
@@ -617,7 +651,7 @@ func TestInstall(t *testing.T) {
 			t.Fatalf("the container is not as it was: %s", on)
 		}
 	}
-	writes(at, mounts, 0o600)
+	w.writes(at, mounts, 0o600)
 	if code, said := w.offers("2000.01.02", commit(2), w.files[five], w.files["2000.01.02"]); code != 2 || !strings.Contains(said, another) {
 		t.Fatalf("an extra mount in compose.yaml: %d\n%s", code, said)
 	}
@@ -625,14 +659,14 @@ func TestInstall(t *testing.T) {
 		t.Fatal("it was put ready all the same")
 	}
 	stays()
-	writes(at, text, 0o600)
+	w.writes(at, text, 0o600)
 	if code, said := w.offers("2000.01.02", commit(2), w.files[five], w.files["2000.01.02"]); code != 0 {
 		t.Fatalf("the server as it was made: %d\n%s", code, said)
 	}
-	writes(at, mounts, 0o600)
+	w.writes(at, mounts, 0o600)
 	w.goes("", 2, another)
 	stays()
-	writes(at, text, 0o600)
+	w.writes(at, text, 0o600)
 	step("with an extra mount in compose.yaml nothing is put ready, what was ready is refused, and the server keeps running")
 
 	for _, x := range []struct{ version, app, what, says string }{
@@ -677,7 +711,7 @@ func TestInstall(t *testing.T) {
 		t.Fatalf("%d\n%s", code, said)
 	}
 	// Another service that somebody added is not started with it.
-	writes(at, strings.Replace(text, "\nvolumes:\n", "\n  another:\n    image: "+installServer+":mine\nvolumes:\n", 1), 0o600)
+	w.writes(at, strings.Replace(text, "\nvolumes:\n", "\n  another:\n    image: "+installServer+":mine\nvolumes:\n", 1), 0o600)
 	w.goes("quit", -1, "")
 	w.goes("", 5, "The last time was cut off")
 	w.works(five, ids["2000.01.06"], commit(5))
