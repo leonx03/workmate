@@ -74,6 +74,7 @@ type Tool struct {
 	SignedOut bool     `json:"signedOut,omitempty"`
 	Signed    int      `json:"signed,omitempty"` // the number of the sign-in that goes with this: another one that is locked does not count
 	Old       bool     `json:"old,omitempty"`    // the access of an earlier sign-in may still be open at the service
+	Doubt     bool     `json:"doubt,omitempty"`  // a renewal began and its answer is not here, so the service can have given a sign-in that nobody here knows
 	Ended     bool     `json:"ended,omitempty"`  // it is signed out because signing out the old sign-in ended this one too
 	Looked    bool     `json:"looked,omitempty"` // a person looked at the list of actions
 	Again     bool     `json:"again,omitempty"`  // signed in again, and nobody said yet with which account

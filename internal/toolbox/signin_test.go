@@ -504,6 +504,108 @@ func TestTheOldAccessMayBeOpen(t *testing.T) {
 	}
 }
 
+// A renewal whose answer is not here leaves a sign-in at the service that nobody here knows. What is on disk says
+// so from before the service hears of it, so neither a start nor a crash takes the warning away.
+func TestADoubtOutlivesAStart(t *testing.T) {
+	doubts := func(k *kit) bool {
+		b, err := os.ReadFile(k.file(rulesName))
+		if err != nil {
+			k.Fatal(err)
+		}
+		return strings.Contains(string(b), `"doubt":true`)
+	}
+	for name, x := range map[string]struct {
+		does func(k *kit, id string)
+		want bool // the mark
+		good int  // sign-ins that the service then still takes
+	}{
+		"its answer got lost": {func(k *kit, id string) {
+			k.s.Set(func(s *made.Service) { s.Loses = true })
+			if _, err := k.b.token(k.Context(), id); err != ErrAway || !doubts(k) {
+				k.Errorf("%v, and a doubt on disk: %v", err, doubts(k))
+			}
+			k.again()
+		}, true, 2},
+		"a crash in the middle of it": {func(k *kit, id string) {
+			then := filepath.Join(k.TempDir(), "then") // the disk as it was when the service heard of it
+			k.answers("/token", func(http.ResponseWriter) bool {
+				if err := os.CopyFS(then, os.DirFS(k.opt.Dir)); err != nil {
+					k.Error(err)
+				}
+				return false
+			})
+			k.b.token(k.Context(), id)
+			k.b.Close()
+			k.opt.Dir = then
+			k.b = Open(k.opt)
+		}, true, 2},
+		"it came, but was not on disk before a crash": {func(k *kit, id string) {
+			away := filepath.Join(k.opt.Dir, lockedName)
+			if os.Rename(away, away+".was") != nil || os.Mkdir(away, 0o700) != nil {
+				k.Fatal("the file is still there")
+			}
+			if _, err := k.b.token(k.Context(), id); err != ErrAway || !doubts(k) {
+				k.Errorf("%v, and a doubt on disk: %v", err, doubts(k))
+			}
+			if os.Remove(away) != nil || os.Rename(away+".was", away) != nil {
+				k.Fatal("the file is not back")
+			}
+			k.again()
+		}, true, 2},
+		"it went well": {func(k *kit, id string) {
+			if _, err := k.b.token(k.Context(), id); err != nil || doubts(k) {
+				k.Errorf("%v, and a doubt on disk: %v", err, doubts(k))
+			}
+			k.again()
+		}, false, 1},
+		"the next one went well": {func(k *kit, id string) {
+			k.answers("/token", func(w http.ResponseWriter) bool { w.WriteHeader(502); return true })
+			k.b.token(k.Context(), id)
+			k.again()
+			k.s.Set(func(s *made.Service) { s.Meddle = nil })
+			if _, err := k.b.token(k.Context(), id); err != nil || doubts(k) {
+				k.Errorf("%v, and a doubt on disk: %v", err, doubts(k))
+			}
+			k.again()
+		}, false, 1},
+	} {
+		k := newKit(t)
+		v := k.ready("Notes")
+		k.at.goes(time.Hour)
+		x.does(k, v.ID)
+		k.s.Set(func(s *made.Service) { s.Loses, s.Meddle = false, nil })
+		now := k.signIn(v.ID)
+		if now.Old != x.want || k.s.Good() != x.good {
+			t.Errorf("%s: the mark is %v, and the service takes %d", name, now.Old, k.s.Good())
+		}
+		if k.again(); k.view(v.ID).Old != x.want || doubts(k) {
+			t.Errorf("%s, after one more start: the mark is %v, a doubt %v", name, k.view(v.ID).Old, doubts(k))
+		}
+		rules, _ := os.ReadFile(k.file(rulesName))
+		k.leaks("what is kept of it", string(rules))
+	}
+}
+
+// Without the doubt on disk the service is not asked at all: then nothing can be there that nobody knows.
+func TestNoRenewalWithoutADoubtOnDisk(t *testing.T) {
+	k := newKit(t)
+	v := k.ready("Notes")
+	k.at.goes(time.Hour)
+	rules := k.file(rulesName)
+	if os.Rename(rules, rules+".was") != nil || os.Mkdir(rules, 0o700) != nil {
+		t.Fatal("the file is still there")
+	}
+	if _, err := k.b.token(t.Context(), v.ID); err != ErrAway || k.s.Renewals() != 0 {
+		t.Errorf("%v, and %d renewals", err, k.s.Renewals())
+	}
+	if os.Remove(rules) != nil || os.Rename(rules+".was", rules) != nil {
+		t.Fatal("the file is not back")
+	}
+	if _, err := k.b.token(t.Context(), v.ID); err != nil || k.s.Renewals() != 1 {
+		t.Errorf("%v, and %d renewals", err, k.s.Renewals())
+	}
+}
+
 // A stop between each two steps: one of the two sign-ins works after the next start, never one that the
 // rules are not of, and the mark says that the other one may be open.
 func TestAStopWhileTheSignInChanges(t *testing.T) {
