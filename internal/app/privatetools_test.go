@@ -168,9 +168,10 @@ func TestNoPrivateThreadGetsAnOutsideTool(t *testing.T) {
 
 	// One that reads, for a coordinator that has the tool itself and wants it to go along.
 	boss := begins("c", "big", wire.Coordinator, "think")
-	eventually(t, "the coordinator has the tool", func() bool {
+	eventually(t, "the coordinator has the tool, and works", func() bool {
 		l, _ := x.app.toolLists.get(boss)
-		return len(l.offers) > 0
+		b, _ := os.ReadFile(file)
+		return len(l.offers) > 0 && strings.Contains(string(b), `"think"`) // before that it waits for memory, and then no private thread begins
 	})
 	ask, _ := json.Marshal(map[string]any{"do": "ask", "task": tries, "tools": []string{"Notes"}, "questions": []map[string]any{{"name": "kind", "choices": []string{"invoice", "letter"}}}})
 	if y := x.hears(x.useIn(boss, privateTool.Name, string(ask))); !y.OK {
