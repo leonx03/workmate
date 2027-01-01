@@ -214,7 +214,7 @@ func (s *Store) settlePassed() {
 
 // TakeOver makes a lead that takes over from another one: it gets a copy of the state, and from then on
 // the sessions of that one are under it. Of row the name, the title and the model count: the computer, the
-// folder, the place and who it is under are those of the earlier one. First is its first message. Told is
+// folder, the place, who it is under and the tools that it was given are those of the earlier one. First is its first message. Told is
 // the step in the earlier one, or nothing if the disk did not take that: then TellPassed has to.
 func (s *Store) TakeOver(before string, row wire.Session, first wire.Event) (id string, evs, told []wire.Event, err error) {
 	s.creating.Lock()
@@ -311,7 +311,7 @@ func (s *Store) takeOver(was wire.Session, id string, row wire.Session, first wi
 	if first.ID == "" {
 		first.ID = NewID()
 	}
-	all := append([]wire.Event{{Kind: wire.Created, Text: row.Title, Computer: old.sum.Computer, Folder: old.sum.Folder, Place: old.sum.Place, Role: wire.Lead, From: old.sum.Parent}}, list...)
+	all := append([]wire.Event{{Kind: wire.Created, Text: row.Title, Computer: old.sum.Computer, Folder: old.sum.Folder, Place: old.sum.Place, Role: wire.Lead, From: old.sum.Parent, Along: old.sum.Along}}, list...)
 	all = append(all, wire.Event{Kind: wire.Took, By: first.By, Took: t}, first)
 
 	path := filepath.Join(s.dir, id+".jsonl")

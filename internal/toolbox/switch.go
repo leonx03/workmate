@@ -115,11 +115,19 @@ func (b *Box) why(t *Tool, s Session, x *Switch) []Reason { // with b.mu
 	if d := b.desks[t.ID]; b.broken != nil || d == nil || d.over {
 		return []Reason{NotThere}
 	}
-	if !slices.ContainsFunc(t.Actions, func(r Rule) bool { return !r.Fresh && r.Use != Off && r.Use.known() }) {
+	on := func(g ...Group) bool {
+		return slices.ContainsFunc(t.Actions, func(r Rule) bool {
+			return !r.Fresh && r.Use != Off && r.Use.known() && (len(g) == 0 || slices.Contains(g, r.Group))
+		})
+	}
+	if !on() {
 		if slices.ContainsFunc(t.Actions, func(r Rule) bool { return r.Fresh && r.Was != nil }) {
 			return append(why, NotChanged)
 		}
 		return append(why, NotOn)
+	}
+	if most, _ := b.given(t, s, x); most == reading && !on(Reads) { // of what is on it was given nothing
+		return append(why, NotGiven)
 	}
 	return why
 }

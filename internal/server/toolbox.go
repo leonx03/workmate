@@ -304,14 +304,50 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 	if err != nil {
 		return toolbox.Session{}, err
 	}
-	x, err := s.toolAsker(sum, l, s.store.Begun(id))
-	x.Led = x.Led || !s.store.OfPerson(id)
-	return x, err
+	return s.toolAsker(sum, l, s.store.BegunBy(id)...)
 }
 
-// toolAsker is that for any session of a computer that is there, with the turn that goes on if there is one.
-func (s *Server) toolAsker(sum wire.Session, l *link, turn wire.Event) (toolbox.Session, error) {
-	x := toolbox.Session{ID: sum.ID, Computer: sum.Computer, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != ""}
+// toolAsker is that for any session of a computer that is there, with who gave it its tools. By are the other
+// sessions that began the turn that goes on, if there is one.
+func (s *Server) toolAsker(sum wire.Session, l *link, by ...string) (toolbox.Session, error) {
+	x, err := s.toolStands(sum, l, 0)
+	if err != nil {
+		return x, err
+	}
+	if sum.Asker != "" && !slices.Contains(by, sum.Asker) {
+		by = append(by, sum.Asker)
+	}
+	for _, id := range by {
+		x.From = append(x.From, s.toolGiver(id, l, 0))
+	}
+	return x, nil
+}
+
+// mostAbove is how many sessions can stand above one, which is more than there ever are.
+const mostAbove = 8
+
+// toolGiver is a session that another one got a tool or its words from, as that is now, at work or not. It is
+// nil for one that is gone, or that is not of this computer.
+func (s *Server) toolGiver(id string, l *link, above int) *toolbox.Session {
+	sum, err := s.store.Session(id)
+	if err != nil || sum.Computer != l.id || above > mostAbove {
+		return nil
+	}
+	x, err := s.toolStands(sum, l, above)
+	if err != nil {
+		return nil
+	}
+	return &x
+}
+
+// toolStands is a session by itself, with the one that leads it, all the way up. An earlier lead leads nothing
+// any more, and neither does one that was put away: see store.TakeOver.
+func (s *Server) toolStands(sum wire.Session, l *link, above int) (toolbox.Session, error) {
+	x := toolbox.Session{ID: sum.ID, Computer: sum.Computer, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "", Along: sum.Along}
+	if boss, err := s.store.Session(sum.Parent); x.Led && err == nil && !inArchive(boss) {
+		x.Giver = s.toolGiver(boss.ID, l, above+1)
+	}
+	turn := s.store.Begun(sum.ID)
 	account, model := sum.Account, sum.Model
 	if turn.Account != "" {
 		account, model = turn.Account, cmp.Or(turn.Model, sum.Model)

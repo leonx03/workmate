@@ -297,11 +297,11 @@ func TestAPhoneTurnsAToolOn(t *testing.T) {
 	}
 }
 
-// The work of a turn that came from another session has no tool, and neither has a session under a coordinator. A
+// A turn that a session without the tool began has none, and neither has a session that was given none. A
 // phone can turn it on there, and the page says why it was off.
 func TestAPhoneAndTheWorkOfAnotherSession(t *testing.T) {
 	n := newPhoneNet(t)
-	lead := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	lead := n.working(n.pc, "/home/me/Shop", "a", "small", wire.Sandbox) // which has none itself
 	id := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
 	n.posts(id, wire.Event{Kind: wire.Got, ID: n.first(id), OK: true, Src: "r", N: 1}, wire.Event{Kind: wire.Done, Src: "r", N: 2})
 	evs, err := n.srv.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "look in Notes", By: "Lead", From: lead, Account: "a", Model: "big"})

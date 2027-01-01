@@ -35,7 +35,7 @@ func (s *Server) wantsTool(w http.ResponseWriter, r *http.Request, c caller) {
 	if at < 0 {
 		at = toolbox.Search(q.Service, names)
 	}
-	out := toolbox.Found{Led: x.Led}
+	out := toolbox.Found{Led: x.Led || len(x.From) > 0}
 	if at >= 0 {
 		v, why, err := s.tools.Why(views[at].ID, x)
 		if err != nil {
@@ -98,7 +98,7 @@ func (s *Server) toolsIn(id string) (toolbox.Session, wire.Session, error) {
 		x, err := s.toolSession(id, caller{id: sum.Computer})
 		return x, sum, err
 	}
-	x, err := s.toolAsker(sum, l, wire.Event{})
+	x, err := s.toolAsker(sum, l)
 	return x, sum, err
 }
 
@@ -111,6 +111,8 @@ type toolHere struct {
 	Stops []toolbox.Reason `json:"stops,omitempty"` // of both halves
 	Over  []toolbox.Reason `json:"over,omitempty"`  // those of the server
 	Sure  bool             `json:"sure"`            // its computer said what it allows
+	Along bool             `json:"along,omitempty"` // who started this session gave it along
+	Reads bool             `json:"reads,omitempty"` // it has only what reads, because who gave it has or gave no more
 	Seq   int              `json:"seq"`
 	Phone bool             `json:"phone,omitempty"` // it is off, and who may approve can turn it on from anywhere
 }
@@ -137,6 +139,7 @@ func (s *Server) toolsOf(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 			t := toolHere{ID: v.ID, Name: v.Name, Over: why, Sure: sure, Seq: v.Seq}
 			t.Just, _ = s.tools.Just(v.ID, x)
+			t.Along, t.Reads = s.tools.Given(v.ID, x)
 			if t.Stops = slices.Clone(why); sure {
 				t.Stops = toolbox.Together(why, half.Stops(v, here))
 			}

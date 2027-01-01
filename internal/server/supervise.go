@@ -17,6 +17,7 @@ import (
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -972,6 +973,7 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	} else if role != "" {
 		text = s.withRole(l, role, q.Folder, kind, q.Model, text)
 	}
+	var along gaveAlong
 	made, after, ask, err := func() (made string, after func(), ask wire.SupervisorAnswer, err error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -985,12 +987,19 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 			}
 			q.Effort = "" // that of the supervisor was only a beginning
 		}
+		if before == nil {
+			along = s.givesAlong(me, l, q.Give)
+		}
 		ask = asksFor(me, q, acc, where, role, before, chosen && several(accounts, kind))
+		if ask.Ask != "" && len(along.tools) > 0 {
+			ask.Along = along.tools
+			ask.Ask = strings.Replace(ask.Ask, "\n\nThe message:\n", "\nIt gets these tools along: "+strings.Join(along.names, ", ")+".\n\nThe message:\n", 1)
+		}
 		if wait, err := s.waitsForYes(me, ask, me.Own || before != nil && before.Own, q.OK); wait || err != nil {
 			return "", nil, ask, err
 		}
 		row := wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
-			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own}
+			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own, Along: along.tools}
 		if before != nil {
 			made, after, err = s.takeOver(*before, row, l, wire.Event{Text: text, By: me.Role, From: me.ID}, "The coordinator let another lead take over from this one")
 			if no := (refusal{}); err != nil && !errors.As(err, &no) {
@@ -1023,7 +1032,68 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	if q.Account != "" { // from an older app or conversation, or made up
 		out += " Workmate chose the account."
 	}
-	return wire.SupervisorAnswer{Text: out}, nil
+	if before != nil && len(q.Give) > 0 {
+		out += " It has the tools that the lead before it was given, and no others."
+	}
+	return wire.SupervisorAnswer{Text: out + along.says()}, nil
+}
+
+// gaveAlong is what a session gives one that it starts, of the tools.
+type gaveAlong struct {
+	tools []wire.ToolAlong
+	names []string // of those, as the agent and a person read them
+	left  []string // as the agent called them
+}
+
+const maxGive = 20 // tools that one session gives along
+
+// givesAlong looks what of this a session has itself now, in the turn that goes on.
+func (s *Server) givesAlong(me wire.Session, l *link, want []wire.ToolGive) (out gaveAlong) {
+	if len(want) == 0 {
+		return out
+	}
+	for i := range want {
+		if want[i].Name, _ = toolbox.Plain(want[i].Name, 60); want[i].Name == "" {
+			want[i].Name = "a tool without a name"
+		}
+	}
+	for _, w := range want[min(len(want), maxGive):] {
+		out.left = append(out.left, w.Name)
+	}
+	want = want[:min(len(want), maxGive)]
+	x, err := s.toolSession(me.ID, caller{id: l.id})
+	if err != nil {
+		for _, w := range want {
+			out.left = append(out.left, w.Name)
+		}
+		return out
+	}
+	tools, left := s.tools.Gives(x, want)
+	out.tools, out.left = tools, append(left, out.left...)
+	for _, t := range tools {
+		v, err := s.tools.View(t.Tool)
+		if err != nil { // removed just now: then it is nobody's
+			continue
+		}
+		name := v.Name
+		if t.Reads {
+			name += " (only reading)"
+		}
+		out.names = append(out.names, name)
+	}
+	return out
+}
+
+// says is what the agent hears of it. What was left has one reason for all: another one for a tool that is off
+// would tell that there is such a tool.
+func (g gaveAlong) says() (out string) {
+	if len(g.names) > 0 {
+		out = "\nIt got along: " + strings.Join(g.names, ", ") + ". It can use that as long as you have it too, and only as its own folder, model and place allow."
+	}
+	if len(g.left) > 0 {
+		out += "\nNot given along: " + strings.Join(slices.Compact(g.left), ", ") + ". You can only give what you have yourself, and not what the user turned on for only this session."
+	}
+	return out
 }
 
 // forStarted chooses the account of a session that another one starts. It needs
