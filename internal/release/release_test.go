@@ -303,6 +303,50 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+// The way to another key takes two releases: one with the key of before, whose programs trust
+// both, and then one with the new key. Who skips the first stays where it is.
+func TestAChangeOfKeys(t *testing.T) {
+	line := func(name string, pub ed25519.PublicKey) string {
+		return name + ":" + base64.StdEncoding.EncodeToString(pub)
+	}
+	github, githubPriv := pair(t)
+	own, ownPriv := pair(t)
+	trusts := func(list string) Keys {
+		t.Helper()
+		k, err := parse(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	signs := func(version, name string, priv ed25519.PrivateKey) []byte {
+		t.Helper()
+		l := example()
+		l.Version = version
+		l.Number, _ = Number(version)
+		b, err := Sign(l, name, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before := trusts(line(Workflow, github))
+	between := trusts(line(Workflow, github) + "," + line("own", own))
+	after := trusts(line("own", own))
+	first, second := signs("2026.12.29", Workflow, githubPriv), signs("2026.12.30", "own", ownPriv)
+	for what, x := range map[string]struct {
+		list []byte
+		keys Keys
+	}{"the first, where only the old key counts": {first, before}, "the second, where both count": {second, between}, "the second, where only the new key counts": {second, after}} {
+		if _, err := Open(x.list, x.keys); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	refused(t, "the second, where only the old key counts", second, before, "not signed")
+	refused(t, "the new key under the name of the old one", signs("2026.12.30", Workflow, ownPriv), between, "not signed")
+	refused(t, "the old key once it does not count any more", signs("2026.12.31", Workflow, githubPriv), after, "not signed")
+}
+
 // For each of these keys somebody without the private one can make a signature.
 func TestWeakKeys(t *testing.T) {
 	var points [][]byte
