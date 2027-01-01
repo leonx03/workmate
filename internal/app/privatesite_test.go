@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -343,6 +344,126 @@ func TestASiteForOneAnswer(t *testing.T) {
 	s.now.Add(int64(time.Hour))
 	s.App.siteTurn(s.id.String(), true)
 	s.isOpen("an answer after the hour", "shop.example", false)
+}
+
+// agree wants the page and the app to have the same site open, or none, and to say the same of when:
+// one for an answer is open while the thread is at work for the page, and only then.
+func (s *siteTest) agree(what, site string) {
+	s.t.Helper()
+	page := func() (sites []string, busy bool) {
+		for _, x := range s.shown() {
+			sites = append(sites, x.Site)
+		}
+		return sites, s.window().Threads[0].Busy
+	}
+	here := func() (sites []string, answer bool) {
+		s.sites.mu.Lock()
+		defer s.sites.mu.Unlock()
+		for _, x := range s.sites.all {
+			sites, answer = append(sites, x.box.Name), x.answer
+		}
+		return sites, answer
+	}
+	want := []string{}
+	if site != "" {
+		want = append(want, site)
+	}
+	for late := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		shown, busy := page()
+		has, answer := here()
+		if slices.Equal(shown, want) && slices.Equal(has, want) {
+			for _, x := range []string{"shop.example", "other.example"} {
+				s.isOpen(what, x, x == site && (!answer || busy))
+			}
+			return
+		} else if time.Now().After(late) {
+			s.t.Errorf("%s: the page has %q and the app %q, not %q", what, shown, has, want)
+			return
+		}
+	}
+}
+
+// Something ends a second site while that still opens, before or after the yes of the server. The one
+// before it is then open for both, or for nobody.
+func TestASiteThatGoesWhileItOpens(t *testing.T) {
+	s := readyForSites(t)
+	look, line := s.App.opt.Sites.Look, s.App.opt.Client.Transport
+	var looks atomic.Bool
+	var meanwhile atomic.Value // what happens once, at that moment
+	meanwhile.Store(func() {})
+	now := func() { meanwhile.Swap(func() {}).(func())() }
+	s.App.opt.Sites.Look = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if host == "other.example" && looks.Load() {
+			now()
+		}
+		return look(ctx, host)
+	}
+	s.App.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		opens := false
+		if strings.HasSuffix(r.URL.Path, "/site") {
+			b, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			opens = !strings.Contains(string(b), `"shut"`)
+		}
+		resp, err := line.RoundTrip(r)
+		if opens && !looks.Load() {
+			now() // the server said yes, and the app did not hear it yet
+		}
+		return resp, err
+	})
+	first := ""
+	for _, x := range []struct {
+		what  string
+		does  func()
+		stays bool // the first one, if the server was not asked yet
+	}{
+		{"the answer ends", func() { s.thread().heard("", wire.Event{Kind: wire.Done}) }, true},
+		{"its agent goes away", func() { s.thread().heard("", wire.Event{Kind: wire.Stopped}) }, true},
+		{"Stop", func() { s.orderPrivate(wire.PrivateOrder{Do: wire.PrivateStop, Thread: s.id.String()}) }, false},
+		{"a session takes the desktop", func() { s.App.guard(1); s.App.guard(-1) }, false},
+		{"a new connection", func() { s.orderPrivate(wire.PrivateOrder{Do: wire.PrivateOnly, Sites: []string{first}}) }, true},
+		{"a server that began anew", func() { s.orderPrivate(wire.PrivateOrder{Do: wire.PrivateOnly}) }, false},
+	} {
+		for _, before := range []bool{true, false} {
+			what := x.what + map[bool]string{true: ", while the app looks", false: ", after the yes"}[before]
+			s.opens("shop.example", false)
+			first = s.shownID()
+			s.App.siteTurn(s.id.String(), true)
+			meanwhile.Store(x.does)
+			looks.Store(before)
+			if code, text := s.press("open", "other.example", true); (code == 200) == before {
+				t.Errorf("%s: the person hears %d %s", what, code, text)
+			}
+			if before && x.stays {
+				s.agree(what, "shop.example")
+			} else {
+				s.agree(what, "")
+			}
+			s.press("shut", "", false)
+			s.agree(what+", and Close now", "")
+			s.App.siteTurn(s.id.String(), false)
+		}
+	}
+
+	// The yes for one comes so late that the next one is open already.
+	looks.Store(false)
+	waits := make(chan struct{})
+	meanwhile.Store(func() { <-waits })
+	s.opens("other.example", false)
+	late := s.shownID()
+	s.opens("shop.example", false)
+	s.until("the next one is open", func() bool { return s.siteOf(s.id.String()) != nil })
+	s.sites.mu.Lock()
+	if s.sites.all[late] != nil {
+		t.Error("the one of which the yes comes late still waits for it")
+	}
+	s.sites.mu.Unlock()
+	close(waits)
+	s.agree("after a yes that came late", "")
+	// And one that the server refuses leaves the one before it.
+	s.opens("shop.example", false)
+	s.orderPrivate(wire.PrivateOrder{Do: wire.PrivateOpen, Thread: s.id.String(), Account: "o", Model: local, Site: &wire.PrivateSite{ID: "z", Site: "other.example"}})
+	s.agree("after one that the server refuses", "shop.example")
 }
 
 // Without a connection nobody can shut it from elsewhere, and the app counts on by itself.

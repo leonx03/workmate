@@ -24,6 +24,7 @@ var (
 	errSiteName  = errors.New("this is not the whole name of one site on the internet")
 	errSiteDesk  = errors.New("a session uses this computer now, so nothing is opened; stop it first")
 	errSiteGone  = errors.New("this thread cannot have a site open now")
+	errSiteShut  = errors.New("this was shut again before it was open")
 	errSiteMoved = errors.New("this thread changed since you looked, so nothing was opened; look at it again")
 )
 
@@ -162,10 +163,16 @@ func (a *App) asksSite(id store.PrivateID, o wire.PrivateOrder) {
 }
 
 // orderSite looks whether it may be open, asks the server whether the person still may, and opens it
-// only after that said yes. A yes from before stays as it was until then.
+// only after that said yes. A yes from before stays as it was until then. From then on the server has no
+// other one of this thread, so the app has this one or none.
 func (a *App) orderSite(id store.PrivateID, s *privateSite, account, model string) {
 	way, err := a.maySite(id, s, account, model)
 	said := wire.PrivateSited{ID: s.id, Thread: s.thread}
+	a.sites.mu.Lock()
+	if err == nil && a.sites.all[s.id] != s {
+		err = errSiteShut
+	}
+	a.sites.mu.Unlock()
 	if err != nil {
 		said.Problem = whyShort(err)
 		a.shutSites(func(x *privateSite) bool { return x == s })
@@ -180,11 +187,9 @@ func (a *App) orderSite(id store.PrivateID, s *privateSite, account, model strin
 	a.sites.mu.Unlock()
 	switch {
 	case open:
-		a.shutSites(func(x *privateSite) bool { return x.thread == s.thread && x != s && x.open })
+		a.shutSites(func(x *privateSite) bool { return x.thread == s.thread && x != s })
 		a.watchSite(s, way)
-	case no == nil: // it was shut meanwhile
-		a.tellShut(s.thread, s.id, s.to)
-	case code == 0: // the server can have it as open, in the place of the one before
+	case no == nil, code == 0: // it was shut meanwhile, or the server can have it as open: in the place of the one before
 		a.shutSitesOf(s.thread)
 		a.tellShut(s.thread, s.id, s.to)
 	default:
