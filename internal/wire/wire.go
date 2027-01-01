@@ -2654,8 +2654,9 @@ type ToolCall struct {
 	Session string          `json:"session"`
 	Tool    string          `json:"tool"`
 	Action  string          `json:"action"`
-	Sum     string          `json:"sum"` // of the action, as the session has it
-	Use     string          `json:"use"` // the choice that the app went by
+	Sum     string          `json:"sum"`             // of the action, as the session has it
+	Use     string          `json:"use"`             // the choice that the app went by
+	Round   int             `json:"round,omitempty"` // of the sign-in in the list that the app went by. An app from before this says none
 	Input   json.RawMessage `json:"input"`
 	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
 	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already

@@ -44,6 +44,7 @@ const (
 	NotGiven    Reason = "given"
 	NotChanged  Reason = "changed"
 	NotOn       Reason = "off"
+	NotRound    Reason = "round"   // somebody signed in again since
 	NotNow      Reason = "session" // a person switched it off for this session
 )
 
@@ -55,8 +56,11 @@ type Ask struct {
 	Session string
 	Input   []byte
 	Most    int // characters of the answer, if fewer than usual
+	Round   int // of the sign-in, as the session has it. 0 is that nobody knows, which is fine until somebody signs in again
 }
 
+// sum is without the sign-in, because the notes of calls go by it too: what may have been done already is the
+// same after another one.
 func (a Ask) sum() string {
 	return sumOf([]byte(strings.Join([]string{a.Tool, a.Action, a.Sum, a.Session, sumOf(a.Input)}, "\x00")))
 }
@@ -97,6 +101,9 @@ func (b *Box) may(a Ask, s Session) (Choice, []Reason) { // with b.mu
 		why = append(why, NotChanged)
 	case r.Use == Off || !r.Use.known():
 		why = append(why, NotOn)
+	}
+	if a.Round != t.Round && (a.Round != 0 || t.Round > 1) { // all that somebody said yes to was for that sign-in
+		why = append(why, NotRound)
 	}
 	if len(why) > 0 {
 		return Off, why
@@ -172,7 +179,7 @@ func (b *Box) For(s Session) (out []Offer, left []string) {
 	for _, t := range b.rules.Tools {
 		as, mine := t.names(), []Offer{}
 		for _, r := range t.Actions {
-			if c, why := b.may(Ask{Tool: t.ID, Action: r.Name, Sum: r.Sum, Session: s.ID}, s); len(why) == 0 {
+			if c, why := b.may(Ask{Tool: t.ID, Action: r.Name, Sum: r.Sum, Session: s.ID, Round: t.Round}, s); len(why) == 0 {
 				mine = append(mine, Offer{t.ID, t.Name, t.at(), t.Round, t.Since, slices.Clone(t.Folders), slices.Clone(t.Not), as[r.Name], r.Group, c, r.Action.shown()})
 			}
 		}

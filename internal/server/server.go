@@ -63,7 +63,8 @@ type Server struct {
 	desks   desktops
 	tools   *toolbox.Box // the services that a person added
 
-	toolCalls toolCalls
+	toolCalls  toolCalls
+	toolRounds toolRounds
 
 	toolHalves toolHalves
 	toolGrants toolGrants // what phones ask of an app
@@ -1642,6 +1643,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.gave.forget(sum.ID)
+	s.toolRounds.forget(sum.ID)
 	s.states.forget(sum.ID)
 	s.endFars(sum.ID)
 	s.showDesk(sum.Computer, sum.ID, wire.Desktop{}) // its app still has to end it

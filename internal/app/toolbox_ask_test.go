@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/toolbox"
 	outside "github.com/leonx03/workmate/internal/toolbox/made"
@@ -217,5 +218,124 @@ func TestNoKindForATool(t *testing.T) {
 	}
 	if ev := asksTool(toolbox.Offer{Name: "Notes", As: makes}, []byte(`{}`), "why"); len(ev.Kinds) > 0 || ev.Keep != "" || ev.Wide {
 		t.Errorf("%+v", ev)
+	}
+}
+
+// Somebody signs in again while a turn goes on, with the same account, here or at another computer. Every yes
+// for the session ends then, also one to a question that was open meanwhile, and no call goes out twice.
+func TestSigningInAgainDuringATurn(t *testing.T) {
+	here := func(p *presses, o other) {
+		v := p.page().Tools[0].View
+		if code, text := p.does("POST", "/app/tools/"+v.ID+"/sign", nil, nil); code != 204 {
+			p.t.Fatal(code, text)
+		}
+		back, err := p.made.Agree(<-p.pages)
+		ok(p.t, err)
+		if code, text := p.visits(back.String(), ""); code != 200 {
+			p.t.Fatal(code, text)
+		}
+		p.signs("done")
+		p.says200("/app/tools/"+v.ID+"/same", map[string]any{"seen": p.page().Tools[0].Seq, "same": true})
+		p.does("POST", "/app/tools/stop", nil, nil)
+	}
+	there := func(p *presses, o other) {
+		v := o.signs(p.page().Tools[0].View)
+		if code, text := o.does("POST", "/api/tools/"+v.ID+"/same", map[string]any{"seen": v.Seq, "same": true}, &v); code != 200 {
+			p.t.Fatal(code, text)
+		}
+	}
+	for name, signs := range map[string]func(*presses, other){"at this computer": here, "at another one": there} {
+		t.Run(name, func(t *testing.T) {
+			p := newPresses(t)
+			v, _ := p.adds("Notes")
+			p.chooses(v, map[string]toolbox.Choice{"make_note": toolbox.Each})
+			o := p.laptop()
+			p.starts("c", "think")
+			p.listed(2)
+			does := func(tool string) chan agent.Reply { return p.uses(tool, `{"words":"x","title":"x"}`) }
+			went, asked := 0, 0
+			goes := func(got chan agent.Reply, asks bool) {
+				t.Helper()
+				if asks {
+					asked++
+					p.says(p.asked(asked), true)
+				}
+				if r := p.hears(got); !r.OK {
+					t.Errorf("%+v", r)
+				}
+				went++
+				p.calls(went)
+				if n := p.count(wire.Ask); n != asked {
+					t.Errorf("%d questions, not %d", n, asked)
+				}
+			}
+			goes(does(seeks), true)
+			goes(does(seeks), false)
+			signs(p, o)
+			goes(does(seeks), true)
+			goes(does(seeks), false)
+
+			// While a question is open. For one time, and for the session.
+			got := does(makes)
+			p.asked(asked + 1)
+			signs(p, o)
+			asked++
+			p.says(p.asked(asked), true)
+			p.asked(asked + 1)
+			p.calls(went)
+			goes(got, true)
+			signs(p, o)
+			got = does(seeks)
+			p.asked(asked + 1)
+			signs(p, o)
+			asked++
+			p.says(p.asked(asked), true)
+			p.asked(asked + 1)
+			p.calls(went)
+			asked++
+			p.says(p.asked(asked), false)
+			if r := p.hears(got); r.OK || r.Text != toolNo {
+				t.Errorf("no, after a yes that did not count: %+v", r)
+			}
+			p.calls(went)
+			if w := p.app.works.get(p.id); len(w.Tools) != 1 || w.Tools[0].Round == p.page().Tools[0].Round {
+				t.Errorf("it counts for the new one: %+v", w.Tools)
+			}
+			goes(does(seeks), true)
+		})
+		t.Run("only this session, "+name, func(t *testing.T) {
+			p := newCards(t)
+			v := p.offers("Notes", noFolder)
+			o := p.laptop()
+			o.sets(func(r *toolbox.Rules) { r.Folders = []string{"work"} })
+			p.starts("c", "think (waits)")
+			now := p.page().Tools[0]
+			if code, text := p.does("POST", "/app/tools/session", toolInSession{Session: p.id, Tool: v.ID, On: true, Seen: now.Seq, Stops: []toolbox.Reason{toolbox.HereFolder}}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			got := p.uses(seeks, `{"words":"x"}`)
+			p.says(p.asked(1), true)
+			if r := p.hears(got); !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			signs(p, o)
+			if r := p.hears(p.uses(seeks, `{"words":"x"}`)); r.OK || r.Text != toolOff {
+				t.Errorf("it is still on for this session: %+v", r)
+			}
+			p.calls(1)
+			if p.count(wire.Ask) != 1 || p.atHand(unchanged) != 0 {
+				t.Error("it asked, or the session has it")
+			}
+			// And a card that was open meanwhile.
+			wants := p.wants("Notes", "")
+			ev := p.asked(2)
+			sum := p.card(ev).Sum
+			signs(p, o)
+			if code, text := p.does("POST", "/app/tools/card", cardAnswer{Session: p.id, ID: ev.ID, Sum: sum, How: cardJust}, nil); code != 409 || p.atHand(unchanged) != 0 {
+				t.Errorf("a yes to a card of before: %d %s", code, text)
+			}
+			p.refuses(ev)
+			p.hears(wants)
+		})
 	}
 }

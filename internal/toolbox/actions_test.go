@@ -283,7 +283,7 @@ func TestFilesOfVersion1(t *testing.T) {
 	// An app of before still knows all rules of it, so there it goes on too.
 	s := k.session()
 	s.Knows = 1
-	if _, c, why := k.b.May(k.ask(v), s); c != Once || len(why) != 0 {
+	if _, c, why := k.b.May(k.ask(now), s); c != Once || len(why) != 0 {
 		t.Error(c, why)
 	}
 	if k.b.Note("2", k.ask(v), false) != ErrDoubt {

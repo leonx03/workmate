@@ -46,7 +46,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 	var res toolbox.Result
 	for again := false; ; again = true {
 		x, most, ok := a.offer(ctx, session, was, name)
-		if !ok || again && (x.Action.Sum != o.Action.Sum || x.Use == o.Use) {
+		if !ok || again && (x.Action.Sum != o.Action.Sum || x.Use == o.Use && x.Round == o.Round) {
 			return agent.Reply{Text: toolOff}
 		}
 		o = x
@@ -57,7 +57,7 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 		if why != "" {
 			return agent.Reply{Text: why}
 		}
-		q := wire.ToolCall{Session: session, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(use), Input: input, Most: most}
+		q := wire.ToolCall{Session: session, Tool: o.Tool, Action: o.Action.Name, Sum: o.Action.Sum, Use: string(use), Round: o.Round, Input: input, Most: most}
 		var code int
 		res, code = a.sendTool(ctx, o.Name, q)
 		if code == http.StatusPreconditionRequired {
@@ -71,7 +71,8 @@ func (a *App) useTool(session string, was work, name string, input json.RawMessa
 		if code != http.StatusForbidden || again {
 			break
 		}
-		// It was not sent. If its choice got stricter since this list, the new one counts from here.
+		// It was not sent. If its choice got stricter since this list, the new one counts from here. And if
+		// somebody signed in again, every yes of before that is over, so the next round asks once more.
 		a.toolLists.drop(session)
 	}
 	out := agent.Reply{Text: res.Text, OK: res.OK}
