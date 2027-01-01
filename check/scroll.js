@@ -103,6 +103,11 @@ function stand({talk, row, size}) {
     // calm waits until what moved before counts no more, and stops the clock of the page. So what is pressed next comes right
     // after what moves next, however busy this computer is. later lets the clock go on, and waits until that counts no more.
     async calm() { await new Promise(r => setTimeout(r, 700)); const at = performance.now(); performance.now = () => at }, async later() { delete performance.now; await new Promise(r => setTimeout(r, 700)) },
+    // question brings one of this thread in the list, which stands above a text.
+    async question(id, n) {
+      if (!W.waits.replies) { for (const i of [0, 1, 2]) W.kid(i, {}); W.waits = {replies: true, held: [], asks: []}; W.steps(['showed', {}]); W.news.text(1); await W.seen() }
+      W.waits.asks = [...W.waits.asks || [], {session: id, way: [id], event: {kind: 'ask', id: 'n' + n, seq: 50 + n, at: Date.now(), tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(5)}}]; W.steps(['asked', {text: 'Bash: npm publish', asked: {session: id, id: 'n' + n, seq: 50 + n}}]); await W.seen();
+    },
     async seen() { lookBelow(); await W.frames(3); while (ses.below.soon || ses.below.got < ses.below.asked) await W.frame(); await W.frames(4) },
     // freed waits until no box keeps an old height and there are this many buttons that answer.
     answers: () => [...log().querySelectorAll(':is(.askq, .wfy, .cq, .told) button:not([data-to])')].filter(e => e.checkVisibility()),
@@ -440,6 +445,15 @@ const cases = {
       await t.do(() => W.seen()); const now = await at(); t.must(!now.cut, `press ${n}: nobody sees that it went wrong`); t.must(!now.dead, `press ${n}: the button is out of reach`); t.must(Math.abs(now.by) <= 1, `press ${n}: the button moves ${now.by} px after the words came`);
     }
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]]))),
+  // The same for who scrolls before the answer is there: the words are not cut off. The list gets higher between two texts
+  // then, so only the one that takes most of the screen stays.
+  'held-wrong-scrolled': [async t => {
+    await t.do(async () => { await W.question('w0', 1); W.waits.asks = []; W.waits.held = [{session: 'w2', way: ['w2'], since: Date.now(), mark: 'one', missed: [{seq: 40, at: Date.now(), kind: 'ask', id: 'q9', tool: 'Bash', text: 'npm test'}]}]; W.kid(2, {state: 'idle'}); await W.seen(); W.breaks = 400 }); await t.rest(); await t.up(20); await t.p.waitForTimeout(700);
+    await t.p.mouse.click(...await t.do(() => W.middle(W.answers().find(b => b.textContent === 'Ask again')))); await t.p.waitForFunction(() => W.posts.length === 1); await t.do(() => W.frames(3)); await t.up(10);
+    const most = () => t.do(() => { const log = document.getElementById('log').getBoundingClientRect(), high = e => { const r = e.getBoundingClientRect(); return Math.min(r.bottom, log.bottom) - Math.max(r.top, log.top) }; W.most ||= [...document.querySelectorAll('#log > :is(.a, .u)')].filter(e => e.checkVisibility()).sort((a, b) => high(b) - high(a))[0]; return W.most.getBoundingClientRect().top }), was = await most();
+    await t.p.waitForFunction(() => document.querySelector('#log .wfy [role=alert]')); await t.do(() => W.seen()); const by = await most() - was; t.must(Math.abs(by) <= 1, `what they read moves ${Math.round(by)} px`);
+    t.must(await t.do(() => { const d = document.querySelector('#log > .wfy'); return !d.querySelector('[inert]') && d.querySelector('[role=alert]').getBoundingClientRect().bottom <= d.getBoundingClientRect().bottom + 1 }), 'nobody sees that it went wrong');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
   // What a person asks for with a press in the list comes there a second later, and shows whole: the question of a thread that
   // may ask again, the next one after a yes, and the next choice after an answer. All above the list stays, and only for what
   // has no room under it all goes up, no further than that needs.
@@ -462,17 +476,39 @@ const cases = {
     t.must(sees && !sees.dead && sees.cut <= 1 && sees.out <= 1, `it does not show whole: ${JSON.stringify(sees)}`); t.must(Math.abs(by) <= 1 || (tall || kind === 'choice') && by < 0 && Math.abs(sees.out + 6) <= 1, `what stands above it moves ${Math.round(by)} px, ${JSON.stringify(sees)}`);
     await t.p.waitForTimeout(600); await t.p.mouse.click(...await middle(again)); await t.settle(6); t.must(await t.do(() => W.posts.length) === 2, 'it cannot be answered');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]]))),
-  // After such a press the question of another thread is still held, and who scrolled since then stays where they are.
+  // After such a press the question of another thread is still held. Who scrolled since reads something else, so then it holds
+  // for the thread that they pressed for too, and what they read stays.
   'held-asked-other': [async t => {
     await t.do(async () => {
       const at = Date.now(); W.kid(0, {}); W.kid(1, {}); W.kid(2, {state: 'idle'}); W.waits = {replies: true, held: [{session: 'w2', way: ['w2'], since: at, mark: 'one', missed: [{seq: 40, at, kind: 'ask', id: 'q9', tool: 'Bash', text: 'npm test'}]}]};
       W.steps(['showed', {}]); W.news.text(1); await W.seen(); W.end(); await W.seen(); W.comes = async id => { const n = +id.slice(1); W.waits = {replies: true, held: [], asks: [...W.waits.asks || [], {session: id, way: [id], event: {kind: 'ask', id: 'n' + n, seq: 50 + n, at, tool: 'Bash', text: 'npm publish', detail: 'command: npm publish\n'.repeat(5)}}]}; W.steps(['asked', {text: 'Bash: npm publish', asked: {session: id, id: 'n' + n, seq: 50 + n}}]); await W.seen() };
     });
+    const held = () => t.do(() => !!document.querySelector('#log > .wfy.fixed'));
     await t.up(40); await t.p.waitForTimeout(700); await t.p.mouse.click(...await t.do(() => W.middle(W.answers().find(b => b.textContent === 'Ask again')))); await t.p.waitForFunction(() => W.posts.length === 1); await t.do(async () => { W.waits.held = []; await W.seen(); W.mark() });
-    await t.do(() => W.comes('w1')); await t.still('another thread asks'); t.must(await t.do(() => !!document.querySelector('#log > .wfy.fixed')), 'the list does not keep its height for another thread');
-    await t.do(async () => { W.up(20); await W.frames(3); W.mark() }); const top = () => t.do(() => document.querySelector('#log > .wfy').getBoundingClientRect().top), was = await top(); await t.do(() => W.comes('w2'));
-    const by = await top() - was; t.must(Math.abs(by) <= 1, `who scrolled since goes along ${Math.round(by)} px`); t.must(await t.do(() => !document.querySelector('#log > .wfy.fixed, #log > .wfy [inert]')), 'what was asked for is cut off');
+    await t.do(() => W.comes('w1')); await t.still('another thread asks'); t.must(await held(), 'the list does not keep its height for another thread');
+    await t.do(async () => { W.news.text(); W.news.text(); await W.frames(3) }); await t.still('the coordinator writes'); await t.up(20); await t.do(() => W.comes('w2')); await t.still('who scrolled since gets the question'); t.must(await held(), 'the list does not keep its height for who scrolled');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
+  // Who pressed Approve and reads on: two texts come under the list, and they scroll up to those, with the list partly in sight.
+  ...Object.fromEntries([3, 30, 60].map(px => [`held-asked-scrolled-${px}`, [async t => {
+    await t.do(() => W.question('w2', 1)); await t.p.waitForTimeout(700); await t.p.mouse.click(...await t.do(() => W.middle(W.approve(2)))); await t.p.waitForFunction(() => W.posts.length === 1); await t.do(async () => { W.waits.asks = []; await W.seen(); W.news.text(); W.news.text(); await W.frames(4) });
+    await t.up(px); t.must(await t.do(() => document.querySelector('#log > .wfy').getBoundingClientRect().bottom > document.getElementById('log').getBoundingClientRect().top), 'the list is out of sight'); await t.do(() => W.question('w2', 2)); await t.still(`${px} px up, the next question`);
+    t.must(await t.do(() => /1 waits for you/.test(ses.below.bar.textContent) && !ses.below.bar.hidden), 'the bar does not tell of it');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]])),
+  // One press asks for one thing: the question after that, with the first one still open, is held like any other.
+  'held-asked-twice': [async t => {
+    await t.do(() => W.question('w2', 1)); await t.up(20); await t.p.waitForTimeout(700); await t.p.mouse.click(...await t.do(() => W.middle(W.approve(2)))); await t.p.waitForFunction(() => W.posts.length === 1); await t.do(async () => { W.waits.asks = []; await W.seen() });
+    await t.do(() => W.question('w2', 2)); t.must(await t.do(() => !document.querySelector('#log > .wfy.fixed') && !!W.approve(2)), 'the first one does not show'); await t.do(() => W.mark()); const top = () => t.do(() => document.querySelector('#log > .wfy').getBoundingClientRect().top), was = await top();
+    await t.do(() => W.question('w2', 3)); const by = await top() - was; await t.still('the second question'); t.must(Math.abs(by) <= 1, `the list moves ${Math.round(by)} px`); t.must(await t.do(() => !!document.querySelector('#log > .wfy.fixed')), 'the list does not keep its height');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
+  // At the end the list is only held on to until a newer text stands under it, or until a press in the tray or the message box.
+  ...Object.fromEntries(['text', 'tray', 'box'].map(what => [`held-asked-end-${what}`, [async t => {
+    await t.do(async () => { await W.question('w0', 1); await W.question('w1', 2); W.end(); await W.frames(3) }); await t.p.waitForTimeout(700); await t.do(() => W.approve(0).click()); await t.p.waitForFunction(() => W.posts.length === 1); await t.do(async () => { W.waits.asks.shift(); await W.seen() });
+    if (what !== 'box') await t.do(async () => { W.news.remark(); W.news.remark(); await W.frames(4); W.end(); await W.frames(3) });
+    const newest = () => t.do(() => [...document.querySelectorAll('#log > .a')].filter(e => e.checkVisibility()).at(-1).getBoundingClientRect().top), was = await newest();
+    if (what === 'box') await t.p.locator('.cmp textarea').click();
+    if (what === 'tray') { await t.p.locator('.now.below').click(); await t.p.waitForTimeout(700); await t.p.locator('#tray').getByRole('button', {name: 'Approve'}).click(); await t.p.waitForFunction(() => W.posts.length === 2) }
+    await t.do(async () => { W.waits.asks = []; await W.seen(); await W.frames(4) }); const by = await newest() - was, room = await t.do(() => ses.room); t.must(by >= -1, `the newest text jumps up ${Math.round(-by)} px, with ${room} px of empty room under it`);
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}]])),
   // What does not fit in a box that kept its height is out of reach too: for Tab and Enter, and for who hears the page.
   'held-keys': [async t => {
     await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.more(); await W.seen(); await W.calm(); W.posts = []; W.approve(0).focus() }); const seen = [];

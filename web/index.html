@@ -3082,7 +3082,7 @@ function belowNow() {
   }
   const list = listNow(), grew = !!list && list !== b.shown; b.shown = list;
   for (const x of all) if (x.li && !list?.contains(x.li)) drops(x, 'li');
-  const came = list && list === ses.expects?.box ? oldestFirst(open.filter(x => (!x.li || x.news) && expected(x))) : []; for (const x of all) x.news = false;
+  const came = list ? oldestFirst(open.filter(x => x.news || !x.li && list === ses.expects?.box && usesUp(x))) : []; for (const x of all) x.news = false;
   if (list) for (const x of oldestFirst(open.filter(x => !x.li))) list.rows.append(x.li = x.a.choice ? choiceBox(x, 'log') : x.a.held ? heldBox(x, 'askq') : askBox(x, 'askq'));
   // What stands in the list has no card beside it, unless a person wrote again before that came.
   let next = list; while ((next = next?.nextElementSibling) && !next.matches('.u'));
@@ -3160,14 +3160,16 @@ function missedLine(e, opened) {
   return el('div', {class: 'ln'}, b, box);
 }
 // expects keeps what a person asks for with a press in the list: what that thread, or that choice, brings there next is no
-// surprise, so it shows whole. That lasts until the list was out of sight, or until they press somewhere else.
+// surprise, so it shows whole. That counts once, and only until they scroll or press somewhere else. That a
+// press went wrong shows whole in any case, and then the text that takes most of the screen stays.
 function expects({a}) {
   const box = ses.pressed?.closest('#log > *'); if (!box) return;
-  if (ses.expects?.box !== box) ses.expects = {box, of: new Set}; ses.expects.left = false; ses.expects.of.add(a.session); if (a.choice) ses.expects.of.add('choice');
+  looked(); if (ses.expects?.box !== box) ses.expects = {box, of: new Set}; ses.expects.text = newestText(); ses.expects.of.add(a.session); if (a.choice) ses.expects.of.add('choice');
 }
-// awaits gives that list as long as they did not scroll since.
-const awaits = () => !ses.expects?.left && ses.expects?.box;
-const expected = ({a}) => ses.expects.of.has(a.session) || !!a.choice && ses.expects.of.has('choice');
+const usesUp = ({a}) => [a.session, a.choice && 'choice'].filter(k => ses.expects.of.delete(k)).length > 0;
+// awaits says that no text came since that press. Until then who is at the end holds on to the list.
+const newestText = () => [...document.querySelectorAll('#log > .a:not([hidden])')].at(-1), awaits = () => !!ses.expects && ses.expects.text === newestText();
+addEventListener('click', e => { if (ses?.expects && !ses.expects.box.contains(e.target) && !e.target.closest('dialog')) ses.expects = null }, true);
 // heldBox is the card of one thread, in the list or in the tray. The box of a reply stands under it, so
 // that what is typed stays when the card changes.
 function heldBox(x, cls) {
@@ -3178,7 +3180,7 @@ function heldBox(x, cls) {
     const mine = ses, at = document.activeElement, fills = () => { x.row?.fill(); x.li?.fill() };
     expects(x); x.sent = true; x.wrong = ''; fills();
     try { if (await repliesTo(mine, id, '', {goOn: x.a.held.mark})) x.over = {mine: true, pressed: how, at: Date.now()} }
-    catch (e) { x.wrong = e.status === 403 || e.status === 409 ? sentence(e.says) : e.message; x.news = true }
+    catch (e) { x.wrong = e.status === 403 || e.status === 409 ? sentence(e.says) : e.message; x.news = where === 'log' }
     x.sent = false; if (ses !== mine) return x.wrong && note(x.wrong);
     if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); // the last one
     moves(drawBelow); if (document.activeElement === document.body && !x.over) (at.isConnected ? at : body.querySelector('[data-k="go"]'))?.focus({preventScroll: true});
@@ -3289,7 +3291,7 @@ function choiceBox(x, where) {
     const mine = ses, off = on => d.querySelectorAll('.b').forEach(e => { e.disabled = on }), at = document.activeElement;
     const had = body.contains(at); expects(x); x.sent = true; x.wrong = null; drawn = ''; body.querySelector('[role=alert]')?.remove(); off(true);
     try { if (await answersChoice(x.of, x.a.choice.id, text)) x.over = {mine: true, text, at: Date.now()} }
-    catch (e) { const lost = !e.status || [408, 502, 503, 504].includes(e.status); x.unused = e.status === 409; x.wrong = {text: e.message, again: lost && e.told ? text : ''}; x.news = true }
+    catch (e) { const lost = !e.status || [408, 502, 503, 504].includes(e.status); x.unused = e.status === 409; x.wrong = {text: e.message, again: lost && e.told ? text : ''}; x.news = where === 'log' }
     x.sent = false; off(false); if (ses !== mine) return x.wrong && note(x.wrong.text);
     if (had && document.activeElement === document.body) (at.isConnected ? at : d).focus({preventScroll: true}); // a button that is off loses it
     if (where !== 'under') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); moves(drawBelow); lookBelow() } else { moves(drawUnder); lookUnder(true) }
@@ -3881,7 +3883,7 @@ const looked = (log = $('log')) => {
     // and who reads back gets the place again.
     const pulled = up && log.scrollHeight - now - log.clientHeight < 1, less = Math.max(0, ses.high - log.clientHeight); // the end from before the keyboard counts too
     if (pulled && !ses.along && ses.wideAt === log.clientWidth) { roomFor(log, ses.room + ses.put - now); log.scrollTop = ses.put }
-    else { if (!up) ses.along ||= pastEnd(log) + less >= -4; else if (!pulled) ses.along = false; if (ses.expects && !pulled) ses.expects.left = true; ses.put = now }
+    else { if (!up) ses.along ||= pastEnd(log) + less >= -4; else if (!pulled) ses.along = false; if (!pulled) ses.expects = null; ses.put = now }
   }
   if (ses.room && !ses.along) roomFor(log, Math.min(ses.room, pastEnd(log)));
   return ses.along;
@@ -3922,8 +3924,8 @@ function readsOn(log) {
 // What only a coordinator has can change its height between two texts: a card of a session, a question, the
 // list, a choice and a reply. For who reads back, such a box keeps the height that it had until it is out of
 // sight, until they are at the end again, or until they press a button in it. What comes in it because of such a press gives it its own height
-// too: ses.brings is that row, or the box itself. All above the box then stays, and the row comes in sight, but not if they
-// scrolled since. The lowest one in sight has nothing under it to move. Its buttons can move when it is freed, so that only happens inside moves.
+// too: ses.brings is that row, or the box itself. All above the box then stays, and the row comes in sight.
+// The lowest one in sight has nothing under it to move. Its buttons can move when it is freed, so that only happens inside moves.
 // Who pressed in it at the end stays there too while the row gets shorter: the room under it is for what comes.
 const BOXES = '.by:has(>.th), .askq, .told, .wfy, .cq';
 const readsNow = () => new Set(ses.keeping && !ses.goes ? ses.sight : []);
@@ -3952,18 +3954,18 @@ function keepsIt(f, how) {
   const along = goes(log), was = sightOf(log, along && how !== 'stay').filter(([e]) => how !== 'end' || e !== mine.task), wide = log.clientWidth, far = log.scrollHeight - log.scrollTop, owed = Math.min(0, pastEnd(log));
   mine.keeping = true; mine.goes = along && how !== 'stay'; mine.aim = how === 'stay' ? how : null; mine.became = null; mine.unfolds = false; let out;
   const sizes = mine.goes ? [] : mine.sight.slice(1).filter(d => d.matches(BOXES) && !mine.fixed.has(d)).map(d => [d, d.getBoundingClientRect().height, getComputedStyle(d).marginBottom]);
-  const tops = mine.sight.map(d => [d, d.getBoundingClientRect().top]); let own, box; mine.brings = null;
+  const tops = mine.sight.map(d => [d, d.getBoundingClientRect().top]); const {expects} = mine; let own, box; mine.brings = null;
   for (const d of mine.fixed) if (mine.goes || !inUse(d, log)) frees(d);
   try { out = f(); own = mine.brings; box = own?.closest('#log > *'); if (box && ses === mine) frees(box); if (ses === mine && !mine.unfolds) holdsBoxes(sizes); if (ses === mine) mine.fixed.forEach(cuts) } finally { mine.keeping = false }
   if (ses !== mine || !log.isConnected) return out;
-  const row = own !== box && own, aim = row ? 'stay' : mine.aim, top = e => e.getBoundingClientRect().top, now = ([e]) => e === mine.partial && mine.became || e, hold = box || along && awaits(), one = hold && tops.find(([d]) => d === hold) || was.find(x => now(x).isConnected && now(x).checkVisibility()), by = one ? top(now(one)) - one[1] : 0;
+  const row = own !== box && own, aim = row ? 'stay' : mine.aim, top = e => e.getBoundingClientRect().top, now = ([e]) => e === mine.partial && mine.became || e, one = expects && (box || along && awaits()) && tops.find(([d]) => d === expects.box) || was.find(x => now(x).isConnected && now(x).checkVisibility()), by = one ? top(now(one)) - one[1] : 0;
   if (aim?.isConnected) { roomFor(log, 0); log.scrollTop += top(aim) - top(log) - 8; mine.reads() }
   else if (along && !aim) toEnd(log, one && how !== 'end' && wide === log.clientWidth ? log.scrollTop + by : 0);
   else {
     const to = one ? log.scrollTop + by : how === 'end' ? log.scrollHeight - far : log.scrollTop;
     roomFor(log, 0); roomFor(log, to + log.clientHeight - log.scrollHeight); log.scrollTop = to; if (to - log.scrollTop > .5) log.scrollTop = Math.ceil(to); mine.put = log.scrollTop; // WebKit cuts to a whole px, and that adds up
     if (aim === 'stay') mine.along &&= pastEnd(log) >= owed - 4; // the box of the message can have grown right before this
-    if (row && awaits()) { const r = row.getBoundingClientRect(), b = log.getBoundingClientRect(), by = Math.min(r.bottom + 6 - b.bottom, r.top - b.top); if (by > 0) { log.scrollTop += by; mine.put = log.scrollTop } }
+    if (row && expects) { const r = row.getBoundingClientRect(), b = log.getBoundingClientRect(), by = Math.min(r.bottom + 6 - b.bottom, r.top - b.top); if (by > 0) { log.scrollTop += by; mine.put = log.scrollTop } }
   }
   return out;
 }
@@ -4081,7 +4083,7 @@ function openLog(id, of = '') {
     if (typing) { ses.reply.grow(); seeReply() } else if (along) toEnd(log, same ? was - (awaits() ? 0 : more) : 0); else if (!same) readsOn(log);
   }).observe(log, {box: 'border-box'});
   // What a press unfolds takes who was at the end away from it, so they do not go along until they are there again.
-  log.addEventListener('click', e => { const mine = ses; if (!mine) return; const b = e.target.closest('button, summary, a'); mine.pressed = b?.matches('.more') ? b.previousElementSibling : b; if (b && mine.expects && !mine.expects.box.contains(b)) mine.expects = null; const box = b?.closest('#log > .fixed');
+  log.addEventListener('click', e => { const mine = ses; if (!mine) return; const b = e.target.closest('button, summary, a'); mine.pressed = b?.matches('.more') ? b.previousElementSibling : b; const box = b?.closest('#log > .fixed');
     setTimeout(() => { if (box && ses === mine) { mine.pressed = b; keeps(() => { mine.brings = box }) } mine.pressed = null }) }, true); // after the press did what it does, and never before it
   const opens = () => { if (ses) ses.pressed = null; if (ses && ses.along && pastEnd(log) < -4) ses.along = false }; log.addEventListener('click', opens); log.addEventListener('toggle', opens, true);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
