@@ -133,9 +133,7 @@ func TestWhoOpensASite(t *testing.T) {
 	if _, on := k.sites("phone"); !slices.Equal(on, []string{k.pc}) {
 		t.Errorf("the page hears that it can on %q", on)
 	}
-	k.srv.desks.mu.Lock()
-	k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-	k.srv.desks.mu.Unlock()
+	k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive})
 	refused("while a session has the desktop", "pc", id, "zebra.example", http.StatusForbidden, errPrivateSeen.Error())
 	k.hello.Sites = false
 	k.links()
@@ -329,13 +327,6 @@ func TestARightThatGoesWhileASiteOpens(t *testing.T) {
 			}
 		}
 	}
-	desk := func(on bool) {
-		k.srv.desks.mu.Lock()
-		defer k.srv.desks.mu.Unlock()
-		if delete(k.srv.desks.all, "s"); on {
-			k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-		}
-	}
 	during("the app does not answer", "phone", false, func() {}, http.StatusGatewayTimeout, errSiteLost.Error())
 	during("the line is gone", "phone", false, func() { k.links() }, http.StatusGatewayTimeout, errSiteLost.Error())
 	k.order(wire.PrivateOnly)
@@ -346,8 +337,8 @@ func TestARightThatGoesWhileASiteOpens(t *testing.T) {
 		k.srv.sites.mu.Unlock()
 		k.sited(wire.PrivateSited{ID: ask, Shut: true}, http.StatusNoContent)
 	}, http.StatusGatewayTimeout, errSiteLost.Error())
-	during("a session takes the desktop", "pc", true, func() { desk(true) }, http.StatusForbidden, errSiteWho.Error())
-	desk(false)
+	during("a session takes the desktop", "pc", true, func() { k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive}) }, http.StatusForbidden, errSiteWho.Error())
+	k.srv.setDesk(k.pc, "s", wire.Desktop{})
 	during("a person shuts it", "phone", true, func() { k.says(map[string]any{"do": "shut", "thread": id}, 200) }, http.StatusConflict, "shut again")
 	if x, _ := k.reads(id, ""); slices.ContainsFunc(x.Steps, func(ev store.PrivateStep) bool { return ev.Kind == wire.PrivateSiteStep }) {
 		t.Error("the thread says that it was open")

@@ -100,6 +100,29 @@ func (s *session) stepsOf(t *Ended) bool {
 	return err == nil && int64(len(t.Steps)) == n
 }
 
+// writes reports whether a person wrote this. With a press they wrote nothing.
+func writes(ev wire.Event) bool { return fromPerson(ev) && ev.Pressed == "" }
+
+// Show stores that the list of what waits for the user stands here, once in each turn. It is only for a
+// turn in which a person wrote something, and else it says that it is not.
+func (s *Store) Show(id string) (evs []wire.Event, is bool, err error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, false, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	b := ses.now
+	if b == nil || !b.wrote && !slices.ContainsFunc(b.joined, func(j joined) bool { return writes(j.msg) }) {
+		return nil, false, nil
+	}
+	if b.showed {
+		return nil, true, nil
+	}
+	evs, err = ses.addLocked([]wire.Event{{Kind: wire.Showed}})
+	return evs, err == nil, err
+}
+
 // TurnOf gives the step with which the turn that goes on began, or 0.
 func (s *Store) TurnOf(id string) int64 {
 	ses, err := s.get(id)

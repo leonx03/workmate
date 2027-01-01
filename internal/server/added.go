@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -86,14 +85,9 @@ func (f *files) bring(device, by, name string, from io.Reader) (wire.File, error
 			os.Remove(path)
 		}
 	}()
-	in, err := os.Open(path)
-	if err != nil {
+	if x.Type, err = f.typeOf(x.ID); err != nil {
 		return x, err
 	}
-	head := make([]byte, 512)
-	n, _ := io.ReadFull(in, head)
-	in.Close()
-	x.Type = wire.ImageType(head[:n])
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	waiting := 0
@@ -123,6 +117,18 @@ func (f *files) bring(device, by, name string, from io.Reader) (wire.File, error
 	return x, nil
 }
 
+// typeOf looks at the first bytes of a file.
+func (f *files) typeOf(id string) (string, error) {
+	in, err := os.Open(filepath.Join(f.dir, id))
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(in, head)
+	return wire.ImageType(head[:n]), nil
+}
+
 func (f *files) wipe(ids []string) {
 	for _, id := range ids {
 		if err := os.Remove(filepath.Join(f.dir, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -133,25 +139,10 @@ func (f *files) wipe(ids []string) {
 
 // old removes what waited too long.
 func (f *files) old() {
+	f.oldParts()
 	if err := f.drop(func(x wire.File) bool { return x.Session == "" && time.Since(time.UnixMilli(x.At)) > waitTime }); err != nil {
 		log.Printf("storage: %v", err) // the next file or the next start tries again
 	}
-}
-
-// waiting returns the files that a device brought for a message.
-func (f *files) waiting(device string, ids []string) ([]wire.File, error) {
-	if len(ids) > wire.MostAdded {
-		return nil, errFile(fmt.Sprintf("too many files; at most %d in one message", wire.MostAdded))
-	}
-	var out []wire.File
-	for i, id := range ids {
-		x, ok := f.get(id)
-		if !ok || x.Session != "" || x.Device != device || slices.Contains(ids[:i], id) {
-			return nil, errNoFile
-		}
-		out = append(out, x)
-	}
-	return out, nil
 }
 
 // give puts files that wait with a session, all of them or none.
@@ -183,7 +174,7 @@ func (f *files) back(device string, all []wire.File) error {
 	list := slices.Clone(f.list)
 	for i, x := range list {
 		if slices.ContainsFunc(all, func(y wire.File) bool { return y.ID == x.ID }) {
-			list[i].Session, list[i].Device = "", device
+			list[i].Session, list[i].Device, list[i].At = "", device, time.Now().UnixMilli()
 		}
 	}
 	return f.save(list)
@@ -211,6 +202,7 @@ func (f *files) drop(rule func(wire.File) bool) error {
 	return nil
 }
 
+// addFile takes a file in one piece: from a browser beside agents, and from an older page.
 func (s *Server) addFile(w http.ResponseWriter, r *http.Request, c caller) {
 	if r.ContentLength > s.added.one {
 		http.Error(w, s.added.tooLarge().Error(), http.StatusRequestEntityTooLarge)
@@ -240,12 +232,12 @@ func (s *Server) addedFile(w http.ResponseWriter, r *http.Request, _ caller) {
 		http.Error(w, "this file is gone", http.StatusNotFound)
 		return
 	}
-	s.sendFrom(s.added, w, x)
+	s.sendFrom(s.added, w, r, x)
 }
 
 // sendFrom gives a file, always as a download: it may be a page. Only an image
 // that somebody added says what it is, so that the conversation can show it.
-func (s *Server) sendFrom(from *files, w http.ResponseWriter, x wire.File) {
+func (s *Server) sendFrom(from *files, w http.ResponseWriter, r *http.Request, x wire.File) {
 	f, err := os.Open(filepath.Join(from.dir, x.ID))
 	if err != nil {
 		http.Error(w, "this file is gone", http.StatusNotFound)
@@ -258,40 +250,46 @@ func (s *Server) sendFrom(from *files, w http.ResponseWriter, x wire.File) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", kind)
-	h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": x.Name}))
 	h.Set("Content-Security-Policy", "sandbox")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(fileTime))
-	io.Copy(w, f)
+	rc := http.NewResponseController(w)
+	http.ServeContent(w, r, "", time.Time{}, struct { // also a piece of it, for who goes on after a break
+		io.Reader
+		io.Seeker
+	}{&steady{Reader: f, more: func() { rc.SetWriteDeadline(time.Now().Add(quietTime)) }}, f})
 }
 
 // forMessage looks up what goes with a message. If it cannot go, it says why,
 // and writes that as the answer.
-func (s *Server) forMessage(w http.ResponseWriter, c caller, l *link, acc *wire.Account, model string, ids []string) ([]wire.File, bool) {
+// fresh are the files that are not with the session yet.
+func (s *Server) forMessage(w http.ResponseWriter, c caller, l *link, acc *wire.Account, model, session string, ids []string) (all, fresh []wire.File, ok bool) {
 	if len(ids) == 0 {
-		return nil, true
+		return nil, nil, true
 	}
-	list, err := s.added.waiting(c.id, ids)
-	if no := s.takes(l, acc, model, list); no != nil {
+	all, fresh, err := s.added.chosen(c, session, ids)
+	if no := s.takes(l, acc, model, all); no != nil {
 		refuse(w, no)
-		return nil, false
+		return nil, nil, false
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return nil, false
+		return nil, nil, false
 	}
-	return list, true
+	return all, fresh, true
 }
 
 // takes says why a computer or a model does not take these files, if that is so.
 func (s *Server) takes(l *link, acc *wire.Account, model string, list []wire.File) error {
 	s.mu.Lock()
-	takes := l.hello.Files
+	takes, anySize := l.hello.Files, l.hello.AnyFiles
 	s.mu.Unlock()
 	if !takes {
 		return refusal{http.StatusConflict, "Workmate on that computer is too old to take files; update it there first"}
+	}
+	if !anySize && (len(list) > wire.MostAdded || slices.ContainsFunc(list, func(x wire.File) bool { return x.Size > wire.MaxAdded })) {
+		return refusal{http.StatusConflict, fmt.Sprintf("Workmate on that computer is too old for files above %d MB, or for more than %d in one message; update it there first", wire.MaxAdded>>20, wire.MostAdded)}
 	}
 	image := slices.ContainsFunc(list, func(x wire.File) bool { return x.Type != "" })
 	i := slices.IndexFunc(acc.Models, func(m wire.Model) bool { return m.ID == model })
@@ -334,12 +332,54 @@ func (s *Server) giveFiles(w http.ResponseWriter, session string, list []wire.Fi
 	return err == nil
 }
 
-func (s *Server) dropFiles(list []wire.File) {
+// backFiles lets a device send files again that were for a message that was refused, without
+// bringing them anew.
+func (s *Server) backFiles(c caller, session string, list []wire.File) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	if err := s.added.back(c.id, s.unnamed(session, list)); err != nil {
+		log.Printf("storage: %v", err)
+	}
+	s.later(waitTime+time.Second, s.added.old)
+}
+
+func (s *Server) dropFiles(session string, list []wire.File) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	list = s.unnamed(session, list)
 	if err := s.added.drop(func(x wire.File) bool {
 		return slices.ContainsFunc(list, func(y wire.File) bool { return x.ID == y.ID })
 	}); err != nil {
 		log.Printf("storage: %v", err)
 	}
+}
+
+// unnamed are those files that no stored message of a session names. The same message can come
+// twice at once, and then the other one can have been stored with them. It is for who holds
+// s.choosing, under which messages with files are stored.
+func (s *Server) unnamed(session string, list []wire.File) []wire.File {
+	if len(list) == 0 {
+		return nil
+	}
+	list = slices.Clone(list)
+	err := s.store.Walk(session, func(ev wire.Event) {
+		list = slices.DeleteFunc(list, func(x wire.File) bool {
+			return slices.ContainsFunc(ev.Files, func(y wire.File) bool { return x.ID == y.ID })
+		})
+	})
+	if err != nil && !errors.Is(err, store.ErrUnknown) { // then they stay until the session goes
+		log.Printf("storage: %v", err)
+		return nil
+	}
+	return list
+}
+
+// has says whether all these files are still with a session.
+func (f *files) has(session string, list []wire.File) bool {
+	return !slices.ContainsFunc(list, func(x wire.File) bool {
+		now, ok := f.get(x.ID)
+		return !ok || now.Session != session
+	})
 }
 
 // inMessage leaves out what only the server needs to know.

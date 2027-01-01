@@ -33,6 +33,7 @@ type presses struct {
 
 	heardYet map[string][2]int64 // by its question, an answer from a phone that the agent may not have heard yet: the place of that, and of the question
 	void     map[int64]int64     // of those that it never heard; see Withdrawn
+	signs    []sign              // each message, and each answer of a person to a question; see counts
 }
 
 // addressed is a message, and what the row said before it that a message changes.
@@ -40,18 +41,58 @@ type addressed struct {
 	msg          wire.Event
 	aside, wrote bool
 	asker        string
-	alone        int
 	asked        int64
 	account      string
 	model        string
 	effort       string
 	auto, own    bool
 	context      *wire.Context
+
+	looked, anew, whole int64
+}
+
+// sign is a step that says whether a person is there: a message, or their answer to a question.
+type sign struct {
+	seq    int64
+	person bool
+}
+
+// counts takes such a step for the number of messages in a row that did not come from a person.
+func (s *session) counts(seq int64, person bool) {
+	s.signs = append(s.signs, sign{seq, person})
+	s.inARow()
+}
+
+// uncounts is for a step that counts for nothing any more: a message that no model gets, or an
+// answer that no agent heard.
+func (s *session) uncounts(seq int64) {
+	s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.seq == seq })
+	s.inARow()
+	s.unlifts(seq)
+}
+
+func (s *session) inARow() {
+	s.sum.Alone = 0
+	for _, x := range slices.Backward(s.signs) {
+		if x.person {
+			return
+		}
+		s.sum.Alone++
+	}
 }
 
 // turnsTo takes from a message whose work this is now, and which model does it.
 func (s *session) turnsTo(ev wire.Event) {
-	x := &s.sum
+	x, was := &s.sum, s.sum
+	defer func() {
+		if x.Asker != was.Asker || was.Aside && !x.Aside || was.Own && !x.Own {
+			s.whole = ev.Seq
+		}
+	}()
+	if ev.Pressed == wire.PressedTool { // the same work, by who did it
+		s.asked = ev.Seq
+		return
+	}
 	if ev.Cut == "" {
 		// A reply is a part of the work that goes on here, and gives a session that a
 		// person had taken over back to who led it.
@@ -59,7 +100,9 @@ func (s *session) turnsTo(ev wire.Event) {
 		x.Wrote = !ev.Reply() && (ev.From == "" || x.Wrote && !s.givesWork(ev))
 	}
 	if !x.Aside { // else the end of the work before it still has to be told
-		s.asked = ev.Seq
+		if s.asked = ev.Seq; ev.Cut == "" {
+			s.texts = nil
+		}
 	}
 	if (ev.Cut == "" || ev.Cut == wire.CutLimit) && ev.Account != x.Account {
 		x.Context = nil // the other one starts anew
@@ -75,13 +118,11 @@ func (s *session) turnsTo(ev wire.Event) {
 	if ev.Reply() {
 		// Only who is between this session and that coordinator hears of it. The coordinator
 		// can have given this work itself, and else it is who started the session.
-		if x.Alone = 0; x.Asker != ev.Via {
+		if x.Asker != ev.Via {
 			x.Asker = x.Parent
 		}
-	} else if x.Asker = ev.From; ev.From == "" {
-		x.Alone = 0
 	} else {
-		x.Alone++
+		x.Asker = ev.From
 	}
 	if x.Role != "" && (ev.From == "" || ev.ByWorkmate()) { // who leads answers to who started it, not to who else writes in it
 		x.Asker = x.Parent
@@ -96,7 +137,7 @@ func (s *session) keepsWhose(ev wire.Event) {
 		s.whose = nil
 	}
 	x := s.sum
-	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, x.Alone, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context})
+	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew, s.whole})
 }
 
 // asIfNever puts the row back as it was before a message that no model gets, with what the
@@ -106,17 +147,45 @@ func (s *session) asIfNever(seq int64) {
 	if i < 0 {
 		return
 	}
+	s.unlooks(seq)
+	s.uncounts(seq)
 	a, x, after, measured := s.whose[i], &s.sum, s.whose[i+1:], s.sum.Context
 	s.whose = slices.Clone(s.whose[:i])
-	x.Aside, x.Wrote, x.Asker, x.Alone, s.asked = a.aside, a.wrote, a.asker, a.alone, a.asked
+	x.Aside, x.Wrote, x.Asker, s.asked, s.whole = a.aside, a.wrote, a.asker, a.asked, a.whole
 	x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context = a.account, a.model, a.effort, a.auto, a.own, a.context
 	for _, b := range after {
 		s.keepsWhose(b.msg)
+		last := &s.whose[len(s.whose)-1]
+		last.looked, last.anew = b.looked, b.anew
 		s.turnsTo(b.msg)
 	}
 	if measured != nil { // that is newer
 		x.Context = measured
 	}
+}
+
+// unlooks is for a message that no agent got: what a person missed before it waits again, as if they
+// had not written it. What they did since then still counts.
+func (s *session) unlooks(seq int64) {
+	i := slices.IndexFunc(s.whose, func(a addressed) bool { return a.msg.Seq == seq })
+	if i < 0 {
+		return
+	}
+	s.whose = slices.Clone(s.whose)
+	a := s.whose[i]
+	back := func(looked, anew *int64) {
+		if *looked == seq {
+			*looked = a.looked
+		}
+		if *anew == seq {
+			*anew = a.anew
+		}
+	}
+	for j := range s.whose[i+1:] {
+		b := &s.whose[i+1+j]
+		back(&b.looked, &b.anew)
+	}
+	back(&s.looked, &s.anew)
 }
 
 // outlives reports whether a question can stay open after the end of its turn: only one of a
@@ -128,6 +197,7 @@ func (s *session) neverGot(seq int64) {
 		s.never = map[int64]bool{}
 	}
 	s.never[seq] = true
+	s.unhears(seq)
 }
 
 // Never gives the messages, by their place, that were stopped before a model got them. No later
@@ -258,9 +328,10 @@ func (s *session) isBack(msg, ev wire.Event) {
 			s.stops = map[int64]bool{}
 		}
 		s.neverGot(msg.Seq)
+		s.unlooks(msg.Seq)
 		s.reopens(msg.Seq, ev.Seq)
 		if s.stops[msg.Seq] = true; fromPerson(msg) {
-			s.addUndone(wire.Undone{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter})
+			s.addUndone(s.withoutPresses([]wire.Undone{{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter}})...)
 		}
 	}
 	s.drops(name)
@@ -294,7 +365,7 @@ func (s *session) rests() bool {
 	if s.sum.State != wire.Running || s.turns > 0 || s.alone != nil || s.sum.Parked || s.atWork() {
 		return false
 	}
-	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived { // the message waited behind it
+	if s.cut != nil && s.cut.atLimit && s.wait == nil && !s.sum.Archived && s.sum.Halter == "" { // the message waited behind it
 		s.wait = s.cut.at
 	}
 	if s.sum.State = wire.Idle; s.fell || s.wait != nil {
@@ -332,6 +403,7 @@ func (s *session) withdrawn(id string) {
 			s.void = map[int64]int64{}
 		}
 		s.void[x[0]] = x[1]
+		s.uncounts(x[0])
 		delete(s.heardYet, id)
 	}
 	for _, b := range []*begun{s.now, s.cut, s.last} {

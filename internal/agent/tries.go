@@ -42,7 +42,8 @@ type Tried struct {
 
 // tryKinds has the kind of each reason that quiet gives.
 var tryKinds = map[string]string{
-	notSummary: TrySummary, notTool: TryTool,
+	notSummary: TrySummary, notGiven: TrySummary, // that is the last part of one
+	notTool: TryTool,
 	notLook: TryQuestion, notBeside: TryQuestion, notWithin: TryQuestion, notAlike: TryQuestion, notWords: TryQuestion,
 	notSent: TryOther, notKind: TryOther, notBox: TryOther, notThere: TryOther, notReady: TryOther, notHeld: TryOther, notHalted: TryOther, notNamed: TryOther, notBack: TryOther,
 }

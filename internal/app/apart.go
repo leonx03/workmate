@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -231,6 +232,34 @@ func (a *App) apartHow() map[string]string {
 	return out
 }
 
+// apartFree gives the accounts whose commands go on by themselves in a session without a
+// linked folder, and that may ask for the desktop there.
+func (a *App) apartFree() (list []string) {
+	cfg, in := a.Config(), apartIn()
+	if in == "" || !cfg.Desk || len(cfg.apart()) == 0 {
+		return nil
+	}
+	w := work{Folder: filepath.Join(in, "new"), Place: wire.Direct, Apart: true}
+	w.now = a.ownBy(cfg, cfg.Folders, w)
+	f := rights.Around(w.now, w.Folder)
+	for _, id := range cfg.apart() {
+		if w.Account = id; a.free(w) && rights.Of(f, id).Desk == wire.Asks {
+			list = append(list, id)
+		}
+	}
+	return list
+}
+
+// apartNews connects again if that list is another one by now: the server hears it with a hello.
+func (a *App) apartNews(was []string) {
+	if slices.Equal(was, a.apartFree()) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.relink()
+}
+
 // staysHere reports whether something that a session works on stays away from GitHub.
 func (a *App) staysHere(w work) bool { return stays(a.rules(w), w) }
 
@@ -262,8 +291,11 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 // own: see ownPlace. A command goes by the rights, as in a linked folder. With a
 // linked folder around those two that would not do, because then a search in that folder
 // goes by what the agent heard: see untold.
-func (a *App) toldClosed(w work) []string {
-	out := a.hiddenFrom(a.rules(w), w)
+func (a *App) toldClosed(w work) []string { return a.toldClosedBy(a.rules(w), w) }
+
+// toldClosedBy is that with other rules.
+func (a *App) toldClosedBy(list []wire.Folder, w work) []string {
+	out := a.hiddenFrom(list, w)
 	if !w.Apart {
 		return append(out, a.closedIn(w.Folder)...)
 	}
@@ -448,9 +480,11 @@ func (a *App) dropOwn(session string, w work) {
 	if err != nil || w.Folder != folder || a.plainOwn(folder) != nil {
 		return
 	}
-	if dir, err := takenAt(folder, session); err == nil {
-		os.Remove(dir)
-		os.Remove(filepath.Dir(dir))
+	if mark, err := markIn(folder, false); err == nil {
+		name, _ := ownBranch(session)
+		mark.Remove(name + sharedExt)
+		mark.Close()
+		os.Remove(filepath.Join(folder, git.Dir))
 	}
 	if err := os.Remove(folder); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("the folder of a deleted session stays, because there is something in it: %v", err)
@@ -485,7 +519,7 @@ func (a *App) ofAnother(path, linked string) error {
 
 // apartTools are those of Workmate that do not need a linked folder. A new tool is not
 // one of them by itself.
-var apartTools = []string{"show_setup", "read_outside", "read_note", computerTool.Name, deskTool.Name, adminTool.Name}
+var apartTools = []string{"show_setup", "read_outside", "read_note", keeping.Name, computerTool.Name, deskTool.Name, adminTool.Name}
 
 func noTool(tool string) string {
 	switch tool {

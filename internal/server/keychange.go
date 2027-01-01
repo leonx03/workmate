@@ -326,11 +326,11 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 	defer s.reports.Unlock()
 	defer s.pushHeard()
 	me, err := s.store.Session(q.Session)
-	if err != nil || me.Computer != c.id || me.Role == "" || me.Archived || me.Halter == wire.Coordinator {
+	if err != nil || me.Computer != c.id || me.Role == "" || me.Next != "" || me.Archived || me.Halter == wire.Coordinator {
 		never()
 		return
 	}
-	if me.Alone >= maxAlone { // it hears it once a person wrote something there
+	if me.Alone >= maxAlone || me.Halter != "" { // it hears it once a person wrote something there
 		http.Error(w, "this session does not hear it before the user writes in it", http.StatusConflict)
 		return
 	}

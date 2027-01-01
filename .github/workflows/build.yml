@@ -92,6 +92,13 @@ jobs:
           ls -A "$RUNNER_TEMP/alone"
           grep -q usable alone.txt
           test -f "$RUNNER_TEMP/alone/config.json" && test ! -e "$RUNNER_TEMP/alone/network"
+      - name: What other programs call in it
+        if: needs.green.outputs.run == ''
+        # The app is built without the lookup of these methods, see drop_methods in check/build.sh.
+        run: |
+          go test -c -tags "check,$(cat cmd/workmate/tags)" -o "$RUNNER_TEMP/others.test" ./check
+          WORKMATE_TEST_APP=$PWD/bin/workmate timeout 180 xvfb-run -a dbus-run-session "$RUNNER_TEMP/others.test" -test.run '^TestWhatOthersCall$' -test.v | tee others.txt
+          grep -q -- '--- PASS: TestWhatOthersCall' others.txt
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,6 +197,12 @@ jobs:
         # That is short, so it needs no part of its own, and once is enough.
         if: strategy.job-index == 0
         run: NODE_PATH=$(npm root -g) node check/sound.js
+      - name: Scroll
+        # What somebody reads never moves. That differs between browsers, so this one looks in WebKit too.
+        if: strategy.job-index == 0
+        run: |
+          npx playwright install --with-deps webkit
+          NODE_PATH=$(npm root -g) node check/scroll.js
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "look-${{ matrix.part }}", path: look/, if-no-files-found: ignore}
@@ -288,14 +301,15 @@ jobs:
   windows-test:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
-    # The tests of internal/app wait and start programs a lot, one after another.
-    # So all tests are dealt out over these parts, by a rule that a new test
-    # follows by itself. For one part more, add a number here.
+    # The tests of internal/app wait and start programs a lot. So all tests are dealt out
+    # over these parts, by the time that they took before, and a new test is in one of them by
+    # itself. check/part has a limit for each round of them, and says what hangs. For one part
+    # more, add a number here.
     name: windows-test (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -404,10 +418,18 @@ jobs:
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.
         if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+        env: {WORKMATE_TEST_DESKTOP: 1, WORKMATE_TEST_INSTALL: 1, WORKMATE_TEST_BUILT: "${{ github.workspace }}\\bin", WORKMATE_TEST_NEXT: "${{ runner.temp }}\\release"}
         shell: bash
         run: |
-          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
-          go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk 2>&1 | tee desktop.txt
+          # These use the real mouse, keyboard and screen, so elsewhere they skip. Here they may not.
+          for name in TestWindowsPerson TestWindowsSign TestWindowsHands; do grep -q -- "--- PASS: $name " desktop.txt; done
+          go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check 2>&1 | tee both.txt
+          # For both kinds of yes: DeskDive, and the mouse and keyboard of Workmate itself.
+          for kind in one_program the_computer; do grep -q -- "--- PASS: TestDesk/a_yes_for_$kind " both.txt; done
+          # And the program that people download, in which a step waits for a yes.
+          go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealDesk$' -v ./cmd/workmate 2>&1 | tee real.txt
+          grep -q -- '--- PASS: TestRealDesk ' real.txt
   windows-through:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}

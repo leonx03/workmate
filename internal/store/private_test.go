@@ -25,6 +25,7 @@ import (
 	"github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/seal"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // aboutOne has a word of its own in each field, and so do the steps of someSteps.
@@ -1352,7 +1353,7 @@ func TestTheKeysCanBeElsewhere(t *testing.T) {
 	id := addPrivate(t, p)
 	p.Close()
 	for name := range onDisk(t, dir) {
-		if strings.Contains(name, "keys") || strings.HasSuffix(name, nowExt) {
+		if wordtest.In(name, "keys") || strings.HasSuffix(name, nowExt) {
 			t.Errorf("%s is with the text", name)
 		}
 	}

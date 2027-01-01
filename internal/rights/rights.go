@@ -46,8 +46,9 @@ func plain(path string) (p string, ok bool) {
 		return "", false
 	}
 	p = strings.TrimRight(p, "/")
-	for _, part := range strings.Split(p, "/") {
-		if part == "." || part == ".." {
+	for rest, more := p, true; more; { // without a list of the parts: this is asked very often
+		var part string
+		if part, rest, more = strings.Cut(rest, "/"); part == "." || part == ".." {
 			return "", false
 		}
 	}
@@ -698,12 +699,18 @@ func Shut(list []wire.Folder, path string, s Setting) []wire.Folder {
 	if Find(list, path) != nil {
 		return list
 	}
+	return ownRules(list, path, s, true)
+}
+
+// ownRules adds rules for a folder that say the same as those of the folder around it, but that it can be
+// kept away from GitHub.
+func ownRules(list []wire.Folder, path string, s Setting, shut bool) []wire.Folder {
 	up := Around(list, path)
 	if up == nil {
 		return list
 	}
 	f := Clone([]wire.Folder{*up})[0]
-	f.Path, f.Root, f.Local, f.LocalAround, f.Repos, f.Set = path, false, true, false, nil, nil
+	f.Path, f.Root, f.Local, f.LocalAround, f.Repos, f.Set = path, false, shut || up.Local, !shut && up.Local && up.OnlyFor == "", nil, nil
 	delete(f.Always, "") // that counts in every folder already
 	around := up.Path
 	list = append(list, f)

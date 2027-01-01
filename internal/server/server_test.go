@@ -33,8 +33,10 @@ type net struct {
 }
 
 // The test network believes the header X-Peer. The real one asks Tailscale.
-func newNet(t testing.TB) *net {
-	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(h string) bool { return h == "workmate" },
+func newNet(t testing.TB) *net { return newNetIn(t, t.TempDir()) }
+
+func newNetIn(t testing.TB, dir string) *net {
+	srv, err := New(Options{Dir: dir, HostOK: func(h string) bool { return h == "workmate" },
 		Identify: func(r *http.Request) (wire.Peer, error) {
 			id := r.Header.Get("X-Peer")
 			return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -89,14 +91,30 @@ func (n *net) join(peer, key string) string {
 	return ""
 }
 
-// connect links a computer and waits until it is on.
+// connect links a computer and waits until it is on: the server has gone through the sessions
+// that were there. Its first line comes before that, and a session made in between gets its
+// message too, before what the test sends.
 func (n *net) connect(peer, key string, h wire.Hello) (commands *bufio.Reader, cut func()) {
+	n.t.Helper()
+	n.srv.mu.Lock()
+	before := maps.Clone(n.srv.computers)
+	n.srv.mu.Unlock()
 	b, _ := json.Marshal(h)
 	ctx, cancel := context.WithCancel(n.t.Context())
 	resp := n.request(ctx, peer, key, "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), nil)
 	if resp.StatusCode != 200 {
 		n.t.Fatal(resp.Status)
 	}
+	n.until("the link of "+peer+" is open", func() bool {
+		n.srv.mu.Lock()
+		defer n.srv.mu.Unlock()
+		for id, l := range n.srv.computers {
+			if l != before[id] && l.open.Load() {
+				return true
+			}
+		}
+		return false
+	})
 	return bufio.NewReader(resp.Body), cancel
 }
 
@@ -138,7 +156,9 @@ func TestOnlyLinkedDevices(t *testing.T) {
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/sessions/x/memory"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}, {"GET", "/api/repos"},
-		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"}}
+		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"},
+		{"GET", "/api/tools"}, {"POST", "/api/tools"}, {"POST", "/api/tools/finish"}, {"POST", "/api/tools/x"}, {"DELETE", "/api/tools/x"}, {"POST", "/api/tools/x/ended"}, {"POST", "/api/tools/x/begin"}, {"POST", "/api/tools/x/same"}, {"POST", "/api/tools/x/try"},
+		{"GET", "/api/app/tools"}, {"POST", "/api/app/tools/calls"}, {"GET", "/api/app/tools/calls/x"}, {"DELETE", "/api/app/tools/calls/x"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {
 			if got := n.do("stranger", key, p.method, p.path, nil); got != 403 {
@@ -454,7 +474,7 @@ func TestNothingIsAtWorkAfterRestart(t *testing.T) {
 	cut()
 	_, cut = n.connect("pc", "key", hello)
 	defer cut()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(10 * time.Millisecond) {
 		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed {
 			break
 		} else if time.Now().After(end) {
@@ -618,9 +638,15 @@ func TestAStepOfANewerAppIsKept(t *testing.T) {
 	}
 }
 
+// inTime is how long a test waits for what has to come. A wait ends as soon as that is there, so
+// this only counts on a slow computer, and for a test that fails. It is less than a minute,
+// because after that the server looks again by itself, and a test has to notice that something
+// did not go at once.
+const inTime = 30 * time.Second
+
 func (n *net) until(what string, ok func() bool) {
 	n.t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			n.t.Fatal("waited in vain: " + what)
 		}
@@ -699,7 +725,7 @@ func TestAStopIsKept(t *testing.T) {
 	hello.Live = nil
 	_, cut = n.connect("pc", "key", hello)
 	defer cut()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(10 * time.Millisecond) {
 		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed && !s.Cut {
 			break
 		} else if time.Now().After(end) {
@@ -880,6 +906,74 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 	}
 }
 
+// A page gets a list of steps that became one line with the message that did that: when it reads back,
+// and live with the step that begins the turn. Nothing is there any more once that list goes on.
+func TestAnOldListComesWithItsMessage(t *testing.T) {
+	n, pc := supervisorNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	keep := func(list ...wire.Task) {
+		t.Helper()
+		if _, why := n.ask(wire.SupervisorAsk{Session: id, Do: "tasks", Tasks: list}); why != "" {
+			t.Fatal(why)
+		}
+	}
+	takes := func(ok bool) {
+		t.Helper()
+		for _, p := range n.srv.store.Pending(id) {
+			n.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(p), OK: ok})
+		}
+	}
+	says := func(text string) int64 {
+		t.Helper()
+		if code := n.do("phone", "", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text, "account": "c", "model": "big"}); code >= 300 {
+			t.Fatal(code)
+		}
+		return n.last(id).Seq
+	}
+	reads := func(query string) map[int64]*wire.ShutList {
+		t.Helper()
+		resp := n.request(t.Context(), "phone", "", "GET", "/api/sessions/"+id+"/events"+query, nil)
+		defer resp.Body.Close()
+		var got struct{ Events []wire.Event }
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		out := map[int64]*wire.ShutList{}
+		for _, ev := range got.Events {
+			if ev.Closes != nil {
+				out[ev.Seq] = ev.Closes
+			}
+		}
+		return out
+	}
+	takes(true)
+	keep(wire.Task{Text: "one", State: "done", Note: "it is blue"}, wire.Task{Text: "two", State: "busy"})
+	list := *n.session(id).List
+	n.happen(id, wire.Event{Kind: wire.Text, Text: "I stop here.", Closes: &wire.ShutList{ID: 1}}, wire.Event{Kind: wire.Done})
+	first := says("and now this")
+	if got := reads(""); len(got) != 0 {
+		t.Errorf("before its turn: %+v", got)
+	}
+	takes(true)
+	began := n.last(id)
+	want := &wire.ShutList{ID: list.ID, Tasks: []wire.Task{{Text: "one", State: "done", Note: "it is blue"}, {Text: "two", State: "busy"}}}
+	for _, query := range []string{"", "?own=1", fmt.Sprintf("?before=%d", first+1)} {
+		if got := reads(query); !reflect.DeepEqual(got, map[int64]*wire.ShutList{first: want}) {
+			t.Errorf("read back with %q: %+v", query, got)
+		}
+	}
+	if got := n.srv.forPage(id, []wire.Event{began}); len(got) != 1 || !reflect.DeepEqual(got[0].Closes, want) {
+		t.Errorf("live: %+v", got)
+	}
+	if x := n.session(id); x.List == nil || !x.List.Shut || len(x.Tasks) != 2 {
+		t.Errorf("the row: %+v %+v", x.List, x.Tasks)
+	}
+	keep(wire.Task{Text: "one", State: "done"}, wire.Task{Text: "two", State: "done"})
+	if got := reads(""); len(got) != 0 || n.session(id).List.Shut {
+		t.Errorf("it went on: %+v", got)
+	}
+}
+
 // all gives what is in a folder, by name.
 func all(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -974,7 +1068,7 @@ func TestAClosedServerIsDone(t *testing.T) {
 	r := httptest.NewRequest("GET", "/api/live", nil)
 	r.Header.Set("X-Peer", "phone")
 	go func() { d.srv.ServeHTTP(httptest.NewRecorder(), r); close(ended) }()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); ; time.Sleep(time.Millisecond) {
 		d.srv.mu.Lock()
 		n := len(d.srv.watchers)
 		d.srv.mu.Unlock()

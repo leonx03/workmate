@@ -212,7 +212,7 @@ func TestWhatIsBehindARefusedMessageKeepsItsOrder(t *testing.T) {
 			ok(t, os.WriteFile(filepath.Join(k.dir, "heard.goes"), nil, 0o600))
 			select {
 			case <-done:
-			case <-time.After(10 * time.Second):
+			case <-time.After(inTime):
 				t.Fatal("nothing was given back")
 			}
 			eventually(t, "the fourth is answered", func() bool { return k.times("four") == 1 })

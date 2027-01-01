@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/leonx03/workmate/internal/admin"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/store"
 )
@@ -66,6 +67,14 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 		f, err := ready.Of(w)
 		if err != nil {
 			return nil, err
+		}
+		if o.release == "" && w == helperOf(o.fresh) { // else the button would only fail
+			app, err := os.ReadFile(o.fresh)
+			if err != nil {
+				return nil, err
+			} else if err := belongs(app, f.Sum); err != nil && !errors.Is(err, admin.ErrNoMark) {
+				return nil, err
+			}
 		}
 		x.Files = append(x.Files, f)
 	}

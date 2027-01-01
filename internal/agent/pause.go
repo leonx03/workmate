@@ -432,7 +432,8 @@ func (r *run) keepAsks() (list []string) {
 
 // carry carries out a tool of Workmate, beside all else because it may have to wait for
 // a person. What say makes of the outcome goes to the agent. One whose question is open
-// already only begins once a person said yes to that; see give and starts.
+// already only begins once a person said yes to that; see give and starts. A subagent does not keep the
+// list of steps, because it would replace that of its session.
 func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply) any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -442,9 +443,13 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 	}
 	y := &r.under[i]
 	y.tool, y.what = tool, tool+" "+string(input)
+	s := r.pause.steps[stepOf(x.line)]
+	refused := tool == keepsList && s != nil && (s.outer != "" || s.helper != "")
 	y.begin = func(no *Reply) {
 		go func() {
-			if no == nil {
+			if no == nil && refused {
+				no = &Reply{Text: "Only the main agent keeps the list."}
+			} else if no == nil {
 				got := r.host.Call(r.session, stepOf(x.line), tool, input)
 				no = &got
 			}
@@ -884,8 +889,8 @@ func (r *run) givesBack(tell func()) {
 	}()
 }
 
-// itself is told that the agent begins to answer. Without a message that is a
-// turn of its own, because something in the background ended.
+// itself is told that the agent begins to answer, whatever kind of agent it is. Without a message
+// that is a turn of its own, because something in the background ended.
 func (r *run) itself() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1086,6 +1091,9 @@ func (r *run) programs() (map[int]bool, bool) {
 
 const ownTools = "mcp__workmate__"
 
+// keepsList is the tool of Workmate for the list of steps of a session.
+const keepsList = "keep_tasks"
+
 // starts reports whether a tool begins long work.
 func starts(tool string, input json.RawMessage) bool {
 	var in struct {
@@ -1098,6 +1106,10 @@ func starts(tool string, input json.RawMessage) bool {
 // hook is asked before each tool. It keeps where a command will run, and lets the
 // tool go on to the question whether it may, unless there is an update.
 func (c *claude) hook(l line, emit func(wire.Event)) {
+	if l.Request.Hook == afterSummary {
+		c.shortened(l)
+		return
+	}
 	r, id := c.r, l.Request.ToolID
 	var in struct {
 		Dir   string          `json:"cwd"`

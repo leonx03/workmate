@@ -1,19 +1,45 @@
 package replace
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/admin"
 	"github.com/leonx03/workmate/internal/ready"
 )
 
 func (p *place) helper(app, text string) {
 	p.t.Helper()
 	if err := os.WriteFile(helperOf(app), []byte(text), 0o700); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// builds is a build of the app with its helper beside it, as check/build.sh makes them.
+func (p *place) builds(app, helper string) {
+	p.t.Helper()
+	p.names(app, helper)
+	p.helper(app, helper)
+}
+
+// names lets an app say that this helper belongs to it.
+func (p *place) names(app, helper string) {
+	p.t.Helper()
+	b, err := os.ReadFile(app)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	at := bytes.LastIndex(b, []byte(tail))
+	syscall.ForkLock.RLock() // see stand
+	err = os.WriteFile(app, slices.Concat(b[:at], []byte(admin.MarkOf([]byte(helper))), b[at:]), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		p.t.Fatal(err)
 	}
 }
@@ -45,7 +71,7 @@ func TestTheHelperComesAlong(t *testing.T) {
 				p.helper(p.app, c.was)
 			}
 			if c.comes != "" {
-				p.helper(p.fresh, c.comes)
+				p.builds(p.fresh, c.comes)
 			}
 			p.update(map[string]int{"new": exitDone, "ends": exitBack}[c.role], p.appArgs()...)
 			p.helps(c.want)
@@ -59,9 +85,12 @@ func TestTheHelperAfterACut(t *testing.T) {
 	p := newPlace(t, "new")
 	p.open()
 	p.helper(p.app, "helper 1")
-	p.helper(p.fresh, "helper 2")
+	p.builds(p.fresh, "helper 2")
 	r := &runner{o: options{app: p.app, fresh: p.fresh}, t: usual, dir: p.set, out: &strings.Builder{}}
 	r.st.Place = p.app
+	if err := r.lay(p.fresh); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.layHelper(); err != nil {
 		t.Fatal(err)
 	}
@@ -87,16 +116,76 @@ func TestAHelperThatChangedIsNotPutThere(t *testing.T) {
 		p.open()
 		p.helper(p.app, "helper 1")
 		if had != "" {
-			p.helper(p.fresh, had)
+			p.builds(p.fresh, had)
 		}
 		p.update(exitDone, append(p.appArgs(), "-ready")...)
 		x := p.offer()
 		p.helper(p.fresh, "something else")
-		p.update(exitCannot, "-go", x.ID)
+		if had != "" {
+			p.presses(exitCannot, x.ID)
+		} else { // only seen once it is laid ready
+			p.presses(exitDone, x.ID)
+			p.ends(outcomeNothing)
+		}
 		p.helps("helper 1")
 		if roleOf(p.app) != "old" {
 			t.Errorf("the app in %s was replaced", filepath.Base(p.app))
 		}
+	}
+}
+
+// By hand too, only the helper that the new app names comes along. With another one
+// nothing begins, and nothing is put ready.
+func TestTheHelperHasToMatchTheApp(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"by hand", "ready"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			p := newPlace(t, "new")
+			p.open()
+			p.helper(p.app, "helper 1")
+			p.names(p.fresh, "helper 2")
+			p.helper(p.fresh, "something else")
+			args := p.appArgs()
+			if how == "ready" {
+				args = append(args, "-ready")
+			}
+			if out := p.update(exitCannot, args...); !strings.Contains(out, "does not belong to it") {
+				t.Errorf("it says %s", out)
+			}
+			p.helps("helper 1")
+			if roleOf(p.app) != "old" {
+				t.Error("the app was replaced")
+			}
+			if x, err := ready.Read(p.set); err != nil || x != nil {
+				t.Errorf("ready is %+v: %v", x, err)
+			}
+		})
+	}
+}
+
+// A build that names no helper is an update as before, but the one beside it stays there.
+func TestAnAppThatNamesNoHelper(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"by hand", "ready"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			p := newPlace(t, "new")
+			p.open()
+			p.helper(p.app, "helper 1")
+			p.helper(p.fresh, "helper 2")
+			if how == "ready" {
+				p.update(exitDone, append(p.appArgs(), "-ready")...)
+				p.presses(exitDone, p.offer().ID)
+				p.ends(outcomeNew)
+			} else if out := p.update(exitDone, p.appArgs()...); !strings.Contains(out, "does not come along") {
+				t.Errorf("it does not say so: %s", out)
+			}
+			p.helps("helper 1")
+			if roleOf(p.app) != "new" {
+				t.Error("the app was not replaced")
+			}
+		})
 	}
 }
 

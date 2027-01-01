@@ -70,6 +70,14 @@ type Config struct {
 	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
 	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
 
+	// ByPhone are the folders that a person made or renamed on a phone, with the tools for which the
+	// window said yes since, and the sign-in then; see madeByPhone. An older version drops it.
+	ByPhone map[string]map[string]int `json:"byPhone,omitempty"`
+
+	// Updates is whether the app looks for a release: see updatesOff. An older version drops
+	// it, and then the app looks.
+	Updates string `json:"updates,omitempty"`
+
 	// Local models that may work privately. An older version drops them, and then all are off. See privatesAfter.
 	Privates privateModels `json:"privates,omitempty"`
 }
@@ -110,6 +118,7 @@ type App struct {
 	journal journal
 	relink  context.CancelFunc
 	line    *downlink            // the last one from the server
+	addrsAt []string             // the addresses of this computer that the server knows
 	taken   map[string]bool      // commands that were carried out
 	gave    map[string]*downlink // by session, the line on which messages were given back; see App.dropped
 	held    held
@@ -139,27 +148,42 @@ type App struct {
 	fars    fars
 	files   noteFiles
 	desks   desks
-	aims    aims
-	clicks  clicks
-	runs    runs
-	update  updating
-	lands   landings
-	homes   homes
-	tries   tries
-	through through
-	vaults  vaults
-	keys    keychanges
-	orders  privateOrders
-	outs    privateOuts
-	yeses   yeses
-	threads privateThreads
-	ends    privateEnds
-	moves   shifts
-	widths  atomic.Int64 // how often wide looked at the disk, for tests
+
+	wideThere    atomic.Bool  // the server knows wire.ThisComputer
+	toolRules    atomic.Int64 // the number of the rules of tools that it knows, or 0
+	tellingTools sync.Mutex
+	toolsTold    string // the half that the server has, under that lock
+	toolLists    toolLists
+	toolCards    toolCards
+	yesHere      toolsHere
+	toolSigns    toolSigning
+	aims         aims
+	clicks       clicks
+	halts        halts
+	runs         runs
+	update       updating
+	lands        landings
+	homes        homes
+	tries        tries
+	through      through
+	vaults       vaults
+	keys         keychanges
+	orders       privateOrders
+	outs         privateOuts
+	yeses        yeses
+	threads      privateThreads
+	ends         privateEnds
+	moves        shifts
+	widths       atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
+	releases releases
+
+	adding  sync.Map                         // folders with files that come in, or are on their way to a sandbox
+	diskOf  func(string) (store.Disk, error) // for tests; nil is the system
+	brought func()                           // for tests: the files of a message are in their place
 }
 
 // States of the connection.
@@ -190,10 +214,11 @@ func Open(opt Options) (*App, error) {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
 	if opt.Admin == nil {
-		opt.Admin = realAdmin{}
+		opt.Admin = realAdmin{opt.Dir}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
+	a.releases.open()
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
@@ -282,6 +307,7 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	a.yesHere.path = filepath.Join(opt.Dir, "toolbox.json")
 	if err := a.works.open(filepath.Join(opt.Dir, "work.json")); err != nil {
 		return nil, err
 	}
@@ -303,6 +329,7 @@ func Open(opt Options) (*App, error) {
 		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
 	}
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
+	a.halts.path = filepath.Join(opt.Dir, "halts.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
@@ -310,6 +337,7 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
+	opt.Agent.GiveBack = a.askedAgain
 	opt.Agent.Reach, opt.Agent.Read, opt.Agent.Back = a.reaches, a.isRead, a.isBack
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
@@ -374,7 +402,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
-	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders)
+	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders, a.settingOf(a.cfg))
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
 	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {
@@ -448,6 +476,7 @@ func (a *App) Run(ctx context.Context) {
 	a.journal.write("start " + a.opt.Version)
 	defer a.journal.write("stop")
 	a.opt.Agent.Sweep()
+	a.dropHalves()
 	wg.Go(a.tidyHolder)
 	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
@@ -486,6 +515,8 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
+	wg.Go(func() { a.watchReleases(ctx) })
+	wg.Go(func() { a.watchCutOff(ctx) })
 	wg.Go(func() { a.watchAdmin(ctx) })
 	if wire.KeyChangesOpen() && a.hasKeeper() {
 		wg.Go(func() { a.watchKeys(ctx) })
@@ -520,6 +551,7 @@ func (a *App) Run(ctx context.Context) {
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()
 	wg.Wait()
+	a.works.pending.Wait() // a look at an account that ended just now can have something to keep
 	a.endClones()
 	a.dropVPN()
 	a.closeHome() // last, because all of that can still tell it something
@@ -564,6 +596,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		Private  bool
 		Privates bool
 		Sites    bool
+		Wide     bool  // it knows wire.ThisComputer
+		Tools    int   // the rules of tools that it knows
+		Since    int64 // when this computer was linked
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -575,8 +610,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		a.setLink(Waiting)
 		return errNotApproved
 	}
+	a.wideThere.Store(me.Wide)
+	a.toolRules.Store(int64(me.Tools))
 	a.comes.mu.Lock()
-	a.comes.own = me.ID
+	a.comes.own, a.comes.since = me.ID, me.Since
 	a.comes.mu.Unlock()
 
 	// What happened before must be told before saying what runs now. A turn can
@@ -589,17 +626,21 @@ func (a *App) connect(life, ctx context.Context) error {
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks, hello.Files = a.moves.told(cfg.Folders), cfg.Cut, true, true
+	hello.Rights, hello.Cut, hello.Looks, hello.Files, hello.AnyFiles = a.moves.told(cfg.Folders), cfg.Cut, true, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
+	hello.Uses = a.deskUses()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
+	hello.Gets, hello.Renames, hello.Moves, hello.Private, hello.Joins = true, true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
 	hello.Takes, hello.Sites = hello.Orders, hello.Orders
+	hello.Again = a.opt.Agent.GiveBack != nil
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
-	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
+	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart(), Free: a.apartFree()}
+	hello.Tools = wire.ToolRules
+	hello.Wide = a.opt.Desk.Here() && !a.opt.Desk.Elevated()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -624,7 +665,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	on := &downlink{from: resp.Body, came: func() { quiet.Reset(lineGone) }}
 	a.mu.Lock()
-	on.anew, a.line = a.relink, on
+	on.anew, a.line, a.addrsAt = a.relink, on, hello.Addrs
 	a.mu.Unlock()
 	a.setLink(Linked)
 	if !me.Sites { // it does not say after this connection what may be open
@@ -640,7 +681,8 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
-	a.deskBack()
+	go a.anewTools(life)
+	a.deskBack(hello.Uses)
 	if a.opt.Admin.Here() {
 		a.tellAdmin() // it can have changed while it connected
 	}
@@ -652,6 +694,12 @@ func (a *App) connect(life, ctx context.Context) error {
 				return // this round was not a whole one
 			}
 			a.ping(ctx)
+		}
+	}()
+	go func() {
+		for ctx.Err() == nil {
+			a.tellAddrs(ctx) // the next round tries it again
+			pause(ctx, addrsEvery)
 		}
 	}()
 	a.choice, a.behind = nil, false // the server tells all of that again
@@ -678,6 +726,35 @@ func (a *App) ping(ctx context.Context) error {
 	return a.post(ctx, "/api/app/ping", b)
 }
 
+// tellAddrs tells the server the addresses of this computer, if they are others than it knows. By
+// those it tells a browser here from a device of a person elsewhere.
+func (a *App) tellAddrs(ctx context.Context) error {
+	now := a.addrs()
+	a.mu.Lock()
+	on, known := a.line, slices.Equal(now, a.addrsAt)
+	a.mu.Unlock()
+	if known {
+		return nil
+	}
+	b, _ := json.Marshal(wire.Ping{Addrs: now})
+	if err := a.post(ctx, "/api/app/ping", b); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.line == on { // else a newer hello said them
+		a.addrsAt = now
+	}
+	return nil
+}
+
+// onLine is the last line from the server.
+func (a *App) onLine() *downlink {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.line
+}
+
 func (a *App) addrs() []string {
 	out := []string{}
 	if list, err := net.InterfaceAddrs(); err == nil {
@@ -690,7 +767,8 @@ func (a *App) addrs() []string {
 	if a.opt.Addrs != nil {
 		out = append(out, a.opt.Addrs()...)
 	}
-	return out
+	slices.Sort(out) // so that another order is no change
+	return slices.Compact(out)
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
@@ -749,6 +827,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		}()
 		return
 	}
+	if c.Type == wire.UseTool && c.Tool != nil {
+		go a.toolForPhone(ctx, c)
+		return
+	}
 	if c.Type == wire.Serve {
 		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
 		return
@@ -774,6 +856,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.ID != "" { // before the agent ends, which can take a while
 			a.confirm(c.Session, c.Type+":"+c.ID, false)
 		}
+		if c.ID != "" && len(c.Only) == 0 { // the server tells it until it has that answer, and by then this can do something newer
+			a.mu.Lock()
+			again := a.taken[c.Session+c.Type+":"+c.ID]
+			a.taken[c.Session+c.Type+":"+c.ID] = true
+			a.mu.Unlock()
+			if again {
+				return
+			}
+		}
 		a.halt(c.Session, c.Only...)
 		return
 	}
@@ -789,7 +880,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins, Anew: c.Anew, Tooled: c.Tooled}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

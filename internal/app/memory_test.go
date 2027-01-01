@@ -2,11 +2,13 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -38,7 +40,11 @@ func TestMain(m *testing.M) {
 		if host, _, err := net.SplitHostPort(at); err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
 			return nil, errors.New("a test asks for " + at)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, at)
+		c, err := (&net.Dialer{}).DialContext(ctx, network, at)
+		if errors.Is(err, noPorts) {
+			log.Print("no port is free: ", whoHasPorts())
+		}
+		return c, err
 	}
 	// And none looks for the sign-in of this computer: that can take 15 seconds.
 	signIn = func(context.Context) (string, error) { return "", github.ErrNoSignIn }
@@ -47,6 +53,9 @@ func TestMain(m *testing.M) {
 	longSeen = time.Hour
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
+	}
+	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "workmate-update" {
+		os.Exit(actsAsUpdate(os.Args[1:]))
 	}
 	if name := filepath.Base(os.Args[0]); strings.HasPrefix(name, keeperName) {
 		os.Exit(actsAsVaultKeeper())
@@ -84,6 +93,7 @@ func TestMain(m *testing.M) {
 }
 
 func answersAsAgent() {
+	filetest.NoGC()
 	var hog []byte
 	model := "its usual one"
 	for _, x := range os.Args {
@@ -92,6 +102,7 @@ func answersAsAgent() {
 		}
 	}
 	packed := false // it made a summary, and Workmate did not hear the new size yet
+	gives := false  // Workmate wants to be asked after a summary, and the test too
 	joins := &joiningAgent{file: os.Getenv(actsAsAgent)}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
@@ -111,6 +122,10 @@ func answersAsAgent() {
 		model = cmp.Or(m.Request.Model, model)
 		if joins.takes(in.Bytes()) {
 			continue
+		}
+		if bytes.Contains(in.Bytes(), []byte(`"SessionStart"`)) {
+			_, err := os.Stat(os.Getenv(actsAsAgent) + ".asks")
+			gives = err == nil
 		}
 		if packed && strings.HasPrefix(m.ID, "get_context_usage") {
 			packed = false
@@ -150,6 +165,25 @@ func answersAsAgent() {
 				return
 			}
 			packed = true
+			if gives { // as Claude Code does: before it says that there is a summary
+				fmt.Println(`{"type":"control_request","request_id":"after","request":{"subtype":"hook_callback","callback_id":"after a summary","input":{"hook_event_name":"SessionStart","source":"compact"}}}`)
+				for in.Scan() {
+					var m struct {
+						Response struct {
+							ID       string `json:"request_id"`
+							Response struct {
+								Out struct {
+									Text string `json:"additionalContext"`
+								} `json:"hookSpecificOutput"`
+							}
+						}
+					}
+					if json.Unmarshal(in.Bytes(), &m) == nil && m.Response.ID == "after" {
+						hears(file+".given", m.Response.Response.Out.Text)
+						break
+					}
+				}
+			}
 			fmt.Println(`{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":9000}}`)
 			fmt.Println(`{"type":"user","isSynthetic":true,"message":{"role":"user","content":"This session is being continued from a previous conversation.\n\nSummary:\nA file."}}`)
 		}
@@ -160,10 +194,23 @@ func answersAsAgent() {
 		case strings.HasSuffix(text, "(packs)"): // in the middle of its turn
 			packs()
 			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(packs twice)"):
+			packs()
+			for packed && in.Scan() { // it says how full it is
+				var m struct {
+					ID string `json:"request_id"`
+				}
+				if json.Unmarshal(in.Bytes(), &m); strings.HasPrefix(m.ID, "get_context_usage") {
+					packed = false
+					fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"totalTokens":2000,"rawMaxTokens":200000}}}`+"\n", m.ID)
+				}
+			}
+			packs()
+			fmt.Println(`{"type":"result"}`)
 		case strings.HasSuffix(text, "(fills)"): // says that the conversation is long
 			packed = true
 			fmt.Println(`{"type":"result"}`)
-		case strings.HasSuffix(text, "(ends)"):
+		case strings.HasSuffix(text, "(ends)"), strings.Contains(text, "(ends)\n\n---\n\nThe user added these files"): // the ID in a path can have a word of below
 			fmt.Println(`{"type":"result"}`)
 		case strings.HasSuffix(text, "(waits)"):
 			waitsFor(file + ".goes")
@@ -226,6 +273,7 @@ func waitsFor(file string) {
 // answersAsCodex is answersAsAgent for the other kind of agent, as far as the tests of
 // notes need it.
 func answersAsCodex(file string) {
+	filetest.NoGC()
 	joins := &joiningCodex{joiningAgent: joiningAgent{file: file}}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
@@ -235,7 +283,9 @@ func answersAsCodex(file string) {
 			Method string
 			Params struct {
 				Input []struct{ Text string }
-				Brief string `json:"developerInstructions"`
+				Items []struct{ Content []struct{ Text string } } // of thread/inject_items
+				Brief string                                      `json:"developerInstructions"`
+				Tools []struct{ Name string }                     `json:"dynamicTools"`
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
@@ -266,12 +316,21 @@ func answersAsCodex(file string) {
 		if m.Params.Brief != "" {
 			hears(file+".brief", m.Params.Brief)
 		}
+		if m.Method == "thread/start" {
+			names := []string{}
+			for _, t := range m.Params.Tools {
+				names = append(names, t.Name)
+			}
+			hears(file+".tools", strings.Join(names, " "))
+		}
 		result := `{}`
 		if strings.HasPrefix(m.Method, "thread/") {
 			result = `{"thread":{"id":"talk"}}`
 		}
 		fmt.Printf(`{"id":%s,"result":%s}`+"\n", m.ID, result)
 		switch m.Method {
+		case "thread/inject_items":
+			hears(file+".given", m.Params.Items[0].Content[0].Text)
 		case "thread/compact/start":
 			hears(file, "/compact")
 			packs()

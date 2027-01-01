@@ -17,6 +17,7 @@ import (
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // yard is a computer with a work folder and one in it that is unlinked, with its window,
@@ -87,7 +88,7 @@ func (y *yard) hears() wire.Command {
 			y.t.Fatal("the connection ended")
 		}
 		return c
-	case <-time.After(5 * time.Second):
+	case <-time.After(inTime):
 		y.t.Fatal("the computer hears nothing")
 	}
 	return wire.Command{}
@@ -232,7 +233,7 @@ func TestAStartWaitsForItsFolder(t *testing.T) {
 	}
 	// All pages see what it is, and only one that shows it gets the task.
 	list, _ := json.Marshal(y.srv.state().Arrivals)
-	if s := string(list); !strings.Contains(s, "build a shop") || !strings.Contains(s, "me/shop") || strings.Contains(s, "secret") || strings.Contains(s, "i.png") {
+	if s := string(list); !strings.Contains(s, "build a shop") || !strings.Contains(s, "me/shop") || wordtest.In(s, "secret") || strings.Contains(s, "i.png") {
 		t.Errorf("%s", s)
 	}
 	for _, who := range []string{"phone", "tablet", "browser"} {
@@ -1022,6 +1023,54 @@ func TestABreakAroundTheSession(t *testing.T) {
 	}
 }
 
+// The session is stored, and then the arrival cannot be cleared. Who throws that away still sees
+// it, but it is the session by now, and that keeps its file.
+func TestAnArrivalThatStayedBesideItsSession(t *testing.T) {
+	y := newYard(t)
+	_, file := y.bring("phone", "", "i.png", strings.NewReader(png))
+	id := y.begins(fields{"files": []string{file.ID}})
+	y.job()
+	moves := func(to string) (was string) {
+		y.srv.arrivals.mu.Lock()
+		defer y.srv.arrivals.mu.Unlock()
+		was, y.srv.arrivals.path = y.srv.arrivals.path, to
+		return was
+	}
+	y.srv.choosing.Lock() // the session waits for this, after the arrival was stored
+	told := make(chan int, 1)
+	go func() {
+		told <- y.do("pc", "key", "POST", "/api/app/arrival", wire.Arrived{ID: id, N: 1, There: true})
+	}()
+	for end := time.Now().Add(inTime); ; time.Sleep(time.Millisecond) {
+		if x, _ := y.srv.arrivals.get(id); x.Ready {
+			break
+		} else if time.Now().After(end) {
+			y.srv.choosing.Unlock()
+			t.Fatal("the folder is not there")
+		}
+	}
+	path := moves(filepath.Join(y.srv.opt.Dir, "not", "there"))
+	y.srv.choosing.Unlock()
+	if code := <-told; code != 204 {
+		t.Fatal(code)
+	}
+	moves(path)
+	if _, ok := y.srv.arrivals.get(id); !ok || len(y.srv.store.List()) != 1 {
+		t.Fatal("the test proves nothing")
+	}
+	y.off()
+	if code, got := y.word("phone", "", id, 1, wire.WayLeave, nil); code != 200 || !strings.Contains(got, `"session":true`) {
+		t.Errorf("%d %s", code, got)
+	}
+	if x, ok := y.srv.added.get(file.ID); !ok || x.Session != id {
+		t.Errorf("the message lost its file: %+v", x)
+	}
+	y.on()
+	if left := y.srv.arrivals.list(); len(left) > 0 {
+		t.Errorf("it stays: %+v", left)
+	}
+}
+
 // The account may not work there any more at the end. The task waits, and with another
 // account the session starts, without a new folder.
 func TestTheSessionCannotStart(t *testing.T) {
@@ -1073,7 +1122,7 @@ func TestThrowAStartAway(t *testing.T) {
 	gone := func(when string, left int) {
 		t.Helper()
 		b, _ := os.ReadFile(y.srv.arrivals.path)
-		if strings.Contains(string(b), "shop") || y.stored() > 0 || len(y.srv.arrivals.list()) > 0 || len(y.srv.arrivals.toClean(y.pc)) != left {
+		if wordtest.In(string(b), "shop") || y.stored() > 0 || len(y.srv.arrivals.list()) > 0 || len(y.srv.arrivals.toClean(y.pc)) != left {
 			t.Errorf("%s: something is left, or the bare name is not: %s, %d files", when, b, y.stored())
 		}
 	}

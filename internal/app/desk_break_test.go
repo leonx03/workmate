@@ -23,12 +23,17 @@ type breaking struct {
 	carded
 	t     *testing.T
 	task  *task
-	at    func(do string) // DeskDive is at a step now, or takes a "picture"
+	at    func(do string) // DeskDive is at a step now, takes a "picture" or tells its "state"
 	card  bool            // a step waits for a click
 	fails error           // what comes of a step
 	did   []string
 	runs  int // drivers that began after the first
+	hands int // of those, how many are Hands
 	shots int
+
+	raises bool          // a program that is asked for comes to the front
+	starts func()        // happens once, while the next driver starts
+	paints func() []byte // what a picture shows, if it can be looked at
 }
 
 type breakDriver struct {
@@ -38,8 +43,67 @@ type breakDriver struct {
 
 func (b *breaking) Start(context.Context) (DeskDriver, error) {
 	d := breakDriver{newCard(&b.carded), b}
-	b.set(func() { b.runs++; b.state, b.drive = "running", d.cardDriver })
+	var starts func()
+	b.set(func() { b.runs++; b.state, b.drive = "running", d.cardDriver; starts, b.starts = b.starts, nil })
+	if starts != nil {
+		starts()
+	}
 	return d, nil
+}
+
+// breakHands asks before each step, and says itself that a person came, as Hands does.
+type breakHands struct {
+	breakDriver
+	may  desk.May
+	who  DeskPerson
+	from time.Time
+}
+
+func (b *breaking) Hands(ctx context.Context, who DeskPerson, may desk.May) (DeskDriver, error) {
+	b.set(func() { b.hands++ })
+	from := time.Now()
+	d, err := b.Start(ctx)
+	return breakHands{d.(breakDriver), may, who, from}, err
+}
+
+func (d breakHands) Do(ctx context.Context, s desk.Step) error {
+	if state, _ := d.State(ctx); state != "running" {
+		return &desk.Halt{State: state}
+	}
+	w, _ := d.b.Front()
+	if err := d.may(w); err != nil {
+		return err
+	}
+	return d.breakDriver.Do(ctx, s)
+}
+
+func (d breakHands) State(ctx context.Context) (string, error) {
+	if !d.who.Last().Before(d.from) {
+		return desk.Paused, nil
+	}
+	return d.breakDriver.State(ctx)
+}
+
+func (d breakHands) Look(ctx context.Context, part desk.Rect) (desk.Picture, error) {
+	if state, _ := d.State(ctx); state == desk.Paused {
+		return desk.Picture{}, &desk.Halt{State: state}
+	}
+	return d.breakDriver.Look(ctx, part)
+}
+
+func (b *breaking) Programs() ([]desk.Program, error) {
+	return []desk.Program{notesOpen.Program, mailOpen.Program}, nil
+}
+
+func (b *breaking) Raise(p desk.Program) (desk.Window, error) {
+	b.set(func() {
+		if b.raises && p.Same(mailOpen.Program) {
+			b.front = mailOpen
+		} else if b.raises {
+			b.front = notesOpen
+		}
+	})
+	return b.carded.Raise(p)
 }
 
 func (b *breaking) tell(do string) {
@@ -64,10 +128,21 @@ func (d breakDriver) Do(ctx context.Context, s desk.Step) error {
 	return fails
 }
 
+func (d breakDriver) State(ctx context.Context) (string, error) {
+	d.b.tell("state")
+	return d.cardDriver.State(ctx)
+}
+
 func (d breakDriver) Look(ctx context.Context, part desk.Rect) (desk.Picture, error) {
 	d.b.tell("picture")
 	p, err := d.cardDriver.Look(ctx, part)
-	d.b.set(func() { d.b.shots++; p.JPEG = fmt.Append(nil, "picture ", d.b.shots) })
+	d.b.set(func() {
+		if d.b.shots++; d.b.paints != nil && err == nil {
+			p.JPEG = d.b.paints()
+		} else {
+			p.JPEG = fmt.Append(nil, "picture ", d.b.shots)
+		}
+	})
 	return p, err
 }
 
@@ -108,7 +183,7 @@ func (b *breaking) hears(out chan agent.Reply) agent.Reply {
 	select {
 	case r := <-out:
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(inTime):
 		b.t.Fatalf("the model hears nothing, and the page has %+v", b.now())
 		return agent.Reply{}
 	}

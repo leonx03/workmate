@@ -1,6 +1,7 @@
 // Package desk lets a model see the screen of a computer and use its mouse and
-// keyboard. DeskDive does that work; this package fetches it, talks to it, and
-// knows in which program a step lands. Who may do what is up to package app.
+// keyboard. Two drivers can do that work: Hands, which is part of Workmate, and
+// DeskDive, a program of somebody else that this package fetches and talks to.
+// It also knows in which program a step lands. Who may do what is up to package app.
 package desk
 
 import (
@@ -34,6 +35,9 @@ const (
 	leaveTime = time.Second           // to let go of the mouse and keyboard
 )
 
+// CardTime is how long the card of DeskDive waits for a click. No setting changes it.
+const CardTime = 10 * time.Second
+
 var callTime = 30 * time.Second // for an answer
 
 // Rect is a part of the screen, in pixels of the whole desktop.
@@ -47,6 +51,12 @@ type Rect struct {
 // Holds reports whether a point is in the part.
 func (r Rect) Holds(x, y int) bool {
 	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
+}
+
+// Both is the part that is in two of them.
+func (r Rect) Both(o Rect) Rect {
+	x, y := max(r.X, o.X), max(r.Y, o.Y)
+	return Rect{x, y, max(min(r.X+r.Width, o.X+o.Width)-x, 0), max(min(r.Y+r.Height, o.Y+o.Height)-y, 0)}
 }
 
 // Picture is what is on one screen.
@@ -92,8 +102,15 @@ const (
 	Stuck     = "stuck"      // steps changed nothing, so it paused itself
 	Stopped   = "terminated" // Escape twice, or Stop
 	Reviewing = "reviewing"  // it wants a click on its own card at the computer
+	Expired   = "expired"    // nobody clicked there in time, so nothing of the step was done, and it paused itself
+	CalledOff = "called off" // it ended a step that waited there for another reason, and paused itself
 	Busy      = "busy"
 )
+
+// Halts reports whether DeskDive does nothing in a state until a person did something.
+func Halts(state string) bool {
+	return slices.Contains([]string{Paused, Stuck, Stopped, Reviewing, Expired, CalledOff}, state)
+}
 
 // Halt says that DeskDive does not go on by itself.
 type Halt struct{ State string }
@@ -108,6 +125,10 @@ func (h *Halt) Error() string {
 		return "stopped at the computer"
 	case Reviewing:
 		return "waiting for a click at the computer itself"
+	case Expired:
+		return "paused, because nobody clicked its card in time"
+	case CalledOff:
+		return "paused, because it called off the step that waited for a click"
 	}
 	return "busy with something else"
 }
@@ -121,8 +142,8 @@ func (r *Refused) Error() string { return r.Why }
 // other error can also come halfway: a pause and the end of the time of a step
 // read the same before the first letter of a text and after it.
 func Untouched(err error) bool {
-	r, h := (*Refused)(nil), (*Halt)(nil)
-	return errors.As(err, &r) || errors.As(err, &h) && h.State == Busy
+	r, h, b := (*Refused)(nil), (*Halt)(nil), before{}
+	return errors.As(err, &r) || errors.As(err, &b) || errors.As(err, &h) && h.State == Busy
 }
 
 // Driver is a DeskDive that runs.
@@ -164,6 +185,10 @@ type answer struct {
 
 // Start runs DeskDive from dir, after a check that it is the right program.
 func Start(ctx context.Context, dir string) (*Driver, error) {
+	if !handsOn.TryLock() {
+		return nil, errHandsUsed
+	}
+	defer handsOn.Unlock() // from here on it is resident, and then no Hands start
 	if resident() {
 		return nil, errors.New("a DeskDive that Workmate did not start runs on this computer. Quit that one first")
 	}
@@ -329,8 +354,8 @@ func (d *Driver) tool(ctx context.Context, limit time.Duration, name string, arg
 func (d *Driver) toolNow(ctx context.Context, limit time.Duration, name string, args map[string]any) (answer, error) {
 	a, err := d.call(ctx, limit, "tools/call", map[string]any{"name": name, "arguments": args})
 	if h := (*Halt)(nil); errors.As(err, &h) && h.State == Paused && name != "session_status" {
-		if now, e := d.toolState(ctx); e == nil && now == Stuck {
-			h.State = Stuck
+		if now, e := d.toolState(ctx); e == nil && slices.Contains([]string{Stuck, Expired, CalledOff}, now) {
+			h.State = now
 		}
 	}
 	return a, err
@@ -342,16 +367,32 @@ func (d *Driver) toolState(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var s struct {
-		State string `json:"state"`
-		Cause string `json:"pause_cause"`
+		State string          `json:"state"`
+		Cause json.RawMessage `json:"pause_cause"`
 	}
 	if err := a.text(&s); err != nil {
 		return "", err
 	}
-	if s.State == Paused && s.Cause == "no_progress" {
-		return Stuck, nil
+	if s.State == Paused {
+		return pausedBy(s.Cause), nil
 	}
 	return s.State, nil
+}
+
+// pausedBy tells a pause by its cause. That is a word, or for a card an object with one word
+// in it. A cause that nobody here knows is still a pause.
+func pausedBy(cause json.RawMessage) string {
+	var word string
+	var card struct{ Review string }
+	switch {
+	case json.Unmarshal(cause, &word) == nil && word == "no_progress":
+		return Stuck
+	case json.Unmarshal(cause, &card) != nil || card.Review == "":
+		return Paused
+	case card.Review == "expired":
+		return Expired
+	}
+	return CalledOff
 }
 
 // Owns reports whether a window that is there now is one of this DeskDive, such as
@@ -400,15 +441,21 @@ func (d *Driver) Closer(ctx context.Context, x, y int) (Picture, error) {
 	if !b.Holds(x, y) {
 		return Picture{}, errors.New("this place is not in the last picture")
 	}
-	part := Rect{Width: min(partWide, b.Width), Height: min(partHigh, b.Height)}
-	part.X = min(max(x-part.Width/2, b.X), b.X+b.Width-part.Width)
-	part.Y = min(max(y-part.Height/2, b.Y), b.Y+b.Height-part.Height)
+	part := around(b, x, y)
 	p, err := d.observe(ctx, screen, &part)
 	if err == nil && p.Bounds != b { // DeskDive tells the whole screen here
 		err = errors.New("the screens changed. Look again")
 	}
 	p.Bounds = part
 	return p, err
+}
+
+// around is the part of a screen to look closer at.
+func around(b Rect, x, y int) Rect {
+	part := Rect{Width: min(partWide, b.Width), Height: min(partHigh, b.Height)}
+	part.X = min(max(x-part.Width/2, b.X), b.X+b.Width-part.Width)
+	part.Y = min(max(y-part.Height/2, b.Y), b.Y+b.Height-part.Height)
+	return part
 }
 
 // Changed reports whether a part of the desktop looks different in the second

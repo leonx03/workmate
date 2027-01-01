@@ -3,6 +3,7 @@ package rights
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -338,7 +339,7 @@ func made(r *rand.Rand, s Setting) []wire.Folder {
 		}
 		f := wire.Folder{Path: p, Direct: r.IntN(3) > 0, Local: r.IntN(8) == 0, Who: map[string]wire.Rule{}, Models: map[string]map[string]string{}, Known: map[string][]string{}, Always: map[string][]string{}}
 		f.Sandbox = !f.Direct || r.IntN(4) > 0
-		for id := range s.Accounts {
+		for _, id := range slices.Sorted(maps.Keys(s.Accounts)) { // so that a seed gives the same each time
 			switch r.IntN(5) {
 			case 0:
 				continue

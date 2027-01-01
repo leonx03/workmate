@@ -51,7 +51,7 @@ type AdminHeld interface {
 	Close()
 }
 
-type realAdmin struct{}
+type realAdmin struct{ dir string } // of the settings
 
 func (realAdmin) Here() bool { return admin.Here }
 
@@ -63,37 +63,23 @@ func (realAdmin) Ready(key ed25519.PublicKey) error {
 	return admin.Ready(me, key)
 }
 
-func (realAdmin) Setup(key ed25519.PublicKey) error {
+func (r realAdmin) Setup(key ed25519.PublicKey) error {
 	me, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	helper, err := helperBeside(me)
-	if err != nil {
-		return err
-	}
-	return admin.Setup(helper, me, key)
+	return admin.Setup(helperBeside(me), r.dir, me, key)
 }
 
-func (realAdmin) Remove() error {
+func (r realAdmin) Remove() error {
 	me, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	helper, err := helperBeside(me)
-	if err != nil {
-		return err
-	}
-	return admin.Remove(helper)
+	return admin.Remove(helperBeside(me), r.dir)
 }
 
-func helperBeside(me string) (string, error) {
-	file := filepath.Join(filepath.Dir(me), "workmate-admin.exe")
-	if _, err := os.Stat(file); err != nil {
-		return "", errors.New("workmate-admin.exe is not in the folder of Workmate. Put it there; it comes with each version")
-	}
-	return file, nil
-}
+func helperBeside(me string) string { return filepath.Join(filepath.Dir(me), "workmate-admin.exe") }
 
 func (realAdmin) Start(ctx context.Context, key ed25519.PrivateKey) (AdminHeld, error) {
 	h, err := admin.Start(ctx, key)

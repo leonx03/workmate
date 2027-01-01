@@ -14,6 +14,7 @@ type Program struct {
 	Name string // for a person
 
 	Terminal bool // no window of it is anything else
+	Elevated bool // it runs as administrator, or Windows does not tell
 }
 
 // Window is one of a program.
@@ -21,6 +22,7 @@ type Window struct {
 	ID      uintptr
 	Program Program
 	Bounds  Rect
+	Shows   Rect     // the part of it that one can see: Windows counts an edge along that is not there
 	Classes []string // of the window, and of what is in it at the place that was asked for
 	Process uint32   // that the window belongs to, or 0 if Windows does not tell
 }
@@ -45,16 +47,25 @@ func (p Program) base() string {
 func (p Program) Same(q Program) bool { return p.Path != "" && strings.EqualFold(p.Path, q.Path) }
 
 // never may be used: with these a click is as good as a command, or reaches
-// what guards the rest.
+// what guards the rest. They are Workmate and its parts, terminals, what shows
+// another computer or a phone, what starts other programs, and parts of Windows itself.
 var never = []string{"workmate", "workmate-server", "deskdive", "explorer", "phoneexperiencehost",
 	"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "wt", "conhost", "openconsole", "wsl", "bash", "sh", "zsh", "fish", "git-bash", "git-cmd", "mintty",
 	"alacritty", "wezterm", "wezterm-gui", "conemu", "conemu64", "conemuc", "conemuc64", "cmder", "tabby", "terminus", "hyper", "warp", "fluentterminal", "fluentterminal.app",
 	"putty", "puttytel", "pterm", "plink", "kitty", "kitty_portable", "ssh", "telnet", "termius", "mobaxterm", "securecrt", "xshell", "xshellcore", "ttermpro", "bvterm", "bvssh",
+	"ghostty", "rio", "waveterm", "nu", "elvish", "xonsh", "tcsh", "ksh", "dash", "superputty", "solar-putty", "extraputty", "mremoteng", "royalts",
 	"mstsc", "msrdc", "msrdcw", "wslhost", "wslg", "vncviewer", "tvnviewer", "teamviewer", "anydesk", "rustdesk",
+	"windows365", "windowsapp", "quickassist", "msra", "remote_assistance_host", "remoting_host", "remoting_desktop", "nxplayer", "nxplayer.bin", "parsecd", "moonlight", "strwinclt", "splashtop",
+	"screenconnect.windowsclient", "dwrcc", "radmin", "ultraviewer_desktop", "supremo", "aeroadmin", "dwagent", "getscreen", "hoptodesk", "remotedesktopmanager", "wfica32", "cdviewer",
+	"vmware-view", "horizon-client", "virt-viewer", "remote-viewer", "vmconnect", "virtualbox", "virtualboxvm", "vmware", "vmplayer", "vmrc", "geforcenow", "remoteplay",
+	"yourphone", "phonelink", "scrcpy", "qtscrcpy", "escrcpy", "vysor", "airdroid", "samsungflow", "samsungdex", "apowermirror", "letsview", "mirroid", "tenorshare phone mirror", "airserver", "lonelyscreen", "5kplayer", "reflector", "reflector4",
+	"powertoys", "powertoys.powerlauncher", "microsoft.cmdpal.ui", "flow.launcher", "wox", "listary", "keypirinha", "ueli", "launchy", "raycast", "everything",
+	"totalcmd", "totalcmd64", "doublecmd", "freecommander", "xyplorer", "dopus", "onecommander", "explorer++", "files",
+	"rundll32", "wscript", "cscript", "mshta", "autohotkey", "control", "msconfig", "procexp", "procexp64", "processhacker", "systeminformer", "autoruns", "autoruns64",
 	"consent", "credentialuibroker", "logonui", "lockapp", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "taskmgr", "regedit", "mmc"}
 
 // begins are the first letters of some that have a version in their name.
-var begins = []string{"putty", "kitty", "conemu", "mobaxterm", "windowsterminal"}
+var begins = []string{"putty", "kitty", "conemu", "mobaxterm", "windowsterminal", "anydesk", "teamviewer", "rustdesk", "vnc-viewer", "scrcpy", "autohotkey"}
 
 // consoles are the classes of windows that are a terminal, or a screen of
 // another computer, whatever program they belong to: the window of a console
@@ -75,6 +86,13 @@ func (w Window) Terminal() bool {
 	return slices.ContainsFunc(w.Classes, func(c string) bool {
 		return slices.ContainsFunc(consoles, func(k string) bool { return strings.EqualFold(c, k) })
 	})
+}
+
+// Usable reports whether a window, as it is now, may be used where a person chose no program:
+// it is of one that is allowed, no terminal, and not of an administrator. Windows passes no
+// input to such a one from a program without those rights, and does not tell so.
+func (w Window) Usable(own string) bool {
+	return Allowed(w.Program, own) && !w.Terminal() && !w.Program.Elevated
 }
 
 // Of reports whether a window is one of a program that may be used.

@@ -27,9 +27,36 @@ func TestAddedFiles(t *testing.T) {
 	if exec.Command("node", "-e", "require('playwright')").Run() != nil {
 		t.Skip("Playwright is not installed")
 	}
-	folder := t.TempDir()
+	folder, phone, window := small(t, server.NobodyTimes{})
+	c := exec.Command("node", "added.js", phone, window)
+	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
+	said, err := c.CombinedOutput()
+	t.Logf("%s", said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*-files", "*", "page.html")); len(left) != 2 {
+		t.Errorf("not beside the folder's own files: %v", left)
+	}
+	large, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*-files", "*", "plants.json"))
+	for _, path := range large {
+		if b, err := os.ReadFile(path); err != nil || string(b) != strings.Repeat("plum", 10<<20) {
+			t.Errorf("the large file is not as it was: %d bytes, %v", len(b), err)
+		}
+	}
+	if len(large) != 2 {
+		t.Errorf("large files: %v", large)
+	}
+}
+
+// small is a server and an app in this process, with a made-up model on this computer. It gives
+// the folder where agents work, and the addresses of the page on a phone and in the window. A
+// question that nobody answers waits as long as nobody says, or as usual.
+func small(t *testing.T, nobody server.NobodyTimes) (folder, phone, window string) {
+	t.Helper()
+	folder = t.TempDir()
 	model := fakeModel(t, folder)
-	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: t.TempDir(), Nobody: nobody, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		if id == "" {
 			id = "phone"
@@ -39,10 +66,10 @@ func TestAddedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	hs := httptest.NewServer(srv)
-	defer hs.Close()
-	defer hs.CloseClientConnections()
+	t.Cleanup(hs.Close)
+	t.Cleanup(hs.CloseClientConnections)
 	pc := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.Header.Set("X-Peer", "pc")
@@ -53,7 +80,7 @@ func TestAddedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: model}},
 		Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"own": {Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}}}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
@@ -63,17 +90,17 @@ func TestAddedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	win := httptest.NewServer(core.Window(app.Desktop{LoginURL: func() string { return "" }}))
-	defer win.Close()
+	t.Cleanup(win.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { core.Run(ctx); close(done) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		<-done
 		if err := core.LetGo(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	http.Get(hs.URL + "/api/me")
 	for core.LinkState() != app.Linked {
 		for _, d := range srv.Devices() {
@@ -81,14 +108,5 @@ func TestAddedFiles(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	c := exec.Command("node", "added.js", hs.URL, win.URL)
-	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
-	said, err := c.CombinedOutput()
-	t.Logf("%s", said)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if left, _ := filepath.Glob(filepath.Join(folder, ".workmate", "*-files", "*", "page.html")); len(left) != 2 {
-		t.Errorf("not beside the folder's own files: %v", left)
-	}
+	return folder, hs.URL, win.URL
 }

@@ -105,3 +105,51 @@ func TestChord(t *testing.T) {
 		}
 	}
 }
+
+// TestNever has each name once more, by what it is, so that none can go from the list unseen.
+func TestNever(t *testing.T) {
+	const own = `C:\Programs\Workmate\wm.exe`
+	for what, names := range map[string][]string{
+		"Workmate and its parts": {"workmate", "workmate-server", "deskdive"},
+		"a part of Windows":      {"explorer", "consent", "credentialuibroker", "logonui", "lockapp", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "taskmgr", "regedit", "mmc", "control", "msconfig"},
+		"a terminal": {"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "wt", "conhost", "openconsole", "wsl", "bash", "sh", "zsh", "fish", "git-bash", "git-cmd", "mintty",
+			"alacritty", "wezterm", "wezterm-gui", "conemu", "conemu64", "conemuc", "conemuc64", "cmder", "tabby", "terminus", "hyper", "warp", "fluentterminal", "fluentterminal.app",
+			"putty", "puttytel", "pterm", "plink", "kitty", "kitty_portable", "ssh", "telnet", "termius", "mobaxterm", "securecrt", "xshell", "xshellcore", "ttermpro", "bvterm", "bvssh",
+			"ghostty", "rio", "waveterm", "nu", "elvish", "xonsh", "tcsh", "ksh", "dash", "superputty", "solar-putty", "extraputty", "mremoteng", "royalts", "putty-0.83", "ConEmu-2"},
+		"another computer": {"mstsc", "msrdc", "msrdcw", "wslhost", "wslg", "vncviewer", "tvnviewer", "teamviewer", "anydesk", "rustdesk",
+			"windows365", "windowsapp", "quickassist", "msra", "remote_assistance_host", "remoting_host", "remoting_desktop", "nxplayer", "nxplayer.bin", "parsecd", "moonlight", "strwinclt", "splashtop",
+			"screenconnect.windowsclient", "dwrcc", "radmin", "ultraviewer_desktop", "supremo", "aeroadmin", "dwagent", "getscreen", "hoptodesk", "remotedesktopmanager", "wfica32", "cdviewer",
+			"vmware-view", "horizon-client", "virt-viewer", "remote-viewer", "vmconnect", "virtualbox", "virtualboxvm", "vmware", "vmplayer", "vmrc", "geforcenow", "remoteplay", "AnyDesk-9", "VNC-Viewer-7.5.1-Windows"},
+		"a phone": {"phoneexperiencehost", "yourphone", "phonelink", "scrcpy", "qtscrcpy", "escrcpy", "vysor", "airdroid", "samsungflow", "samsungdex", "apowermirror", "letsview", "mirroid", "tenorshare phone mirror",
+			"airserver", "lonelyscreen", "5kplayer", "reflector", "reflector4", "scrcpy-noconsole"},
+		"what starts other programs": {"powertoys", "powertoys.powerlauncher", "microsoft.cmdpal.ui", "flow.launcher", "wox", "listary", "keypirinha", "ueli", "launchy", "raycast", "everything",
+			"totalcmd", "totalcmd64", "doublecmd", "freecommander", "xyplorer", "dopus", "onecommander", "explorer++", "files",
+			"rundll32", "wscript", "cscript", "mshta", "autohotkey", "AutoHotkey64", "AutoHotkeyU32", "procexp", "procexp64", "processhacker", "systeminformer", "autoruns", "autoruns64"},
+	} {
+		for _, name := range names {
+			w := Window{Program: Program{Path: `C:\Apps\` + strings.ToUpper(name) + ".EXE"}}
+			if Allowed(w.Program, own) || w.Usable(own) {
+				t.Errorf("%s: %s can be used", what, name)
+			}
+		}
+	}
+
+	good := Window{Program: Program{Path: `C:\Apps\Editor.exe`}, Classes: []string{"Editor", "Edit"}}
+	if !good.Usable(own) {
+		t.Error("an ordinary program cannot be used")
+	}
+	for what, change := range map[string]func(w *Window){
+		"Workmate under another name":            func(w *Window) { w.Program.Path = own },
+		"a program that Windows does not tell":   func(w *Window) { w.Program.Path = "" },
+		"a program of an administrator":          func(w *Window) { w.Program.Elevated = true },
+		"a program with only a console":          func(w *Window) { w.Program.Terminal = true },
+		"a terminal with the name of an editor":  func(w *Window) { w.Classes = []string{"CASCADIA_HOSTING_WINDOW_CLASS"} },
+		"a terminal in the window of an editor":  func(w *Window) { w.Classes = []string{"Editor", "PseudoConsoleWindow"} },
+		"another computer, with another program": func(w *Window) { w.Classes = []string{"tscshellcontainerclass"} },
+	} {
+		w := good
+		if change(&w); w.Usable(own) {
+			t.Errorf("%s can be used", what)
+		}
+	}
+}

@@ -63,6 +63,7 @@ func run() error {
 		Assets: application.AssetOptions{DisableLogging: true, Handler: late(func() http.Handler {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
+				Installs:  installs(dir),
 				Open:      func(url string) { ui.Browser.OpenURL(url) },
 				Shield:    func(on bool) { window.SetContentProtection(on) },
 				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },

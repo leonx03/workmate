@@ -100,11 +100,8 @@ var takes = []struct {
 // while it was held. Here that is held up each time, and lost with the connection.
 func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 	wait, turn := shiftWait, shiftTurn
-	t.Cleanup(func() { shiftWait, shiftTurn, oneHome = wait, turn, false })
+	t.Cleanup(func() { shiftWait, shiftTurn = wait, turn })
 	shiftWait, shiftTurn = 5*time.Second, 5*time.Second // some of these wait that long
-	quickShifts(t)                                      // this and the home are set before they begin, as they go at the same time
-	ownHome(t)
-	oneHome = true
 	for _, c := range []struct {
 		name  string
 		word  string // of the app, at which the phone takes it away
@@ -131,8 +128,7 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 			if !all && (c.after != "lost" || c.then != "") {
 				continue // with one right less what waited can go on, and once for each word is enough
 			}
-			t.Run(strings.ReplaceAll(fmt.Sprint(c.name, map[bool]string{false: " net", true: " all"}[all]), " ", "-"), func(t *testing.T) {
-				t.Parallel()
+			sideBySide(t, strings.ReplaceAll(fmt.Sprint(c.name, map[bool]string{false: " net", true: " all"}[all]), " ", "-"), func(t *testing.T) {
 				list := takes[:1]
 				if all {
 					list = takes
@@ -183,7 +179,7 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 						if do != wire.MoveHold {
 							says("waits")
 						} else if c.after == "" { // something is in the way by now
-							x.writes(wire.Note{Kind: wire.Instructions, Folder: "job", Text: "be strict"})
+							x.writes(wire.Note{Kind: wire.Instructions, Folder: x.called(x.to), Text: "be strict"})
 						}
 						if takesAway(); c.after == "server" {
 							x.open()
@@ -283,8 +279,10 @@ func TestWhatCouldNotBeKeptComesAgain(t *testing.T) {
 	if now := *x.app.Config().Cut; now != was {
 		t.Errorf("it says that it knows %d, and it had %d", now, was)
 	}
-	ok(t, os.Remove(history))
-	ok(t, os.Rename(had, history))
+	x.app.setup.Lock() // it tries again all the time, and would make a file of its own in between
+	err := errors.Join(os.Remove(history), os.Rename(had, history))
+	x.app.setup.Unlock()
+	ok(t, err)
 	eventually(t, "both count", func() bool {
 		r := rights.Find(x.app.Config().Folders, x.from).Who["c"]
 		return r.Net == wire.No && r.Push == wire.No

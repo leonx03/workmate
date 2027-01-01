@@ -8,11 +8,14 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/leonx03/workmate/internal/admin"
 )
 
 // pinned opens a program so that nobody can write, replace or remove it until letGo is
 // called, and looks whether it is the one with this hash. It can be started meanwhile, as the
-// path that this gives: that is where Windows says that the file is that was looked at.
+// path that this gives: that is where Windows says that the file is that was looked at. A path
+// that Windows would read in another way is refused.
 func pinned(path string, want [sha256.Size]byte) (is string, letGo func(), err error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -29,6 +32,9 @@ func pinned(path string, want [sha256.Size]byte) (is string, letGo func(), err e
 	}
 	if err == nil {
 		is, err = pathOf(h)
+	}
+	if err == nil && admin.Leads(is, f) != nil {
+		err = errors.New("the folder of the settings has a name that Windows reads in another way, so the program in it is not started: " + is)
 	}
 	if err != nil {
 		f.Close()

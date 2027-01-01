@@ -70,10 +70,18 @@ func fake(mode string) {
 		}
 		switch q.Params.Name {
 		case "session_status":
+			if cause := causes[mode]; cause != "" && state == "paused" { // as DeskDive 0.4.2 writes it: ControlStatus in src/control/mod.rs
+				content = append(content, map[string]any{"type": "text", "text": `{"state":"paused","session_id":"made-up","generation_id":2,"scene_revision":1,"observation_id":null,"next_seq":3,"review_id":null,"execution_epoch":1,"pause_cause":` + cause + `}`})
+				break
+			}
 			say(map[string]any{"state": state, "pause_cause": map[string]any{"stuck": "no_progress", "paused": "physical_takeover"}[mode]})
 		case "desktop_observe":
 			if mode == "hang" {
 				time.Sleep(time.Hour)
+			}
+			if state == "paused" && causes[mode] != "" {
+				blocked("paused")
+				break
 			}
 			if mode == "reviewing" { // it types what a person approved, and only then takes a picture
 				time.Sleep(500 * time.Millisecond)
@@ -122,6 +130,9 @@ func fake(mode string) {
 				say(map[string]any{"status": "failed", "reason": "Model deadline exceeded"})
 			case "letter": // Windows does not take a character, also halfway a text
 				say(map[string]any{"status": "failed", "reason": "Desktop operation failed: SendInput (0/2)"})
+			case "expired", "focus", "unheard of": // the card is there, and then it is not
+				say(map[string]any{"status": "reviewing", "review_id": 1, "reason": "Awaiting confirmation on the desktop"})
+				state = "paused"
 			case "reviewing", "nack", "unknown":
 				say(map[string]any{"status": mode, "reason": "too old"})
 			default:
@@ -141,6 +152,9 @@ func fake(mode string) {
 		fmt.Println(string(b))
 	}
 }
+
+// causes are those of a pause after a card was there, by the mode of the made-up DeskDive.
+var causes = map[string]string{"expired": `{"review":"expired"}`, "focus": `{"review":"focus_changed"}`, "unheard of": `{"another":{"kind":1}}`}
 
 func begin(t *testing.T, mode string) (*Driver, func() string) {
 	t.Helper()
@@ -311,6 +325,24 @@ func TestHalts(t *testing.T) {
 	}
 }
 
+// TestACardThatIsGone: DeskDive tells that with an object where another pause has a
+// word. It is an answer like any other, and says that the step was not done.
+func TestACardThatIsGone(t *testing.T) {
+	for mode, want := range map[string]string{"expired": Expired, "focus": CalledOff, "unheard of": Paused} {
+		d, _ := begin(t, mode)
+		h := (*Halt)(nil)
+		if err := d.Do(t.Context(), Step{Do: Key, Keys: []string{"enter"}}); !errors.As(err, &h) || h.State != Reviewing {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if now, err := d.State(t.Context()); err != nil || now != want || !Halts(now) {
+			t.Errorf("%s: it is at %q, %v", mode, now, err)
+		}
+		if _, err := d.Look(t.Context(), Rect{}); !errors.As(err, &h) || h.State != want {
+			t.Errorf("%s: a picture gives %v", mode, err)
+		}
+	}
+}
+
 // TestWhatIsCertainlyNotDone: after any other error a part of a text can be
 // there, and who types it again types it twice.
 func TestWhatIsCertainlyNotDone(t *testing.T) {
@@ -389,6 +421,9 @@ func TestAPictureWaitsForTheText(t *testing.T) {
 	}
 	if _, err := d.Look(t.Context(), Rect{}); !errors.Is(err, errSilent) {
 		t.Errorf("one without a text before it: %v", err)
+	}
+	if tick := time.Second / 64; typeTime+30*time.Second/1500 < 2*tick { // the longest text, where each character takes two ticks of a coarse clock
+		t.Errorf("%v for a character is too short", typeTime)
 	}
 }
 

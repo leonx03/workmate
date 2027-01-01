@@ -81,6 +81,9 @@ func (s *Server) turnsIn(x wire.Session, part span) (list []turnSaid, asked func
 	since, upto, onward, wrote := part.since, part.upto, s.store.Onward(x.ID), s.store.Wrote(x.ID)
 	undone, never, replied, replies := map[int64]bool{}, s.store.Never(x.ID), false, s.store.Replies(x.ID)
 	leads := map[string]bool{x.Asker: true, x.Parent: true}
+	for _, id := range append(s.store.Earlier(x.Asker), s.store.Earlier(x.Parent)...) { // the lead before this one gave that work
+		leads[id] = true
+	}
 	// The words of a reply are for who is between this session and the coordinator where they were typed.
 	hears := func(via string) bool { return x.Asker == via || x.Asker == x.Parent }
 	for _, r := range replies {

@@ -39,19 +39,26 @@ const (
 
 // ToMove is what a person sees then.
 type ToMove struct {
-	Path   string        `json:"path"`
-	To     string        `json:"to,omitempty"` // empty if it cannot be there
-	Along  GoesAlong     `json:"along"`
-	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
-	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
-	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
-	Stays  []wire.Stays  `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
-	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
-	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
-	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
-	Where  string        `json:"where,omitempty"`  // the folder of the first of those
-	InWay  []Hurdle      `json:"inWay,omitempty"`
-	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+	Path   string           `json:"path"`
+	To     string           `json:"to,omitempty"` // empty if it cannot be there
+	Along  GoesAlong        `json:"along"`
+	Others []wire.HasToo    `json:"others,omitempty"` // each loses what is in wire.Along
+	Joins  wire.Along       `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
+	Joined []wire.HasToo    `json:"joined,omitempty"` // who has that name
+	Tools  []wire.ToolThere `json:"tools,omitempty"`  // that have a choice for the new name already: each waits in the folder for Use here
+	Stays  []wire.Stays     `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
+	Closes []string         `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
+	Long   int              `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
+	Again  int              `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
+	Where  string           `json:"where,omitempty"`  // the folder of the first of those
+	InWay  []Hurdle         `json:"inWay,omitempty"`
+	Unseen []string         `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+
+	// Of one that gets another folder around it: whether it keeps the rules that count now, what is
+	// something else then, and a sum of the rules that this was worked out from.
+	Keep  bool          `json:"keep,omitempty"`
+	Table *rights.Table `json:"table,omitempty"`
+	Rules string        `json:"rules,omitempty"`
 
 	before []wire.HasToo // of one that is put back: who had the old name when the folder lost it
 }
@@ -75,6 +82,7 @@ func (x *ToMove) holds(held wire.Moving) {
 	if len(held.Stays) > 0 {
 		x.Stays = held.Stays
 	}
+	x.Tools = held.Tools
 }
 
 // losesMore reports whether somebody loses something, or gets something that counts, that an earlier
@@ -88,9 +96,12 @@ func (x ToMove) losesMore(saw ToMove) bool {
 	what := func(now, before wire.Along) bool {
 		return now.Instructions > before.Instructions || now.Skills > before.Skills || now.Memory > before.Memory || now.Files > before.Files || now.Starts > before.Starts
 	}
-	return who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
+	return x.moreThan(saw) || who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
 		who(x.Joined, saw.Joined) || what(x.Joins, saw.Joins) ||
 		slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return !slices.Contains(saw.Stays, s) }) ||
+		slices.ContainsFunc(x.Tools, func(t wire.ToolThere) bool {
+			return !slices.ContainsFunc(saw.Tools, func(s wire.ToolThere) bool { return s.ID == t.ID })
+		}) ||
 		slices.ContainsFunc(x.Closes, func(path string) bool { return !slices.Contains(saw.Closes, path) })
 }
 
@@ -133,7 +144,7 @@ const (
 )
 
 var wayOrder = []string{wayWindow, wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayLink, wayNew, wayKept, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
-	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart}
+	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart, wire.WayTool}
 
 // Where it looks.
 const (
@@ -146,15 +157,16 @@ const (
 )
 
 // LookAtMove looks at what it means to give a folder another name, or a place in another folder:
-// without in it stays in the one that it is in, and without name it keeps its name.
-func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
-	out, _ := a.looksAtMove(ctx, moveTime, path, in, name, "")
+// without in it stays in the one that it is in, and without name it keeps its name. With keep the
+// rules that count for it now do so there too, and else it follows that other folder.
+func (a *App) LookAtMove(ctx context.Context, path, in, name string, keep bool) ToMove {
+	out, _ := a.looksAtMove(ctx, moveTime, inOther(path, in, name, keep))
 	return out
 }
 
-// looksAtMove is that with another time, and gives what is in the folder too. back is the ID of
-// an earlier one, if this puts that back.
-func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name, back string) (ToMove, inFolder) {
+// looksAtMove is that with another time, and gives what is in the folder too.
+func (a *App) looksAtMove(ctx context.Context, most time.Duration, g goal) (ToMove, inFolder) {
+	path, back := g.path, g.back
 	ctx, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
 	// Each part ends a bit earlier, so that what it did find still counts.
@@ -185,8 +197,9 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 	}
 	add := func(list []Hurdle) func() { return func() { out.InWay = append(out.InWay, list...) } }
 
+	var then []wire.Folder // the rules after it, if the folder around it is another one
 	look(seenPlace, func() func() {
-		if around := filepath.Dir(path); back != "" {
+		if around := cmp.Or(g.in, filepath.Dir(path)); back != "" {
 			if _, err := os.Lstat(around); errors.Is(err, fs.ErrNotExist) {
 				return add([]Hurdle{{InWay: wire.InWay{What: wayPlace}, Path: around, Text: "The folder that it is in was not found on this computer: " + around + ". If its disk is not connected, connect it and try again."}})
 			}
@@ -194,24 +207,40 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 		if err := a.workable(path); err != nil {
 			return add([]Hurdle{hurdle(wayPlace, err.Error())})
 		}
-		to, err := a.newPlaceOf(path, in, name)
+		to, err := a.newPlaceOf(g)
 		list := a.staysPut(path)
 		if err == errTaken && back != "" {
-			at := filepath.Join(filepath.Dir(path), name)
+			at := filepath.Join(cmp.Or(g.in, filepath.Dir(path)), g.name)
 			list = append(list, Hurdle{InWay: wire.InWay{What: wayNew}, Path: at, Text: "There is something else at its old place now: " + at + ". Give that another name first."})
 		} else if err != nil {
 			list = append(list, hurdle(wayNew, err.Error()))
 		} else if kept := a.keptAt(path, to); len(kept) > 0 {
 			to, list = "", append(list, kept...)
 		}
-		return func() { out.To = to; add(list)() }
+		x, table, sum := shift{From: path, To: to, Keep: g.keep, Back: back}, rights.Table{}, ""
+		var now []wire.Folder
+		crosses := to != "" && x.crosses()
+		if crosses {
+			if err = x.undoes(a.Config().Went); err == nil {
+				now, table, sum, err = a.tableOf(x)
+			}
+			if list = append(list, a.restsIn(path)...); err != nil {
+				to, list = "", append(list, hurdle(wayNew, err.Error()))
+			}
+		}
+		return func() {
+			if out.To = to; crosses && to != "" {
+				then, out.Keep, out.Table, out.Rules = now, g.keep, &table, sum
+			}
+			add(list)()
+		}
 	})
 	if wait(); len(open) > 0 { // that disk is silent, and all the rest goes by what it says
 		open = append(open, seenSessions, seenFiles, seenOpen, seenServer, seenOffer)
 	} else if !slices.ContainsFunc(out.InWay, func(x Hurdle) bool { return x.What == wayPlace }) {
 		to := out.To
 		look(seenSessions, func() func() {
-			along, closes, list := a.tiedTo(path, to)
+			along, closes, list := a.tiedTo(path, to, then)
 			return func() {
 				along.Along = out.Along.Along
 				out.Along, out.Closes = along, closes
@@ -258,7 +287,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays, out.before = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays, x.Before
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays, out.before, out.Tools = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays, x.Before, x.Tools
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -395,14 +424,21 @@ func (a *App) placeFor(path string) (folder, repo string) {
 }
 
 // newPlaceOf gives the new path of a folder, or says why it cannot be there.
-func (a *App) newPlaceOf(path, in, name string) (string, error) {
-	in, name = cmp.Or(in, filepath.Dir(path)), cmp.Or(name, filepath.Base(path))
+func (a *App) newPlaceOf(g goal) (string, error) {
+	path, in, name := g.path, cmp.Or(g.in, filepath.Dir(g.path)), cmp.Or(g.name, filepath.Base(g.path))
 	to := filepath.Join(in, name)
 	if in != filepath.Dir(path) {
 		if within(path, in) {
 			return "", errors.New("a folder cannot go in itself")
 		}
-		if _, err := a.canHold(in, name); err != nil {
+		// The outermost folder that goes back is in no linked one there; see rights.Back.
+		holds := a.canHold
+		if g.back != "" && rights.Around(a.Config().Folders, in) == nil {
+			holds = a.canHoldAgain
+		}
+		if _, err := holds(in, name); err != nil {
+			return "", err
+		} else if err := staysInGit(path, to); err != nil {
 			return "", err
 		}
 		if err := straight(in); err != nil {
@@ -414,7 +450,7 @@ func (a *App) newPlaceOf(path, in, name string) (string, error) {
 		if err := cmp.Or(err, err2, err3); err != nil {
 			return "", err
 		} else if here != there || mountOf(list, path) != mountOf(list, in) {
-			return "", errors.New("this place is on another disk")
+			return "", errOtherDisk
 		}
 	} else if err := goodName(name); err != nil {
 		return "", err
@@ -435,6 +471,8 @@ func (a *App) newPlaceOf(path, in, name string) (string, error) {
 	}
 	return to, nil
 }
+
+var errOtherDisk = errors.New("this place is on another disk")
 
 // diskOf tells apart what one step of the disk cannot reach. A test has another one.
 var diskOf = diskAt
@@ -899,8 +937,9 @@ func (a *App) heldOpen(ctx context.Context, path string) (held, sure bool) {
 // ---- What is tied to it ----
 
 // tiedTo counts what the app keeps of a folder, and says what is at work with it. If the
-// new place cannot be, the numbers are the same for any other one.
-func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hurdle) {
+// new place cannot be, the numbers are the same for any other one. then are the rules after it, if
+// those are others than of a new name.
+func (a *App) tiedTo(path, to string, then []wire.Folder) (out GoesAlong, closes []string, list []Hurdle) {
 	at := cmp.Or(to, path+"-")
 	was := tied{Config: a.Config(), Works: map[string]*work{}}
 	leaving := map[string]bool{}
@@ -963,7 +1002,7 @@ func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hu
 		if slices.Contains(in, id) || !slices.Contains(turns, id) && !slices.Contains(behind, id) || w.Place == wire.Sandbox || w.Folder == "" {
 			continue
 		}
-		if (w.Apart || within(w.Folder, path) || to != "" && within(w.Folder, to)) && a.closedIt(*w, path, at) {
+		if (w.Apart || within(w.Folder, path) || to != "" && within(w.Folder, to)) && a.closedIt(*w, path, at, then) {
 			list = append(list, concerns(wayAround, id, "This session works in a folder around it, and was told at its start what is closed in it, by the present path. Stop it, or wait until it is done."))
 		}
 	}
@@ -1028,12 +1067,16 @@ func atWorkIn(id string) Hurdle {
 
 // closedIt reports whether a session was told of something in a folder that it is closed, or
 // would have been at the new place.
-func (a *App) closedIt(w work, path, to string) bool {
+func (a *App) closedIt(w work, path, to string, list []wire.Folder) bool {
 	if slices.ContainsFunc(a.toldClosed(w), func(c string) bool { return within(path, c) }) {
 		return true
 	}
-	then := a.hiddenFrom(rights.Rename(a.rules(w), path, to), w)
-	return slices.ContainsFunc(then, func(c string) bool { return within(to, c) }) || len(a.closedIn(path)) > 0
+	if list == nil {
+		list = rights.Rename(a.rules(w), path, to)
+	} else {
+		list = a.withOwn(list, w)
+	}
+	return slices.ContainsFunc(a.hiddenFrom(list, w), func(c string) bool { return within(to, c) }) || len(a.closedIn(path)) > 0
 }
 
 // ---- An update that waits ----
@@ -1165,8 +1208,10 @@ func hurdlesOf(in []wire.InWay) (list []Hurdle) {
 			h.Text = what + " for " + x.Folder + " already, from another computer or from before. Make the texts the same, or remove one of them."
 		case wire.WayStart:
 			h.Text = "New sessions begin with something else in " + x.Folder + " already, on another computer or from before. Make that the same first."
+		case wire.WayTool:
+			h.Text = "In Settings, Tools, there are choices for " + x.Folder + " already, and the server is too old to let those wait. Update the server first, or choose another name or place."
 		case wire.WayName:
-			h.Text = "The present name and " + x.Folder + " are in each other, because two linked folders have one name. Choose another name."
+			h.Text = "The present name and " + x.Folder + " are in each other, because two linked folders have one name. Choose another name or place."
 		default:
 			h.Text = "Something at the server is in the way. Update Workmate on this computer, so that it can say what."
 		}

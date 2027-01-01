@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"maps"
 	"net/http"
@@ -29,6 +28,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -249,11 +249,13 @@ func (p *privateTest) serve() {
 				return
 			}
 			var c wire.Command
-			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.DoPrivate {
+			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && (c.Type == wire.DoPrivate || c.Type == wire.LookPrivate) {
 				p.mu.Lock()
 				do := p.orders
 				p.mu.Unlock()
-				if do != nil {
+				if do != nil && c.Type == wire.LookPrivate { // a person deleted one
+					p.do(context.Background(), c)
+				} else if do != nil {
 					do(*c.Order)
 				}
 			}
@@ -450,23 +452,13 @@ func (p *privateTest) with(id store.PrivateID) PrivateStart {
 	return PrivateStart{ID: id, Account: "o", Model: local, Hear: p.heard, Over: func(why error) { p.set(func() { p.ended = append(p.ended, why) }) }}
 }
 
-// filesIn gives all files of a folder with what is in them, but not those that the stand-ins write.
+// allUnder gives all files of a folder with what is in them. An app or server that still
+// writes there can take one away meanwhile, so this is of a walk in which nothing went.
 func allUnder(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	all := map[string]string{}
-	ok(t, filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(at)
-		if filepath.Base(at) != "lock" { // Windows lets nobody read that
-			all[at] = string(b)
-		} else {
-			err = nil
-		}
-		return err
-	}))
-	return all
+	walks, err := filetest.Read(dir)
+	ok(t, err)
+	return walks[len(walks)-1]
 }
 
 func (p *privateTest) left() string {

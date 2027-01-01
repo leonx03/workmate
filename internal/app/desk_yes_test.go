@@ -18,12 +18,14 @@ import (
 // carded is a desktop on which each step waits for a click on a card. As the
 // real one, it gives a picture only after the step.
 type carded struct {
+	marked bool // a mark comes on each new line at once
 	Desk
 	app   *App
 	mu    sync.Mutex
 	front desk.Window
 	state string
 	yes   chan bool // the click
+	over  chan bool // nobody clicked in time, so the card goes
 	got   []string  // the program that was in front, for each letter, key or drag
 	ends  int       // drivers that closed or were killed
 	next  int       // times that another driver was asked for, or a window raised
@@ -34,6 +36,9 @@ type carded struct {
 	tells error     // what comes of a text that ended while a picture had to wait for it
 	drive *cardDriver
 	used  time.Time // when the mouse or keyboard was last used
+	who   *somebody // notices a person; nil if nothing can
+
+	locked error // why nobody can use the screen
 }
 
 var (
@@ -47,6 +52,7 @@ const cardProcess = 400
 
 func (c *carded) set(f func())   { c.mu.Lock(); defer c.mu.Unlock(); f() }
 func (c *carded) Here() bool     { return true }
+func (c *carded) Elevated() bool { return false }
 func (c *carded) Now() time.Time { return time.Now() }
 func (c *carded) Used() (at time.Time) {
 	c.set(func() { at = c.used })
@@ -76,6 +82,40 @@ func (c *carded) Start(context.Context) (DeskDriver, error) {
 	c.set(func() { c.next++ })
 	return nil, errors.New("no other one")
 }
+func (c *carded) Hands(ctx context.Context, _ DeskPerson, _ desk.May) (DeskDriver, error) {
+	return c.Start(ctx)
+}
+func (c *carded) Locked() (err error) { c.set(func() { err = c.locked }); return err }
+func (c *carded) Person() (DeskPerson, error) {
+	if c.who == nil {
+		return nil, errors.New("no hook")
+	}
+	return c.who, nil
+}
+
+func (c *carded) Sign() (DeskSign, error) { return nil, errors.New("no sign") }
+
+// somebody is a person at the computer, as far as the test says.
+type somebody struct {
+	mu     sync.Mutex
+	last   time.Time
+	twice  chan struct{}
+	once   sync.Once
+	closed int
+	marked bool // only what has the mark of Workmate is of no person
+}
+
+func newSomebody() *somebody { return &somebody{twice: make(chan struct{})} }
+
+func (s *somebody) Last() time.Time        { s.mu.Lock(); defer s.mu.Unlock(); return s.last }
+func (s *somebody) Twice() <-chan struct{} { return s.twice }
+func (s *somebody) Close()                 { s.mu.Lock(); defer s.mu.Unlock(); s.closed++ }
+func (s *somebody) Marked(only bool)       { s.mu.Lock(); defer s.mu.Unlock(); s.marked = only }
+func (s *somebody) marks() bool            { s.mu.Lock(); defer s.mu.Unlock(); return s.marked }
+func (s *somebody) touches()               { s.mu.Lock(); defer s.mu.Unlock(); s.last = time.Now() }
+func (s *somebody) escapes()               { s.once.Do(func() { close(s.twice) }) }
+func (s *somebody) left() bool             { s.mu.Lock(); defer s.mu.Unlock(); return s.closed > 0 }
+
 func (c *carded) typed() (n int) { c.set(func() { n = len(c.got) }); return }
 
 type cardDriver struct {
@@ -99,6 +139,9 @@ func (d *cardDriver) Do(_ context.Context, s desk.Step) error {
 		defer close(d.idle)
 		select {
 		case <-d.gone:
+			return
+		case <-d.c.over:
+			d.c.set(func() { d.c.state = desk.Expired })
 			return
 		case <-d.c.yes:
 		}
@@ -142,11 +185,20 @@ func (d *cardDriver) Look(ctx context.Context, _ desk.Rect) (desk.Picture, error
 	}
 	var tells error
 	d.c.set(func() { tells = d.c.tells })
+	// The app kills DeskDive first and ends ctx a moment later, so each of them can be seen here
+	// alone. What DeskDive says came before both.
+	select {
+	case <-d.gone:
+		return desk.Picture{}, cmp.Or(tells, errors.New("DeskDive stopped"))
+	default:
+	}
 	if ctx.Err() != nil {
 		return desk.Picture{}, cmp.Or(tells, ctx.Err())
 	}
-	if s, err := d.State(ctx); err != nil || s != "running" {
-		return desk.Picture{}, errors.Join(err, &desk.Halt{State: s})
+	if s, err := d.State(ctx); err != nil {
+		return desk.Picture{}, err
+	} else if s != "running" {
+		return desk.Picture{}, &desk.Halt{State: s}
 	}
 	return desk.Picture{JPEG: []byte("\xff\xd8\xffx"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}, nil
 }
@@ -209,7 +261,7 @@ func waitsAt(t *testing.T, s deskStep, pace time.Duration) (*carded, chan agent.
 func calls(t *testing.T, pace time.Duration, do func(context.Context, *carded, *task) (error, string)) (*carded, chan agent.Reply, context.CancelFunc) {
 	t.Helper()
 	looksFast(t, pace)
-	c := &carded{front: notesOpen, yes: make(chan bool, 1)}
+	c := &carded{front: notesOpen, yes: make(chan bool, 1), over: make(chan bool, 1)}
 	c.drive = newCard(c)
 	task, ctx, stop := c.begins(t, c, c.drive)
 	out := make(chan agent.Reply, 1)
@@ -228,6 +280,7 @@ func (c *carded) begins(t *testing.T, on Desk, d DeskDriver) (*task, context.Con
 	c.app, a.opt.Desk, a.opt.Agent = a, on, &agent.Host{}
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
+	a.addrsAt = a.addrs()                                  // and it knows these
 	ctx, stop := context.WithCancel(t.Context())
 	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), sure: time.Now(), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}), shut: make(chan struct{}), timer: time.NewTimer(time.Hour),
 		driver: d, turn: ctx, stop: stop, shown: desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}}
@@ -242,7 +295,7 @@ func (c *carded) begins(t *testing.T, on Desk, d DeskDriver) (*task, context.Con
 
 func soon(t *testing.T, what string, is func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(inTime); !is(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("not in time: " + what)
 		}
@@ -294,14 +347,19 @@ func (c *carded) now() wire.Desktop {
 	return d.views["s"].now
 }
 
-func (c *carded) links(to string) { c.app.setLink(cmp.Or(to, Connecting)) }
+func (c *carded) links(to string) {
+	c.app.setLink(cmp.Or(to, Connecting))
+	if t := c.app.desks.of("s"); t != nil && c.marked && to == Linked {
+		t.mute.Store(false)
+	}
+}
 
 func modelHears(t *testing.T, out chan agent.Reply) string {
 	t.Helper()
 	select {
 	case r := <-out:
 		return r.Text
-	case <-time.After(10 * time.Second):
+	case <-time.After(inTime):
 		t.Fatal("the model hears nothing")
 		return ""
 	}
@@ -695,8 +753,11 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 	const broke = "the connection with the server broke"
 	pops := func(c *carded) { c.set(func() { c.front = mailOpen }) }
 	types := func(c *carded) {
+		c.set(func() { c.upto = 30 }) // it does not come to its end first
 		c.yes <- true
-		soon(t, "it types", func() bool { return c.typed() > 20 })
+		// The app has to see the click before the window comes. If it sees both at once, it goes by
+		// when somebody used the mouse, and this click is not of a mouse.
+		soon(t, "it types, and the app knows that", func() bool { return c.typed() > 20 && c.shows() == wire.DeskLive })
 		pops(c)
 	}
 	for _, x := range []struct {
@@ -790,6 +851,7 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 		t.Parallel()
 		c, _, _ := waitsAt(t, command, 20*time.Millisecond)
 		c.set(func() { c.tells = &desk.Halt{State: desk.Paused} })
+		soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
 		types(c)
 		soon(t, "it waits for Go on", func() bool { return c.now().Now == otherFront })
 		time.Sleep(2 * deskHand)

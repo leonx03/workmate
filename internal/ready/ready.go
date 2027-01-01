@@ -217,12 +217,13 @@ type Went struct {
 	Left    string `json:"left"`  // what of the old version is not back yet; then it is not over
 }
 
-// Over is the Step of one that ended, Off the Code of one that somebody called off, and
+// Waits is the Step of one that replaced nothing yet, Over of one that ended, Off the Code of one that somebody called off, and
 // Half the Outcome if only the server was replaced before that.
 const (
-	Over = "over"
-	Half = "server"
-	Off  = 1
+	Waits = "waiting"
+	Over  = "over"
+	Half  = "server"
+	Off   = 1
 )
 
 // Last tells how the last update went, or is going. Nothing if there was none.

@@ -102,6 +102,11 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 	}
 	s := a.setting()
 	s.Wide = wide
+	for _, c := range changes {
+		if c.What != wire.Link && !unsets(c) {
+			cfg.Folders = a.moves.own(cfg.Folders, c.Folder, s)
+		}
+	}
 	now = cfg.Folders
 	for _, c := range changes {
 		to, shut := held(c.Folder)
@@ -340,8 +345,27 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 	if err := a.replace(by, "", now, text); err != nil {
 		return err
 	}
+	if here {
+		if err := a.linkedHere(changes); err != nil {
+			return err
+		}
+	}
 	if spread {
 		a.spread(old, changes)
+	}
+	return nil
+}
+
+// linkedHere takes over that a person linked folders in the window of this computer, whatever a phone
+// did with them before.
+func (a *App) linkedHere(changes []wire.Change) error {
+	by := a.Config().ByPhone
+	for _, c := range changes {
+		if _, is := by[c.Folder]; is && c.What == wire.Link && c.To == wire.Yes {
+			if err := a.keep(func(now *Config) { now.madeByPhone(c.Folder, false) }); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -383,6 +407,7 @@ func (a *App) ChooseModels(q ModelChoice) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	q.Folder = a.moves.ruled(cfg.Folders, q.Folder)
+	cfg.Folders = a.moves.own(cfg.Folders, q.Folder, a.setting())
 	if q.Every {
 		if len(q.Picks) > 0 {
 			return errors.New("choose some models or every model, not both")
@@ -439,6 +464,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	}
 	cuts, accounts := []wire.Cut{}, a.settingOf(cfg).Accounts
 	for _, c := range changes {
+		list = a.moves.own(list, c.Folder, a.settingOf(cfg))
 		next, wider, err := rights.Apply(list, c)
 		if err != nil {
 			continue
@@ -557,14 +583,15 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
-	now = a.moves.beside(old.Folders, now)
+	to := old
+	to.Mode, to.Chosen, to.Direct = next.Mode, next.Chosen, next.Direct
+	now = a.moves.beside(old.Folders, now, a.settingOf(to))
 	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
-	to := old
-	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	to.Far, to.Apart, to.Folders = next.Far, next.Apart, now
 	changed, err := a.mayOpen(old, to)
 	if err != nil && session != "" { // its agent hears this, and not why
 		return errWider
@@ -583,6 +610,10 @@ func (a *App) put(by, session string, next setup, text []string) error {
 			return unsaved{err}
 		}
 	}
+	if err := a.toolsStay(now, old.Accounts); err != nil {
+		return unsaved{err}
+	}
+	wasFree := a.apartFree()
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
 	}); err != nil {
@@ -601,10 +632,13 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		a.mu.Lock()
 		a.relink()
 		a.mu.Unlock()
+	} else {
+		a.apartNews(wasFree)
 	}
 	go func() {
 		a.tellFolders(context.Background())
 		a.tellMissing(context.Background(), false)
+		a.tellTools(context.Background())
 	}()
 	a.startRepos()
 	a.readyAhead()
@@ -1070,6 +1104,9 @@ func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply
 	if w.Apart && !slices.Contains(apartTools, tool) {
 		return agent.Reply{Text: noTool(tool)}
 	}
+	if isToolName(tool) {
+		return a.useTool(session, w, tool, input)
+	}
 	switch tool {
 	case "show_setup":
 		return agent.Reply{Text: a.showSetup(w), OK: true}
@@ -1091,6 +1128,8 @@ func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply
 		return said(a.push(session, w, input))
 	case deskTool.Name:
 		return a.useDesk(session, w, input)
+	case askTool.Name:
+		return said(a.askForTool(session, w, input))
 	case "read_note":
 		return said(a.readNote(session, w, input))
 	case "propose_note":
@@ -1236,6 +1275,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	old := a.Config().Folders
 	a.unlinks(q.Changes)
 	if err := a.replace("approved in a session", session, now, text); err != nil {
+		return err.Error(), false
+	}
+	if err := a.linkedHere(q.Changes); err != nil {
 		return err.Error(), false
 	}
 	a.spread(old, q.Changes)

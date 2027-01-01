@@ -175,7 +175,7 @@ func (k *askNet) answers(thread, kind, paid string) wire.PrivateAnswered {
 func (k *askNet) hears(want string) {
 	k.t.Helper()
 	got := ""
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(inTime); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if got = k.last(k.boss).Text; strings.HasSuffix(got, "The private task that you asked for: "+want) {
 			return
 		}
@@ -416,9 +416,7 @@ func TestWhoReadsAPrivateThread(t *testing.T) {
 	}
 
 	// While a session uses the desktop there, nothing of it is on that screen. A phone goes on.
-	k.srv.desks.mu.Lock()
-	k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-	k.srv.desks.mu.Unlock()
+	k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive})
 	for what, body := range map[string]any{"look": privateLooks{Thread: id}, "word": stop} {
 		if code, text := k.tells("pc", "key", what, body); code != http.StatusForbidden || own(text) {
 			t.Errorf("%s while the desktop is used: %d %s", what, code, text)
@@ -786,6 +784,25 @@ func TestAPartThatNeverBegan(t *testing.T) {
 	k.hello.Accounts[2].Private = nil // a person switched its model off
 	k.links()
 	k.until("it hears of it", func() bool { return k.last(k.boss).Seq > seq })
+	k.hears("did not start")
+}
+
+// That a thread goes and whether it began are one word about it. Who looks in between would tell the
+// one that asked that it finished.
+func TestAPartGoesInOneWord(t *testing.T) {
+	k := newAskNet(t)
+	id, _ := store.ReadPrivateID(k.says(k.starts(k.asks(), "/f/1"), 200)[0])
+	over := make(chan struct{})
+	k.srv.asks.mu.Lock()
+	go func() { defer close(over); k.srv.privateAccounts(k.pc, k.hello.Accounts[:1]) }()
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if k.srv.privates.book.Is(id) != "" {
+			t.Error("it goes while somebody looks at the asks")
+			break
+		}
+	}
+	k.srv.asks.mu.Unlock()
+	<-over
 	k.hears("did not start")
 }
 

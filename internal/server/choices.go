@@ -211,17 +211,26 @@ func bare(text string) string {
 	}, text))
 }
 
+// mayPress says why somebody cannot answer a choice or let a session go on: a browser beside agents, and
+// the window of such a computer while a session has its desktop. An agent could do it there.
+func (s *Server) mayPress(c caller, what string) error {
+	if !c.mayApprove && !c.isComputer {
+		return refusal{http.StatusForbidden, "a computer that runs agents cannot " + what + " this in a browser; use a phone or that computer's Workmate window"}
+	}
+	if c.isComputer && s.desks.usedOn(c.id) {
+		return refusal{http.StatusForbidden, "a session uses this computer now and could press this itself; " + what + " it on another device"}
+	}
+	return nil
+}
+
 // answerTo makes the answer to a choice out of a message, and what is stored as its text. Only
 // a person gives one, from where they can also say yes to something.
 func (s *Server) answerTo(c caller, me wire.Session, id, words string) (string, *wire.AnswerTo, error) {
 	if id == "" {
 		return words, nil, nil
 	}
-	if !c.mayApprove && !c.isComputer {
-		return "", nil, refusal{http.StatusForbidden, "a computer that runs agents cannot answer this in a browser; use a phone or that computer's Workmate window"}
-	}
-	if c.isComputer && s.desks.usedOn(c.id) {
-		return "", nil, refusal{http.StatusForbidden, "a session uses this computer now and could press this itself; answer on another device"}
+	if err := s.mayPress(c, "answer"); err != nil {
+		return "", nil, err
 	}
 	x := s.store.Choice(me.ID, id)
 	if x.ID == "" {

@@ -343,6 +343,19 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 	return b, dir, nil
 }
 
+// boxable says why a repository cannot go in a sandbox, if it cannot: all of it goes there, and a
+// part of it is closed to the model. The function holds tells whether git has a folder in it.
+func (a *App) boxable(list []wire.Folder, folder, account, model string, holds func(path string) (bool, error)) error {
+	for _, h := range a.hidden(list, folder, account, model) {
+		if in, err := holds(h); err != nil {
+			return err
+		} else if in {
+			return errors.New("this account may not work in " + h + ", and that is part of the same repository")
+		}
+	}
+	return nil
+}
+
 // fill puts the repository in a sandbox, and returns the commit it is at.
 func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name, branch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
@@ -357,12 +370,8 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name
 	if git.HasBranch(ctx, folder, branch) { // the sandbox was lost, its commits were not
 		from = "refs/heads/" + branch
 	}
-	for _, h := range a.hidden(a.rules(work{Account: account, Real: model}), folder, account, model) {
-		if in, err := git.Holds(ctx, folder, from, h); err != nil {
-			return "", err
-		} else if in {
-			return "", errors.New("this account may not work in " + h + ", and that is part of the same repository")
-		}
+	if err := a.boxable(a.rules(work{Account: account, Real: model}), folder, account, model, func(path string) (bool, error) { return git.Holds(ctx, folder, from, path) }); err != nil {
+		return "", err
 	}
 	commit, err := git.Commit(ctx, folder, from)
 	if err != nil {
@@ -372,6 +381,13 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name
 	return commit, b.TakeIn(ctx, name, commit, branch, who, email, origin, func(w io.Writer) error { return git.Bundle(ctx, folder, from, w) })
 }
 
+// comesBack reports whether what a session made in its sandbox may come to its folder.
+func (a *App) comesBack(w work) bool {
+	list := a.rules(w)
+	f := rights.Around(list, w.Folder)
+	return f != nil && may(list, w) == nil && rights.Least(rights.Of(f, w.Account).Write, wire.Yes) != wire.No
+}
+
 // bring takes the new commits of a session out of its sandbox, to its own
 // branch in the linked folder. Nothing else ever comes out.
 func (a *App) bring(ctx context.Context, session string) error {
@@ -379,9 +395,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	list := a.rules(w)
-	f := rights.Around(list, w.Folder)
-	if f == nil || may(list, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
+	if !a.comesBack(w) {
 		return nil
 	}
 	a.boxes.give.Lock()
@@ -475,6 +489,9 @@ func (a *App) whyPushes(w work, from string) string {
 	return a.whyAsks(w, wire.Push)
 }
 
+// pushAsks reports whether the tool for that asks first.
+func (a *App) pushAsks(w work, level string) bool { return level == wire.Asks && !a.auto(w) }
+
 // push sends the branch of a session to where its repository came from. The
 // app does that itself, so the sign-in never reaches the agent.
 func (a *App) push(session string, w work, input json.RawMessage) (string, bool) {
@@ -514,7 +531,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if err := a.leadsOnly(ctx, p.folder, at...); err != nil { // nobody is asked for what cannot be
 		return err.Error(), false
 	}
-	if p.level() == wire.Asks && !a.auto(a.works.get(session)) {
+	if a.pushAsks(a.works.get(session), p.level()) {
 		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
 			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
 			return no, false

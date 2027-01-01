@@ -44,7 +44,50 @@ type shift struct {
 	Marked bool     `json:"marked,omitempty"` // the mark is in it; before that nothing moved
 	There  bool     `json:"there,omitempty"`  // it is at the new place, and all here follows that; only the server still has to
 	Back   string   `json:"back,omitempty"`   // the earlier one that it puts back
+	Phone  bool     `json:"phone,omitempty"`  // a person asked it on a phone
+	Tools  []string `json:"tools,omitempty"`  // that the new name had a choice for already, by ID: they wait in it for Use here
 	Anew   bool     `json:"anew,omitempty"`   // the server lost it: a hold by this ID has to be asked, or was, and this app does not know yet what was taken away until then
+
+	// Only of one that gets another folder around it; see place.go.
+	Keep   bool                 `json:"keep,omitempty"`   // with the rules that counted at the old place
+	Bare   bool                 `json:"bare,omitempty"`   // it had no rules of its own when it began; see own
+	Wide   map[string]bool      `json:"wide,omitempty"`   // which folders hold a home folder or a whole disk
+	Before []wire.Folder        `json:"before,omitempty"` // of one that puts a move back: its rules just before that move, by the place where it goes
+	After  []wire.Folder        `json:"after,omitempty"`  // and just after it, by the place where it is
+	Was    []wire.Folder        `json:"was,omitempty"`    // its own rules at the old place, once they go
+	Now    []wire.Folder        `json:"now,omitempty"`    // and those that it gets
+	Ends   map[string]lostYeses `json:"ends,omitempty"`   // yeses that sessions lose by it
+
+	set  bool // the setup has the rules at the new place, and none at the old one
+	flat bool // move.json has it in the form of a rename; see readShift
+}
+
+// otherPlace is the form that move.json has for one that gets another folder around it. An app of before that
+// could be does not find what it looks for there, so it says that it cannot read the file, and does not
+// start. In the form of a rename it would take it for one, and give the folder the rules for that.
+type otherPlace struct {
+	Move *shift `json:"move"`
+}
+
+func (x shift) written() ([]byte, error) {
+	if x.crosses() {
+		return json.Marshal(otherPlace{&x})
+	}
+	return json.Marshal(x)
+}
+
+// readShift reads both forms. The first app that knew another place wrote that in the form of a rename.
+func readShift(b []byte) (x shift, err error) {
+	var y otherPlace
+	if err = json.Unmarshal(b, &y); err == nil && y.Move != nil {
+		x = *y.Move
+	} else if err == nil {
+		err, x.flat = json.Unmarshal(b, &x), true
+	}
+	if err == nil && (x.ID == "" || !filepath.IsAbs(x.From) || !filepath.IsAbs(x.To)) {
+		err = errors.New("it is not whole")
+	}
+	return x, err
 }
 
 // shifts is the one that goes on, if there is one.
@@ -76,7 +119,7 @@ type shifts struct {
 
 var (
 	errMoves      = errors.New("another folder gets another name now; try it again after that")
-	errOnlyName   = errors.New("a folder can only get another name now, and not another place")
+	errOnlyName   = errors.New("a phone can only give a folder another name, and not another place")
 	errMoveCut    = errors.New("stopped by a test")
 	errDisk       = errors.New("The disk does not answer.")
 	errUnheard    = errors.New("a right that was taken away on another device did not come through yet")
@@ -120,10 +163,7 @@ func (m *shifts) open(path string) error {
 	} else if err != nil {
 		return err
 	}
-	var x shift
-	if err = json.Unmarshal(b, &x); err == nil && (x.ID == "" || !filepath.IsAbs(x.From) || !filepath.IsAbs(x.To)) {
-		err = errors.New("it is not whole")
-	}
+	x, err := readShift(b)
 	if err != nil {
 		// The mark goes last, when all is done or taken back. So without one nothing waits for this file.
 		return errors.New("Workmate does not start, because it cannot read " + path + " (" + err.Error() + "). That file says which folder was getting another name. " +
@@ -140,11 +180,12 @@ func (m *shifts) note(f func(*shift)) error {
 	defer m.mu.Unlock()
 	x := *m.now
 	f(&x)
-	b, err := json.Marshal(x)
+	b, err := x.written()
 	if err == nil {
 		err = store.WriteFile(m.path, b)
 	}
 	if err == nil {
+		x.flat = false
 		m.now = &x
 	}
 	return err
@@ -203,7 +244,7 @@ func (m *shifts) around(path string) error {
 }
 
 func (m *shifts) whyLocked() error {
-	text := "this folder gets another name now: " + m.now.From + " becomes " + m.now.To
+	text := "this folder gets " + m.now.gets() + " now: " + m.now.From + " becomes " + m.now.To
 	if m.why != "" {
 		text += ". " + m.why
 	}
@@ -239,11 +280,18 @@ func (m *shifts) waitsFor(why string) {
 // beside keeps the rules for the new place beside those for the old one, so that they count
 // from the first moment, whatever a person changes meanwhile. old is the list before that
 // change. If the folder has no rules of its own there is nothing to keep.
-func (m *shifts) beside(old, now []wire.Folder) []wire.Folder {
+func (m *shifts) beside(old, now []wire.Folder, s rights.Setting) []wire.Folder {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	x := m.now
-	if x == nil || !x.Marked || x.There || m.ends || x.sameName() || !x.rules(old) && !x.rules(now) {
+	if x == nil || !x.Marked || x.There || m.ends || x.sameName() {
+		return now
+	} else if x.crosses() {
+		if x.set {
+			return now
+		}
+		return x.placed(old, now, withWide(s, x.Wide))
+	} else if !x.rules(old) && !x.rules(now) {
 		return now
 	}
 	mine := slices.DeleteFunc(rights.Clone(now), func(f wire.Folder) bool { return !rights.Within(x.From, f.Path) })
@@ -268,7 +316,7 @@ func (m *shifts) ruled(list []wire.Folder, path string) string {
 			return f.Path == top || strings.HasPrefix(f.Path, strings.TrimRight(top, `/\`)+string(filepath.Separator))
 		})
 	}
-	if x.There || !has(x.From) && has(x.To) {
+	if x.There || x.set || !x.crosses() && !has(x.From) && has(x.To) {
 		return rights.Rebase(x.From, x.To, path)
 	}
 	return rights.Rebase(x.To, x.From, path)
@@ -307,10 +355,10 @@ func (x shift) rules(list []wire.Folder) bool {
 
 // without leaves out the rules for the new place, as long as those for the old one are there.
 func (x shift) without(list []wire.Folder) []wire.Folder {
-	if x.sameName() || !x.rules(list) {
+	if x.sameName() || !x.rules(list) && (x.set || !x.crosses()) {
 		return list
 	}
-	return slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(x.To, f.Path) })
+	return x.others(list)
 }
 
 // told gives the folders as the server has to know them. It hears of the new place in one
@@ -323,6 +371,11 @@ func (m *shifts) told(list []wire.Folder) []wire.Folder {
 		return list
 	} else if x.rules(list) && !x.sameName() {
 		return x.without(list)
+	} else if x.crosses() { // what it had there does not follow from what it has now
+		if list = x.others(list); x.set || x.There {
+			list = append(list, rights.Clone(x.Was)...)
+		}
+		return list
 	}
 	return rights.Rename(list, x.To, x.From)
 }
@@ -422,32 +475,36 @@ func (m *shifts) isCut() bool {
 	return m.cut
 }
 
-// MoveFolder gives a folder another name in the folder that it is in. A person asked for it in
+// MoveFolder gives a folder another name, or a place in another folder. A person asked for it in
 // the window of this computer, after the look that saw is. If something is in the way, or more is lost
-// than that look said, nothing changed. An error says that it could not even look.
-func (a *App) MoveFolder(ctx context.Context, path, in, name string, saw ToMove) (Moved, error) {
-	if in != "" && filepath.Clean(in) != filepath.Dir(path) {
-		return Moved{}, errOnlyName
+// or allowed than that look said, nothing changed. An error says that it could not even look.
+func (a *App) MoveFolder(ctx context.Context, path, in, name string, keep bool, saw ToMove) (Moved, error) {
+	return a.moveFolder(ctx, wanted{goal: inOther(path, in, name, keep), saw: saw})
+}
+
+// inOther is what a person asks, where the folder that it is in is no other one.
+func inOther(path, in, name string, keep bool) goal {
+	if in == "" || sameRuled(filepath.Clean(in), filepath.Dir(path)) {
+		return goal{path: path, name: name}
 	}
-	return a.moveFolder(ctx, wanted{path: path, name: name, saw: saw})
+	return goal{path: path, in: filepath.Clean(in), name: cmp.Or(name, filepath.Base(path)), keep: keep}
 }
 
 // PutNameBack gives a folder the name that it had before one of these. It is the same the other
 // way round, with all that is looked at and all that can be in the way.
 func (a *App) PutNameBack(ctx context.Context, id string, saw ToMove) (Moved, error) {
-	return a.moveFolder(ctx, wanted{back: id, saw: saw})
+	return a.moveFolder(ctx, wanted{goal: goal{back: id}, saw: saw})
 }
 
-// wanted is what a person asked: another name, or with back the one from before that move. Then the
-// folder and the name follow from that one.
+// wanted is what a person asked. With back the rest follows from that move.
 type wanted struct {
-	path, name, back string
-	saw              ToMove
-	wish             string // the ID of the wire.Wish, if they asked it on a phone. Then no rule may change
+	goal
+	saw  ToMove
+	wish string // the ID of the wire.Wish, if they asked it on a phone. Then no rule may change
 }
 
 func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
-	m, path, name, back, saw := &a.moves, q.path, q.name, q.back, q.saw
+	m, g, saw := &a.moves, q.goal, q.saw
 	if !m.turn.TryLock() {
 		return Moved{}, errMoves
 	}
@@ -456,19 +513,23 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 		return Moved{}, errMoveCut
 	}
 	if x, waits := m.get(); waits {
-		if err := m.heldAt(path); err != nil {
+		if err := m.heldAt(g.path); err != nil {
 			return Moved{}, err
 		}
-		return Moved{}, errors.New("the folder " + x.From + " still gets another name; that has to be finished first")
+		return Moved{}, errors.New("the folder " + x.From + " still gets " + x.gets() + "; that has to be finished first")
 	}
-	if back != "" { // with the turn, so that it does not get another name in between
+	if g.back != "" { // with the turn, so that it does not get another name in between
 		var err error
-		if path, name, err = a.goesBack(back); err != nil {
+		if g, err = a.goesBack(g.back); err != nil {
 			return Moved{}, err
-		} else if q.wish != "" && path != q.path {
+		} else if q.wish != "" && g.path != q.path {
 			return Moved{}, errNamedSince
 		}
 	}
+	if g.in != "" && q.wish != "" { // only a person in the window of this computer moves one
+		return Moved{}, errOnlyName
+	}
+	back := g.back
 	// The page can be closed meanwhile, and the app waits for this before it closes.
 	life, ended, err := a.untilQuit(context.WithoutCancel(ctx))
 	if err != nil {
@@ -486,7 +547,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 		close(rest)
 	}()
 
-	look, holds := a.looksAtMove(life, shiftLook, path, "", name, back)
+	look, holds := a.looksAtMove(life, shiftLook, g)
 	if q.wish != "" {
 		look.InWay = append(a.onlyHere(look, back), look.InWay...)
 	}
@@ -522,12 +583,15 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 	defer leave()
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
-	x := shift{ID: cmp.Or(q.wish, store.NewID()), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
+	x := shift{ID: cmp.Or(q.wish, store.NewID()), From: g.path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back, Keep: g.keep, Phone: q.wish != ""}
 	held, list := a.holdsMove(life, x, q.wish != "")
 	if len(list) > 0 {
 		return stops(list...)
 	}
 	cut := held.Cut
+	for _, t := range held.Tools {
+		x.Tools = append(x.Tools, t.ID)
+	}
 	if err := m.after("held"); err != nil {
 		return out, err
 	}
@@ -542,11 +606,14 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 			return free(list...)
 		}
 	}
-	if out.losesMore(saw) {
+	again := func() (Moved, error) {
 		a.letMoveGo(life, x, &wire.NotRenamed{More: true})
 		out.More = true
-		out.ToMove, _ = a.looksAtMove(life, moveTime, path, "", name, back) // that one asks the others too
+		out.ToMove, _ = a.looksAtMove(life, moveTime, g) // that one asks the others too
 		return stops()
+	}
+	if out.losesMore(saw) {
+		return again()
 	}
 	if !a.waits(life, func() bool { return a.knowsCut(cut) }) {
 		return free(hurdle(wayServer, "A change of rights from another device did not come through yet, so nothing changed. Try it again."))
@@ -564,7 +631,25 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 	if len(list) > 0 {
 		return free(list...)
 	}
-	list = a.stillInWay(life, x, name, cut)
+	var then []wire.Folder // the rules after it
+	if x.crosses() {
+		if err := x.undoes(a.Config().Went); err != nil {
+			open()
+			return free(hurdle(wayPlace, "Workmate cannot read which rules it had before: "+err.Error()))
+		}
+		now, table, sum, err := a.tableOf(x)
+		if err != nil {
+			open()
+			return free(hurdle(wayNew, err.Error()))
+		}
+		then, out.Table, out.Rules = now, &table, sum
+		x.Bare = x.itself(a.Config().Folders) == nil
+		if _, x.Wide = a.movingSetting(x); out.moreThan(saw) { // with all locked: nobody can change a rule any more
+			open()
+			return again()
+		}
+	}
+	list = a.stillInWay(life, x, g, then, cut)
 	if q.wish != "" { // now the rules cannot change any more
 		list = append(a.onlyHere(out.ToMove, back), list...)
 	}
@@ -847,18 +932,21 @@ func (a *App) closesFor(ctx context.Context, x shift) (open func(), list []Hurdl
 
 // stillInWay looks once more when nothing can begin any more, and lets the agents without work
 // go. What is in the folder, and what the server says, was seen while it was held.
-func (a *App) stillInWay(ctx context.Context, x shift, name string, cut int64) (list []Hurdle) {
+func (a *App) stillInWay(ctx context.Context, x shift, g goal, then []wire.Folder, cut int64) (list []Hurdle) {
 	if err := a.workable(x.From); err != nil {
 		return []Hurdle{hurdle(wayPlace, err.Error())}
 	}
-	to, err := a.newPlaceOf(x.From, "", name)
+	to, err := a.newPlaceOf(g)
 	if err != nil {
 		return []Hurdle{hurdle(wayNew, err.Error())}
 	} else if to != x.To {
 		return []Hurdle{hurdle(wayNew, "The new name leads to another place now. Try it again.")}
 	}
 	list = append(a.staysPut(x.From), a.keptAt(x.From, x.To)...)
-	_, _, more := a.tiedTo(x.From, x.To)
+	if x.crosses() {
+		list = append(list, a.restsIn(x.From)...)
+	}
+	_, _, more := a.tiedTo(x.From, x.To, then)
 	list = append(list, more...)
 	if named, err := a.offerNames(x.From, x.To); err == nil { // one that cannot be read is never begun
 		list = append(list, named...)
@@ -1076,9 +1164,18 @@ func (a *App) tellsGit(ctx context.Context, x shift) (mends []string) {
 func (a *App) follows() error {
 	m := &a.moves
 	x, _ := m.get()
-	if err := a.works.rebase(x.at); err != nil {
+	s, told := withWide(a.setting(), x.Wide), map[string][]string{}
+	if x.crosses() {
+		if err := a.settles(s); err != nil {
+			return err
+		}
+		x, _ = m.get()
+		told = a.toldAll(x.others(a.Config().Folders)) // those for the new place are there already
+	}
+	if err := a.works.rebase(x.at, func(id string, w *work) *work { return x.drops(x.Ends[id], w) }); err != nil {
 		return err
 	}
+	a.forgetsYeses(x.Ends)
 	if err := m.after("works"); err != nil {
 		return err
 	}
@@ -1107,20 +1204,38 @@ func (a *App) follows() error {
 	if err := a.notesName(x.At); err != nil {
 		return err
 	}
+	if err := a.toolsFollow(x); err != nil {
+		return err
+	}
+	if err := m.after("tools"); err != nil {
+		return err
+	}
 	old := a.Config().Folders
 	ends := func(on bool) {
 		m.mu.Lock()
 		m.ends = on
 		m.mu.Unlock()
 	}
+	set := func(on bool) {
+		m.mu.Lock()
+		m.now.set = on
+		m.mu.Unlock()
+	}
 	ends(true)
 	if err := a.keep(func(c *Config) {
 		// If this was done before, only the rules for the new place are left.
-		c.Folders = x.without(c.Folders)
+		if !x.crosses() {
+			c.Folders = x.without(c.Folders)
+		} else if !x.set {
+			c.Folders = x.arrived(c.Folders, s)
+		}
 		*c = rebaseConfig(x.From, x.To, *c)
 		c.Went = x.wentIn(c.Went)
+		c.toolsWait(x)
+		set(true)
 	}); err != nil {
 		ends(false)
+		set(x.set)
 		return err
 	}
 	if err := m.after("setup"); err != nil {
@@ -1137,16 +1252,21 @@ func (a *App) follows() error {
 	m.mu.Unlock()
 	a.forgets(x)
 	a.enforce(old, a.Config().Folders)
+	a.recheckDesk()
+	if x.crosses() {
+		a.tellsClosed(told)
+	}
 	return nil
 }
 
-// rebase gives what is known of all sessions other places, on the disk first.
-func (w *works) rebase(at func(string) string) error {
+// rebase gives what is known of all sessions other places, on the disk first. Before that, drops takes
+// off what a session may not go on with.
+func (w *works) rebase(at func(string) string, drops func(id string, w *work) *work) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	all := make(map[string]*work, len(w.all))
 	for id, x := range w.all {
-		all[id] = x.rebased(at)
+		all[id] = drops(id, x).rebased(at)
 	}
 	b, err := json.Marshal(all)
 	if err == nil {
@@ -1388,7 +1508,17 @@ func (a *App) holdsAnew(ctx context.Context) error {
 	} else if err := a.knowsLast(ctx, out.Last); err != nil {
 		return err
 	}
+	// A tool can have got a choice for the new name since the copy that the server goes by now.
+	for _, t := range out.Tools {
+		if !slices.Contains(x.Tools, t.ID) {
+			x.Tools = append(slices.Clone(x.Tools), t.ID)
+		}
+	}
+	if err := m.note(func(now *shift) { now.Tools = x.Tools }); err != nil {
+		return err
+	}
 	if err := a.keep(func(c *Config) { // else the server would not know which one is put back
+		c.toolsWait(x)
 		c.Went = each(c.Went, func(w Went) Went {
 			if w.At == x.At {
 				w.ID = x.ID
@@ -1398,6 +1528,7 @@ func (a *App) holdsAnew(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	go a.tellTools(context.Background())
 	return m.note(func(x *shift) { x.Anew = false })
 }
 
@@ -1407,8 +1538,16 @@ func (a *App) holdsAnew(ctx context.Context) error {
 // it back, or brings the app in line with the disk. The server hears it with the connection.
 func (a *App) resumes() {
 	x, is := a.moves.get()
+	if is {
+		a.moves.mu.Lock() // the list has it since the rules are at the new place
+		a.moves.now.set = slices.ContainsFunc(a.cfg.Went, func(w Went) bool { return w.At == x.At })
+		a.moves.mu.Unlock()
+	}
 	if !is || x.There {
 		if is {
+			if err := a.takesOver(); err != nil {
+				log.Printf("the form of a move stays as an earlier app wrote it: %v", err)
+			}
 			a.moves.waitsFor("It waits for the server.")
 		}
 		return
@@ -1419,11 +1558,15 @@ func (a *App) resumes() {
 // settlesMove does that. The caller holds what closesFor holds, or is the start of the app.
 func (a *App) settlesMove(ctx context.Context) {
 	m := &a.moves
+	if err := a.takesOver(); err != nil { // before any rule is worked out again
+		m.waitsFor(err.Error())
+		return
+	}
 	x, _ := m.get()
 	there, err := m.whereIs(x)
 	if err == nil && !there {
 		if err = a.takesBack(); err == nil {
-			a.journal.write("a folder keeps its name, because Workmate stopped just before it got another one: " + x.From)
+			a.journal.write("a folder stays as it was, because Workmate stopped just before it got " + x.gets() + ": " + x.From)
 			m.bar(x)
 			return
 		}
@@ -1437,7 +1580,7 @@ func (a *App) settlesMove(ctx context.Context) {
 			log.Printf("git did not hear of the new place of a folder: %v", err) // it does before the next turn
 		}
 		if err = a.follows(); err == nil {
-			a.journal.write("a folder got another name, and Workmate finished that now: " + x.To)
+			a.journal.write("a folder got " + x.gets() + ", and Workmate finished that now: " + x.To)
 			return
 		}
 	}
@@ -1499,6 +1642,9 @@ func (a *App) watchMove(ctx context.Context) {
 			a.goesOn(ctx)
 			m.turn.Unlock()
 		}
+		if linked && !m.isCut() {
+			a.tellsLeft(ctx)
+		}
 	}
 }
 
@@ -1512,6 +1658,16 @@ type Went struct {
 	To   string `json:"to"`
 	At   int64  `json:"at"`             // no two have the same
 	Over bool   `json:"over,omitempty"` // nobody puts it back: a person left it, it put another one back, or the folder is gone
+	Tell bool   `json:"tell,omitempty"` // a person left it, and the server does not know that yet
+
+	// Of one that got another folder around it: whether it kept its rules, and its own rules just before
+	// it and just after it, as long as it can be put back.
+	Keep bool            `json:"keep,omitempty"`
+	Was  json.RawMessage `json:"was,omitempty"`
+	Now  json.RawMessage `json:"now,omitempty"`
+	Back string          `json:"back,omitempty"` // the one that this puts back
+
+	Tools []string `json:"tools,omitempty"` // those that wait in it since this one, by ID; see Config.toolsWait
 }
 
 // wentIn gives the list with this one in it, once.
@@ -1519,7 +1675,14 @@ func (x shift) wentIn(list []Went) []Went {
 	if slices.ContainsFunc(list, func(w Went) bool { return w.At == x.At }) {
 		return list
 	}
-	return append(slices.Clone(list), Went{ID: x.ID, From: x.From, To: x.To, At: x.At, Over: x.Back != ""})
+	w := Went{ID: x.ID, From: x.From, To: x.To, At: x.At, Over: x.Back != ""}
+	if x.crosses() {
+		if w.Keep, w.Back = x.Keep, x.Back; !w.Over {
+			w.Was, _ = json.Marshal(x.Was)
+			w.Now, _ = json.Marshal(x.Now)
+		}
+	}
+	return append(slices.Clone(list), w)
 }
 
 // sameRuled goes by the capitals of the system that the path is of, as the rules do.
@@ -1546,8 +1709,9 @@ func (c Config) binned(path string) bool {
 // CanGoBack is a folder that got another name and can get its old one again.
 type CanGoBack struct {
 	ID   string `json:"id"`
-	Path string `json:"path"` // as it is now
-	Name string `json:"name"` // the old one
+	Path string `json:"path"`         // as it is now
+	Name string `json:"name"`         // the old one
+	In   string `json:"in,omitempty"` // where it was, if that is in another folder
 	At   int64  `json:"at"`
 }
 
@@ -1556,48 +1720,71 @@ func (a *App) canGoBack() []CanGoBack {
 	cfg, out := a.Config(), []CanGoBack{}
 	for i, w := range cfg.Went {
 		if path, is := cfg.wentTo(i); is && !w.Over && !cfg.binned(path) && a.moves.heldAt(path) == nil {
-			out = append(out, CanGoBack{ID: w.ID, Path: path, Name: filepath.Base(w.From), At: w.At})
+			out = append(out, CanGoBack{ID: w.ID, Path: path, Name: filepath.Base(w.From), In: cfg.goesTo(i, path).in, At: w.At})
 		}
 	}
 	return out
 }
 
-// goesBack gives the folder of one of them as it is now, and the name that it had.
-func (a *App) goesBack(id string) (path, name string, err error) {
+// goesBack gives the folder of one of them as it is now, and the name and place that it had.
+func (a *App) goesBack(id string) (g goal, err error) {
 	cfg := a.Config()
 	i := slices.IndexFunc(cfg.Went, func(w Went) bool { return w.ID == id })
 	if i < 0 || cfg.Went[i].Over {
-		return "", "", errors.New("this new name cannot be put back any more; give the folder its old name yourself")
+		return g, errors.New("this new name cannot be put back any more; give the folder its old name yourself")
 	}
 	path, is := cfg.wentTo(i)
 	if !is {
-		return "", "", errNamedSince
+		return g, errNamedSince
 	} else if cfg.binned(path) {
-		return "", "", errors.New("this folder was deleted: " + path + ". Put that back first, in Settings under Deleted folders")
+		return g, errors.New("this folder was deleted: " + path + ". Put that back first, in Settings under Deleted folders")
 	}
-	return path, filepath.Base(cfg.Went[i].From), nil
+	return cfg.goesTo(i, path), nil
 }
 
 // LookAtBack is LookAtMove for one that a person wants to put back.
 func (a *App) LookAtBack(ctx context.Context, id string) (ToMove, error) {
-	path, name, err := a.goesBack(id)
+	g, err := a.goesBack(id)
 	if err != nil {
 		return ToMove{}, err
 	}
-	out, _ := a.looksAtMove(ctx, moveTime, path, "", name, id)
+	out, _ := a.looksAtMove(ctx, moveTime, g)
 	return out, nil
 }
 
 // LeaveName is that a person leaves the new name as it is, so nothing offers the old one any more.
 func (a *App) LeaveName(id string) error {
 	err := a.keep(func(c *Config) {
-		c.Went = each(c.Went, func(w Went) Went { w.Over = w.Over || w.ID == id; return w })
+		c.Went = each(c.Went, func(w Went) Went {
+			if w.ID == id && !w.Over {
+				w.Over, w.Tell, w.Was, w.Now = true, true, nil, nil
+			}
+			return w
+		})
 	})
 	if err == nil && a.LinkState() == Linked {
-		// So that no phone offers it either. If the server does not hear it, this app still says no.
-		go a.moveSays(context.Background(), wire.MoveAsk{Do: wire.MoveLeft, ID: id})
+		go a.tellsLeft(context.Background())
 	}
 	return err
+}
+
+// tellsLeft says it to the server, so that no phone offers the old name either. Until that heard it,
+// also after a new start, each connection says it once more. This app says no in any case.
+func (a *App) tellsLeft(ctx context.Context) {
+	for _, w := range a.Config().Went {
+		if !w.Tell {
+			continue
+		}
+		// An answer is enough, also that it does not know this one. Then it offers nothing.
+		if _, code, _ := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLeft, ID: w.ID}); code == 0 || code >= 500 || code == http.StatusForbidden {
+			return
+		}
+		if err := a.keep(func(c *Config) {
+			c.Went = each(c.Went, func(x Went) Went { x.Tell = x.Tell && x.ID != w.ID; return x })
+		}); err != nil {
+			return
+		}
+	}
 }
 
 // leftWith is the list after a folder was removed for good: another one can get its place.
@@ -1670,14 +1857,30 @@ func (a *App) sinceThen(list []wire.Folder, after int64) ([]wire.Folder, error) 
 	if after != 0 && !known(after) && !slices.Contains(names, after) || slices.ContainsFunc(names, func(at int64) bool { return at > after && !known(at) }) {
 		return nil, errors.New("Workmate does not know any more which folders got another name since that setup, so it cannot put it back")
 	}
+	s, had, tops := a.setting(), map[string]hadRules{}, []string{}
+	s.Wide = once(a.wide)
 	for _, w := range went {
 		if w.At <= after {
+			continue
+		}
+		for i := range tops {
+			tops[i] = rights.Rebase(w.From, w.To, tops[i])
+		}
+		if apartFolders(w.From, w.To) {
+			list, tops = w.sinceMoved(list, had, s), append(tops, w.To)
 			continue
 		}
 		if !rights.Within(w.From, w.To) { // else only the capitals differ
 			list = slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(w.To, f.Path) })
 		}
 		list = rights.Rename(list, w.From, w.To)
+	}
+	// What is away from GitHub in a folder that got another place stays that.
+	cfg := a.Config()
+	for _, f := range cfg.Folders {
+		if f.Local && slices.ContainsFunc(tops, func(top string) bool { return rights.Within(top, f.Path) }) {
+			list = rights.Shut(list, f.Path, s)
+		}
 	}
 	return list, nil
 }
@@ -1703,19 +1906,21 @@ type shownLook struct {
 func (a *App) looksForPhone(ctx context.Context, c wire.Command) {
 	out, err := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}, error(nil)
 	x := shownLook{id: store.NewID(), path: c.Folder, name: c.Rename.Name, back: c.Rename.Back}
-	path, name := x.path, x.name
+	g := goal{path: x.path, name: x.name}
 	// The server says that one is done a moment before this app put all away. Who looks then does not
 	// have to hear of that.
 	soon, cancel := context.WithTimeout(ctx, 3*time.Second)
 	a.waits(soon, func() bool { return a.moves.heldAt(x.path) == nil })
 	cancel()
 	if x.back != "" {
-		if path, name, err = a.goesBack(x.back); err == nil && path != x.path {
+		if g, err = a.goesBack(x.back); err == nil && g.path != x.path {
 			err = errNamedSince
+		} else if err == nil && g.in != "" {
+			err = errOnlyName
 		}
 	}
 	if err == nil {
-		x.look, _ = a.looksAtMove(ctx, moveTime, path, "", name, x.back)
+		x.look, _ = a.looksAtMove(ctx, moveTime, g)
 		x.look.InWay = append(a.onlyHere(x.look, x.back), x.look.InWay...)
 		m := &a.moves
 		m.mu.Lock()
@@ -1740,7 +1945,7 @@ func (a *App) looksForPhone(ctx context.Context, c wire.Command) {
 // renamesForPhone does what a person asked there. The server knows from the move itself that it is
 // done. If nothing changed, it hears why.
 func (a *App) renamesForPhone(ctx context.Context, c wire.Command) {
-	m, q := &a.moves, wanted{path: c.Folder, name: c.Rename.Name, back: c.Rename.Back, wish: c.ID}
+	m, q := &a.moves, wanted{goal: goal{path: c.Folder, name: c.Rename.Name, back: c.Rename.Back}, wish: c.ID}
 	if c.ID == "" || (q.name == "") == (q.back == "") {
 		return
 	}
@@ -1853,7 +2058,9 @@ func (a *App) onlyHere(look ToMove, back string) (out []Hurdle) {
 	joins := slices.ContainsFunc(look.Joined, func(o wire.HasToo) bool {
 		return o.Sure && !slices.ContainsFunc(look.before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path })
 	})
-	if joins || look.Joins != (wire.Along{}) {
+	kept := look.Joins
+	kept.Tools = 0 // none of those counts here before somebody in that window says so
+	if joins || kept != (wire.Along{}) {
 		add("there is a folder with the name " + filepath.Base(look.To) + " already, and what Workmate keeps for that would count here too")
 	}
 	if len(out) == 0 && !sameRules(cfg.Folders, look.Path, look.To) {
@@ -1901,6 +2108,9 @@ func (m *shifts) putMark(x shift) error {
 // mark stays as it is.
 func (m *shifts) sureOf(x shift) error {
 	defer syncFolder(filepath.Dir(x.To))
+	if x.crosses() {
+		defer syncFolder(filepath.Dir(x.From))
+	}
 	in, err := markIn(x.To, false)
 	if err != nil {
 		return err

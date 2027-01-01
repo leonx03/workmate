@@ -50,6 +50,28 @@ func (a *App) canHold(in, name string) (string, error) {
 	return path, nil
 }
 
+// canHoldAgain is that for the outermost linked folder that goes back to where it was, so where
+// nothing around it is linked. It is in no place that is closed for agents.
+func (a *App) canHoldAgain(in, name string) (string, error) {
+	path := filepath.Join(in, name)
+	if err := goodName(name); err != nil {
+		return "", err
+	} else if st, err := os.Lstat(in); err != nil {
+		return "", err
+	} else if !st.IsDir() {
+		return "", errors.New("this is no folder: " + in)
+	} else if shuts(a.closed(), in) {
+		return "", errors.New("this is a place for sign-ins or keys, which stays closed for agents")
+	} else if _, err := os.Lstat(path); err == nil {
+		return "", errTaken
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	} else if top := a.anyRepoAround(in); top != "" {
+		return "", errors.New("this folder is a repository, or in one: " + top + ". Choose a folder outside it")
+	}
+	return path, nil
+}
+
 // anyRepoAround is repoAround that also finds a repository around the linked folders.
 // The work folder stays the end: it holds the projects.
 func (a *App) anyRepoAround(path string) string {

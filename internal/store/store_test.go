@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -475,8 +476,23 @@ func TestADamagedNoteOfReports(t *testing.T) {
 		if err != nil || string(aside) != bad {
 			t.Errorf("%q %v", aside, err)
 		}
-		if b, _ := os.ReadFile(path); string(b) != "{}" {
+		if b, _ := os.ReadFile(path); string(b) != `{"itself:":0}` {
 			t.Errorf("%q", b)
+		}
+	}
+}
+
+// An app that leaves the server inside it only takes this file away if it names no session.
+func TestWhenTheNoteOfReportsIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	open(t, dir)
+	now, err := os.ReadFile(filepath.Join(dir, "reports.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]bool{string(now): true, "{}": true, " {} \n": true, `{"abcdefghij":3}`: false, `{"itself:":0,"itself:abcdefghij":3}`: false, "": false, "null": false, `{"a":1`: false} {
+		if NoneOld([]byte(text)) != want {
+			t.Errorf("%q: not %v", text, want)
 		}
 	}
 }
@@ -1203,9 +1219,6 @@ func TestAStopOfWhatWaits(t *testing.T) {
 	s := open(t, dir)
 	id, evs, _ := s.Create(wire.Session{Role: wire.Coordinator}, "hi", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Done})
-	if evs, err := s.Halt(id, "me"); err != nil || len(evs) != 0 {
-		t.Fatalf("a stop of nothing: %+v %v", evs, err)
-	}
 	was, _ := s.Session(id)
 	at := land("x", wire.LandWaits)
 	at.At = was.Updated + 1000
@@ -2232,6 +2245,377 @@ func TestWhereAReplyComes(t *testing.T) {
 		want := cmp.Or(x.from, out[0].Seq)
 		if r := s.Replies(id)[0]; r.From != want || !r.Shows {
 			t.Errorf("%s: %+v, not from %d", what, r, want)
+		}
+	}
+}
+
+// What waits for a limit waits on when the message behind it is refused, whether its agent is there
+// still or not. Only a refusal of its own going on leaves it to a person.
+func TestARefusalKeepsTheWaitForALimit(t *testing.T) {
+	for _, kind := range []string{wire.Done, wire.Stopped} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, dir)
+			id, evs, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &limited{t, dir, s, id}
+			w.add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+			refuse := func() {
+				t.Helper()
+				w.add(wire.Event{Kind: wire.Got, ID: CommandID(w.s.Pending(id)[0])}, wire.Event{Kind: kind, Text: "not allowed"})
+			}
+			w.says("two")
+			w.says("three")
+			w.limit()
+			refuse()
+			if x := w.sum(); x.State != wire.Running || x.Limit != nil || x.Cut {
+				t.Fatalf("one more waits behind it: %s %+v, cut %v", x.State, x.Limit, x.Cut)
+			}
+			refuse()
+			x := w.sum()
+			if x.State != wire.Failed || x.Limit == nil || !x.Limit.ByItself() || len(w.s.Pending(id)) != 0 {
+				t.Fatalf("nothing is behind it: %s %+v", x.State, x.Limit)
+			}
+			if _, err := w.s.GoOnLimited(id, x.Limit.Seq, "me", "a", false); err != nil {
+				t.Fatal(err)
+			}
+			if p := w.s.Pending(id); len(p) != 1 || !strings.HasSuffix(p[0].Text, "\n\none") {
+				t.Fatalf("%+v", p)
+			}
+			refuse()
+			if x := w.sum(); x.Limit != nil || !x.Cut {
+				t.Fatalf("its own going on is refused: %+v, cut %v", x.Limit, x.Cut)
+			}
+			w.button()
+			w.add(wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Done})
+			if x := w.sum(); x.State != wire.Idle || x.Limit != nil || x.Cut {
+				t.Errorf("it is finished: %s %+v, cut %v", x.State, x.Limit, x.Cut)
+			}
+		})
+	}
+	t.Run("a person stopped both", func(t *testing.T) {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+		w := &limited{t, dir, s, id}
+		w.add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		w.says("two")
+		w.limit()
+		if _, err := w.s.Halt(id, "me"); err != nil {
+			t.Fatal(err)
+		}
+		w.add(wire.Event{Kind: wire.Got, ID: CommandID(w.s.Pending(id)[0])}, wire.Event{Kind: wire.Done, Text: "not allowed"})
+		if x := w.sum(); x.Limit != nil || x.Cut {
+			t.Errorf("it waits: %+v, cut %v", x.Limit, x.Cut)
+		}
+	})
+}
+
+// A turn that the agent began by itself has no message to name. A Stop for it is kept with an ID,
+// until the app has it or that turn is over, and changes nothing else of the session.
+func TestAStopOfATurnOfItsOwnIsKept(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	said, done := wire.Event{Kind: wire.Text, Text: "I go on."}, wire.Event{Kind: wire.Done}
+	add := func(evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+		s = open(t, dir)
+	}
+	halt := func(want int) string {
+		t.Helper()
+		got, err := s.Halt(id, "me")
+		if err != nil || len(got) != want {
+			t.Fatal(got, err)
+		}
+		s = open(t, dir)
+		if x, _ := s.Session(id); x.Halter != "me" || len(s.Halting(id)) != 0 {
+			t.Errorf("stopped by %q, %q", x.Halter, s.Halting(id))
+		}
+		return s.HaltsOwn(id)
+	}
+	add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, done)
+	add(said)
+	first := halt(1)
+	if first == "" || halt(0) != first {
+		t.Error("the Stop is not kept, or twice")
+	}
+	add(wire.Event{Kind: wire.Got, ID: "stop:another"})
+	if s.HaltsOwn(id) != first {
+		t.Error("the answer to another Stop ends it")
+	}
+	add(wire.Event{Kind: wire.Got, ID: "stop:" + first})
+	if s.HaltsOwn(id) != "" {
+		t.Error("the app has it, and it is still told")
+	}
+	if second := halt(1); second == "" || second == first {
+		t.Error("one more Stop is not kept")
+	}
+	add(done, said)
+	if s.HaltsOwn(id) != "" {
+		t.Error("the Stop is for the next turn too")
+	}
+	halt(1)
+	add(wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	if x, _ := s.Session(id); x.Parked {
+		t.Error("what a person stopped goes on after an update")
+	}
+}
+
+// What a person missed is each step once, until it is asked again and open or answered, or they
+// write there.
+func TestMissed(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	n := int64(0)
+	boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	add := func(ev wire.Event) {
+		t.Helper()
+		n++
+		ev.Src, ev.N = "app", n
+		if _, err := s.Append(id, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(name, text string) {
+		t.Helper()
+		add(wire.Event{Kind: wire.Ask, ID: name, Tool: "Bash", Text: text})
+	}
+	leave := func(name, text string) {
+		t.Helper()
+		ask(name, text)
+		if _, is, _, err := s.AnswerAsk(id, Nobody(name)); !is || err != nil {
+			t.Fatal(name, is, err)
+		}
+	}
+	is := func(what string, vain bool, want ...string) {
+		t.Helper()
+		for _, when := range []string{"", ", read from disk again"} {
+			m, err := s.Missed(id)
+			got := []string{}
+			for _, x := range m.Left {
+				got = append(got, x.ID)
+				if e, _ := s.Events(id, x.Ask-1, x.Ask+1, 1); len(e) != 1 || e[0].ID != x.ID || e[0].Kind != wire.Ask {
+					t.Errorf("%s%s: the question of %s is not at %d", what, when, x.ID, x.Ask)
+				}
+			}
+			if !slices.Equal(got, want) || m.Vain != vain || m.Session.ID != id || err != nil {
+				t.Errorf("%s%s: %q, in vain %v, %v", what, when, got, m.Vain, err)
+			}
+			s = open(t, dir)
+		}
+	}
+	is("nothing", false)
+	leave("a", "make a")
+	leave("b", "make b")
+	is("two", true, "a", "b")
+	leave("a2", "make a")
+	is("missed once more", true, "b", "a2")
+	ask("a3", "make a")
+	is("asked again", true, "b")
+	add(wire.Event{Kind: wire.Answer, ID: "a3", By: "cancelled"})
+	is("and taken back", true, "b", "a2")
+	ask("a4", "make a")
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "a4", OK: true, By: "phone"})
+	is("asked again and approved", false, "b")
+	add(wire.Event{Kind: wire.Answer, ID: "a4", By: "cancelled"})
+	is("a yes that no agent heard", false, "b", "a2")
+	ask("b2", "make b")
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "b2", By: "phone"})
+	is("asked again and refused", false, "a2")
+	leave("b3", "make b")
+	is("missed after an answer", true, "a2", "b3")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "more", Text: "more", From: boss})
+	is("new work", false, "a2", "b3")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "r", Text: "a report", From: "kid", About: 2})
+	is("a report", false, "a2", "b3")
+	since, _ := s.Missed(id)
+	s.Append(id, wire.Event{Kind: wire.User, ID: "me", Text: "go", By: "phone", Via: boss})
+	is("a reply", false)
+	if now, _ := s.Missed(id); now.Since <= since.Since {
+		t.Errorf("since %d, and before that %d", now.Since, since.Since)
+	}
+	leave("c", "make c")
+	is("after the reply", true, "c")
+	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Archive, OK: true}, wire.Event{Kind: wire.Archive})
+	is("put away and back", true)
+	if _, err := s.Missed("nothing"); err != ErrUnknown {
+		t.Error(err)
+	}
+}
+
+// What a press says is made in the write itself, of how things are then. A no stores nothing.
+func TestAPressIsMadeWhenItIsStored(t *testing.T) {
+	s := open(t, t.TempDir())
+	boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "push"}, Nobody("q"))
+	press := func(name string, no error) ([]wire.Event, int) {
+		saw := -1
+		out, err := s.Press(id, wire.Event{Kind: wire.User, ID: name, Via: boss, By: "phone"}, func(m Missed, ev *wire.Event) error {
+			saw = len(m.Left)
+			ev.Text, ev.Pressed = "again: "+m.Left[0].Step, wire.PressedAsk
+			return no
+		})
+		if err != no {
+			t.Errorf("%s: %v", name, err)
+		}
+		return out, saw
+	}
+	last := func() int64 { x, _ := s.Session(id); return x.Last }
+	was := last()
+	if out, saw := press("a", io.EOF); out != nil || saw != 1 || last() != was {
+		t.Errorf("a no: %+v, %d", out, saw)
+	}
+	if out, saw := press("a", nil); len(out) != 1 || out[0].Text != "again: Bash: push" || out[0].Pressed != wire.PressedAsk || saw != 1 {
+		t.Errorf("%+v, %d", out, saw)
+	} else if MayJoin(out[0]) {
+		t.Error("it joins a turn that goes on")
+	}
+	if out, saw := press("a", nil); out != nil || saw != -1 || last() != was+1 {
+		t.Errorf("the same one again: %+v, %d", out, saw)
+	}
+	if list := s.Replies(id); len(list) != 1 || list[0].Pressed != wire.PressedAsk {
+		t.Errorf("%+v", list)
+	}
+}
+
+// What a person missed is only dealt with once an agent got what they wrote or pressed. If it never does,
+// because somebody took that back or stopped it, the questions wait again, as they did before it.
+func TestAPressThatNoAgentGot(t *testing.T) {
+	const name = "user:press"
+	stop := wire.Event{Kind: wire.Halt, By: "phone", Names: []string{name}}
+	for what, x := range map[string]struct {
+		steps []wire.Event
+		want  []string
+	}{
+		"it waits":                  {nil, nil},
+		"taken back":                {[]wire.Event{{Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, []string{"a", "b"}},
+		"taken back from the app":   {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.TakeBack, ID: name, Order: "o"}, {Kind: wire.TakeBack, ID: name, Order: "o", OK: true}}, []string{"a", "b"}},
+		"only asked back":           {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.TakeBack, ID: name, Order: "o"}}, nil},
+		"stopped":                   {[]wire.Event{stop, {Kind: wire.TakeBack, ID: name, OK: true, Why: wire.OrderStopped}}, []string{"a", "b"}},
+		"the app gives it back":     {[]wire.Event{{Kind: wire.Got, ID: "has:" + name, OK: true}, {Kind: wire.Got, ID: name}, {Kind: wire.Done}}, []string{"a", "b"}},
+		"the agent got it":          {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}}, nil},
+		"got, and stopped after it": {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}, stop, {Kind: wire.Done}}, nil},
+		"another reply behind it":   {[]wire.Event{{Kind: wire.User, ID: "more", Text: "more", By: "phone", Via: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, nil},
+		"and that one goes too": {[]wire.Event{{Kind: wire.User, ID: "more", Text: "more", By: "phone", Via: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"},
+			{Kind: wire.TakeBack, ID: "user:more", OK: true, By: "phone"}}, []string{"a", "b"}},
+		"work behind it": {[]wire.Event{{Kind: wire.User, ID: "work", Text: "more", From: "boss"}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, []string{"a", "b"}},
+		"put away since": {[]wire.Event{{Kind: wire.Archive, OK: true}, {Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, nil},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		boss, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: boss}, "one", "me")
+		n := int64(0)
+		add := func(ev wire.Event) {
+			t.Helper()
+			if slices.Contains([]string{wire.Got, wire.Ask, wire.Done}, ev.Kind) {
+				n++
+				ev.Src, ev.N = "app", n
+			}
+			if _, err := s.Append(id, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		for _, q := range []string{"a", "b"} {
+			add(wire.Event{Kind: wire.Ask, ID: q, Tool: "Bash", Text: "make " + q})
+			add(Nobody(q))
+		}
+		was, _ := s.Missed(id)
+		add(wire.Event{Kind: wire.User, ID: "press", Text: "again", By: "phone", Via: boss, Pressed: wire.PressedAsk})
+		for _, ev := range x.steps {
+			add(ev)
+		}
+		for _, when := range []string{"", ", read from disk again"} {
+			got := []string(nil)
+			m, _ := s.Missed(id)
+			for _, z := range m.Left {
+				got = append(got, z.ID)
+			}
+			if !slices.Equal(got, x.want) || m.Session.LeftOut != len(x.want) || len(x.want) > 0 && m.Since != was.Since {
+				t.Errorf("%s%s: %q, %d in the row, since %d and not %d", what, when, got, m.Session.LeftOut, m.Since, was.Since)
+			}
+			s = open(t, dir)
+		}
+	}
+}
+
+// A yes or a no of a person to a question says that they are there, so the messages in a row without
+// one are counted anew, and only in the session that asked. What nobody said, or what counts for
+// nothing, changes nothing.
+func TestAnAnswerOfAPersonCountsAsOne(t *testing.T) {
+	phone := func(ok bool) wire.Event { return wire.Event{Kind: wire.Answer, ID: "q", OK: ok, By: "phone"} }
+	window := func(ok bool) wire.Event {
+		return wire.Event{Kind: wire.Answer, ID: "q", OK: ok, By: "pc", Src: "app", N: 2}
+	}
+	gone := wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled", Src: "app", N: 3}
+	from := func(id, from string) wire.Event { return wire.Event{Kind: wire.User, ID: id, Text: id, From: from} }
+	person := wire.Event{Kind: wire.User, ID: "me", Text: "go", By: "phone"}
+	back := wire.Event{Kind: wire.TakeBack, ID: "user:me", OK: true, By: "phone"}
+	const had = 3
+	for what, x := range map[string]struct {
+		evs  []wire.Event
+		want int
+	}{
+		"a yes":                              {[]wire.Event{phone(true)}, 0},
+		"a no":                               {[]wire.Event{phone(false)}, 0},
+		"a yes in the window":                {[]wire.Event{window(true)}, 0},
+		"a no in the window":                 {[]wire.Event{window(false)}, 0},
+		"a yes, and then a message":          {[]wire.Event{phone(true), from("more", "kid")}, 1},
+		"nobody":                             {[]wire.Event{Nobody("q")}, had},
+		"nobody, and then a message":         {[]wire.Event{Nobody("q"), from("more", "kid")}, had + 1},
+		"a yes in the window just before":    {[]wire.Event{Nobody("q"), window(true)}, 0},
+		"a no in the window just before":     {[]wire.Event{Nobody("q"), window(false)}, 0},
+		"nobody, and then the end of it":     {[]wire.Event{Nobody("q"), gone}, had},
+		"the question is taken back":         {[]wire.Event{gone}, had},
+		"it ended with long work":            {[]wire.Event{{Kind: wire.Answer, ID: "q", By: "the user", Src: "app", N: 2}}, had},
+		"a yes that no agent heard":          {[]wire.Event{phone(true), gone}, had},
+		"a no that no agent heard":           {[]wire.Event{phone(false), gone}, had},
+		"such a yes, with a message between": {[]wire.Event{phone(true), from("more", "kid"), gone}, had + 1},
+		"such a yes, and a person wrote":     {[]wire.Event{phone(true), person, gone}, 0},
+		"an answer to another question":      {[]wire.Event{{Kind: wire.Answer, ID: "other", OK: true, By: "phone"}}, had},
+		"a message that a person took back":  {[]wire.Event{person, back}, had},
+		"a yes after such a message":         {[]wire.Event{person, phone(true), back}, 0},
+		"a yes before such a message":        {[]wire.Event{phone(true), from("more", "kid"), person, back}, 1},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		add := func(id string, evs ...wire.Event) {
+			t.Helper()
+			if _, err := s.Append(id, evs...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		boss, _, _ := s.Create(wire.Session{Title: "C", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+		id, evs, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Lead, Parent: boss}, "one", boss)
+		kid, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Parent: id}, "two", id)
+		add(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		for _, one := range []string{boss, id, kid} {
+			now, _ := s.Session(one)
+			for i := now.Alone; i < had; i++ {
+				add(one, from(one+string(rune('a'+i)), "kid"))
+			}
+		}
+		add(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "push", Src: "app", N: 1})
+		for _, ev := range x.evs {
+			add(id, ev)
+		}
+		for _, when := range []string{"at once", "after a restart"} {
+			for one, want := range map[string]int{id: x.want, boss: had, kid: had} {
+				if now, _ := s.Session(one); now.Alone != want {
+					t.Errorf("%s, %s: %d in a row in %s, not %d", what, when, now.Alone, now.Title, want)
+				}
+			}
+			s = open(t, dir)
 		}
 	}
 }

@@ -25,22 +25,23 @@ import (
 // field with kinds in it has the kind behind the name: see forms.
 var stay = map[string][]string{
 	"no path is ever in it": {
-		"Config.Home", "Config.Server", "Config.Name", "Config.Key", "Config.Mode", "Config.Apart", "Config.Made", "VPN.Name",
+		"Config.Home", "Config.Server", "Config.Name", "Config.Key", "Config.Mode", "Config.Apart", "Config.Made", "Config.ByPhone[in][key]", "Config.Updates", "VPN.Name",
 		"Deleted.ID", "Deleted.Repo", "Deleted.Sessions",
 		"Folder.OnlyFor", "Folder.Known", "Folder.Repos", "Folder.Set", "Rule.Use", "Rule.Write", "Rule.Run", "Rule.Net", "Rule.Push", "Rule.Desk", "Off.By",
 		"Folder.Who[key]", "Folder.Models[in]", "Folder.Models[in][key]", "Folder.Models[key]", "Folder.Known[key]", "Folder.Always[key]", "Folder.Off[key]", "Folder.Set[key]",
 		"tied.Works[key]", "work.Account", "work.Real", "work.Uses", "work.Out", "work.Wide", "work.Place", "work.Base", "work.Put", "work.Branch", "work.Repos", "work.Branches", "work.Added",
-		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts", "work.Been[key]", "Went.ID", "Hold.ID", "Hold.As",
+		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts", "work.Been[key]", "Went.ID", "Went.Back", "Went.Tools", "Hold.ID", "Hold.As",
 		"repoCopy.Repo", "repoCopy.Start", "repoCopy.Base", "repoCopy.Repos", "repoCopy.Branches",
 		"Kept.ID", "Kept.Tool",
 		"PR.Repo", "PR.Title", "PR.State", "PR.Checks", "PR.Commit", "PR.Merge", "Check.Name", "Check.State",
 		"toLand.Method", "Land.ID", "Land.Repo", "Land.Commit", "Land.Base", "Land.State", "Land.Why", "Land.With", "Land.Failed",
 		"tied.Files[in]", "Offer.ID", "Offer.Version", "Offer.Computer", "File.Sum",
+		"sessionTool.Tool", "sessionTool.Group", "sessionTool.Account", "sessionTool.Real", "sessionTool.Sums", "askedCard.Name",
 		"Vault.ID", "Vault.Kind", "Vault.Name", "Vault.Reads", "Vault.Token", "Note.Name", "Note.New", "Key.Number", "Key.Name", "Key.Made", "Key.Used",
 	},
 	"it is a path from the folder on, and not of the folder":                                              {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
 	"it is where the conversation still thinks that it is, until the session hears of the new place":      {"work.Been", "work.Was"},
-	"it is what an earlier setup, and one that is put back, follow":                                       {"Went.From", "Went.To"},
+	"it is what an earlier setup, and one that is put back, follow":                                       {"Went.From", "Went.To", "Went.Was", "Went.Now"},
 	"it is a place in the sandbox, that the session keeps":                                                {"work.Box"},
 	"a command that was approved can name a path, but then that is what was approved, and no other place": {"Folder.Always", "work.Allow[run]", "Kept.Kinds[run]"},
 	"it is a hash of what was shown. If the old place was in that, the question comes again":              {"Kept.Hash"},
@@ -64,6 +65,7 @@ var apartFrom = map[string]any{
 	"what the server still has to hear goes there first":                                               wire.Posted{},
 	"it says how a replacement of the app went. One that was cut off ends at the place where it began": replace.Written{},
 	"a step on a screen names a program, and nothing goes by it":                                       point{},
+	"it has a word and times, and nothing of a folder":                                                 halt{},
 	"a server with own models is known by its process and its account":                                 map[string]proc{},
 }
 
@@ -71,9 +73,10 @@ var apartFrom = map[string]any{
 // what a move does with it. A new one fails the test until it stands here.
 var inSettings = map[string][]string{
 	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
-	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "servers.json"},
+	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
 	"the server keeps it, and gets the new name too":                                   {"server"},
 	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
+	"it has yeses for a folder by its name, and toolsFollow gives them the new one":    {"toolbox.json"},
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
 	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},

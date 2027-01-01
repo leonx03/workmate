@@ -1043,7 +1043,16 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 		"message_session": `{"session":"x","text":"x"}`,
 	}
 	before := len(a.History(100))
-	all := slices.Concat(tools, roleTools(wire.Coordinator), roleTools(wire.Lead), []agent.Tool{{Name: "something_new"}})
+	if got := a.call(apartID, "", "keep_tasks", json.RawMessage(`{"tasks":[{"text":"x","state":"todo"}]}`)); !got.OK {
+		t.Errorf("its list of steps: %+v", got)
+	}
+	p.mu.Lock()
+	if !slices.Equal(p.asked, []string{"/api/app/lead"}) {
+		t.Errorf("for its list the server was asked for %q", p.asked)
+	}
+	p.asked = nil
+	p.mu.Unlock()
+	all := slices.Concat(tools, roleTools(""), roleTools(wire.Coordinator), roleTools(wire.Lead), []agent.Tool{{Name: "something_new"}})
 	for _, tool := range all {
 		if slices.Contains(apartTools, tool.Name) {
 			continue
@@ -1397,27 +1406,6 @@ func TestTheFolderIsLookedAtOnceMoreBeforeTheStart(t *testing.T) {
 	}
 }
 
-// swaps is a server that does something once a file was fetched and written.
-type swaps struct {
-	pretend
-	do func()
-}
-
-type closing1 struct {
-	io.Reader
-	do func()
-}
-
-func (c closing1) Close() error { c.do(); return nil }
-
-func (s *swaps) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := s.pretend.RoundTrip(r)
-	if err == nil && strings.Contains(r.URL.Path, "/files/") {
-		resp.Body = closing1{resp.Body, sync.OnceFunc(s.do)}
-	}
-	return resp, err
-}
-
 // Getting the files of a message takes a while too, and that is the last wait.
 func TestTheFolderIsLookedAtOnceMoreAfterTheFiles(t *testing.T) {
 	for name, link := range links() {
@@ -1426,18 +1414,16 @@ func TestTheFolderIsLookedAtOnceMoreAfterTheFiles(t *testing.T) {
 			const id = "aaaaaaaa1111"
 			own, _ := apartAt(id)
 			elsewhere, did := filepath.Join(home, "elsewhere"), false
-			s := &swaps{do: func() {}}
 			if name != "symbolic link" || runtime.GOOS != "windows" { // that skips, which only the test itself may
-				s.do = func() {
+				m.brought = sync.OnceFunc(func() {
 					if err := os.Rename(own, elsewhere); err != nil {
 						t.Error(err)
 						return
 					}
 					link(t, elsewhere, own)
 					did = true
-				}
+				})
 			}
-			m.opt.Client = &http.Client{Transport: s}
 			m.sayApart(id, "c", "hello", func(c *wire.Command) { c.Files = []wire.File{{ID: "f1", Name: "x.txt", Size: 2}} })
 			m.until("it ends", func() bool { return m.has(id, wire.Stopped) || m.has(id, wire.Done) })
 			if !did {

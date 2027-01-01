@@ -43,6 +43,7 @@ var places = map[reflect.Type]map[string]string{
 		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
+		"given":  again,  // what the agent did not get yet comes with the next message
 		"joined": stored, // what the agent has of it; the server sends the others again
 		"queue":  again,  // the server sends those messages again; only a summary that Workmate wants itself is stored
 		"host":   again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
@@ -57,6 +58,7 @@ var places = map[reflect.Type]map[string]string{
 		"shut":   empty, // while its end waits
 		"before": empty, // of no use any more, once the agent took all of the message
 		"job":    again, // with the message, if that comes again
+		"again":  again, // the server sees that it is missing, and sends it with the next one
 	},
 	reflect.TypeFor[waiting](): {"turn": stored, "name": stored, "has": stored, "now": stored, "stop": stored, "call": stored, "back": empty},
 	reflect.TypeFor[question](): {
@@ -71,7 +73,8 @@ var places = map[reflect.Type]map[string]string{
 		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "each": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored, "sent": stored, "tells": stored, "began": stored, "first": stored,
 		"older": stored, "now": stored, "over": stored, "problem": stored,
-		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
+		"still": empty, // only while a message whose files failed ends, and in a sandbox
+		"r":     again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
@@ -101,7 +104,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "Bare": again, "holding": again,
+		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "GiveBack": again, "GiveTime": again, "GiveEvery": again, "trial": again, "Holder": again, "Private": again, "Bare": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},
@@ -320,6 +323,11 @@ func full(h *Host, kind string) *run {
 	for id, x := range r.pause.tasks {
 		x.id = id
 	}
+	for _, q := range r.asks {
+		if q.got != nil {
+			q.got.All = false // this one is only in memory, so it never comes back; see TestAYesForAllIsNotStored
+		}
+	}
 	r.feed.in, r.feed.out = 7, 7
 	return r
 }
@@ -333,6 +341,31 @@ func both(t *testing.T, test func(t *testing.T, kind string)) {
 	for _, kind := range bothKinds {
 		t.Run(kind, func(t *testing.T) { test(t, kind) })
 	}
+}
+
+// TestAYesForAllIsNotStored: an update gives the next app the question and its answer, without that.
+func TestAYesForAllIsNotStored(t *testing.T) {
+	both(t, func(t *testing.T, kind string) {
+		r, some := full(&Host{}, kind), false
+		for _, q := range r.asks {
+			if q.got != nil {
+				q.got.All, some = true, true
+			}
+		}
+		p, _, err := r.pack()
+		if err != nil || !some {
+			t.Fatal(err, some)
+		}
+		n, err := new(Host).unpack(p, ownAccount, []Tool{{Name: "push"}}, &view{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, q := range n.asks {
+			if q.got != nil && q.got.All {
+				t.Errorf("%s has it", id)
+			}
+		}
+	})
 }
 
 func TestWhatIsStoredComesBack(t *testing.T) { both(t, comesBack) }
@@ -1920,7 +1953,7 @@ func aMessageThatWaitsDuringATurnOfTheAgent(t *testing.T, kind string) {
 			t.Fatalf("over %v: %v", over, p.why)
 		}
 		p.settle()
-		if !over && kind != wire.OpenAI { // it begins after that turn; of Codex nobody knows such a turn
+		if !over { // it begins after that turn
 			if _, in := p.took(); strings.Contains(strings.Join(in, "\n"), "wait for me") {
 				t.Errorf("it came in the turn of the agent: %q", in)
 			}

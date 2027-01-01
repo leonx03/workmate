@@ -21,7 +21,7 @@ import (
 //  3. No message of a person is part of the turn, and it goes on with nothing (store.Ended).
 //  4. It ended well, and nobody stopped it (store.Ended).
 //  5. It has only the kinds of steps in turnQuiet: so no question, choice, shared file or failed step.
-//  6. It used only the tools in calmTools.
+//  6. It used only the tools in calmTools. So a turn with the list of what waits in it (showWaiting) shows.
 //  7. No text in it has a question mark.
 //
 // Whatever is not in one of these lists, or is not known, shows. Who adds something new that can happen
@@ -215,11 +215,6 @@ func threadFine(me, x wire.Session) bool {
 		x.Limit != nil || x.Cut || x.Parked || x.Compacting || x.Halter != "" || len(x.Undone) > 0 {
 		return false
 	}
-	for _, t := range x.Tasks {
-		if !slices.Contains([]string{"todo", "busy", "done"}, t.State) {
-			return false
-		}
-	}
 	return prsFine(x.PRs)
 }
 
@@ -283,7 +278,7 @@ func stepFine(me wire.Session, ev wire.Event) bool {
 		return x != nil && !x.Unsure && !x.Fault && (x.State == wire.LandAsked || x.State == wire.LandWaits || x.State == wire.LandMerged && x.Why == "")
 	case wire.PRs: // also if it is repaired by now, or not in the list any more
 		return ev.Raw == nil && prsFine(ev.PRs)
-	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.Measured, wire.Compacting, wire.Tasks, wire.Stands:
+	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.Measured, wire.Compacting, wire.Tasks, wire.KeptLine, wire.Stands:
 		return ev.Raw == nil
 	}
 	return false

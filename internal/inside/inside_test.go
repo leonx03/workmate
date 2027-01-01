@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -96,7 +97,7 @@ func (h *home) me(by http.RoundTripper, more ...string) (x me) {
 // link connects the app, as it does itself.
 func (h *home) link() {
 	h.t.Helper()
-	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Nobody: true, Keeps: true,
+	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Nobody: true, Keeps: true, Tools: wire.ToolRules,
 		Accounts: []wire.Account{{ID: "a", Name: "A", Kind: wire.Claude, SignedIn: true, Runs: "outside", Models: []wire.Model{{ID: "m"}}}},
 		Rights:   []wire.Folder{{Path: "/x", Direct: true, Who: map[string]wire.Rule{"a": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}})
 	resp, err := h.ask(h.t.Context(), h.App(), "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), "")
@@ -175,6 +176,15 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 			return "/api/sessions/" + id + "/answer", `{"id":"q","ok":true}`
 		}},
 		{handler: "deleteSession", method: "DELETE", person: 204, path: func() (string, string) { return "/api/sessions/" + h.ended(), "" }},
+		// A lead at work, so the window gets past the door and then hears why it cannot be now.
+		{handler: "letTakeOver", method: "POST", person: 409, path: func() (string, string) {
+			code, text := h.do(h.App(), "POST", "/api/sessions", `{"computer":"`+pc+`","folder":"/x","account":"a","model":"m","text":"go","role":"`+wire.Lead+`"}`)
+			var x struct{ ID string }
+			if json.Unmarshal([]byte(text), &x); code != 200 {
+				t.Fatal(code, text)
+			}
+			return "/api/sessions/" + x.ID + "/takeover", `{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","account":"a","model":"m"}`
+		}},
 		{handler: "approve", method: "POST", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("one") + "/approve", "" }},
 		{handler: "remove", method: "DELETE", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("two"), "" }},
 		{handler: "runServer", method: "POST", person: 204, path: func() (string, string) { return "/api/computers/" + pc + "/accounts/a/run", `{"on":true}` }},
@@ -233,6 +243,74 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 	}
 	if x := h.me(h.App()); x.Waiting || x.ID != pc {
 		t.Errorf("the app is gone: %+v", x)
+	}
+}
+
+// Only the window adds or changes a tool. The connection of the app is also that of everything
+// that an agent does through it, so there it is refused.
+func TestOnlyTheWindowSetsTools(t *testing.T) {
+	h := open(t)
+	source, err := os.ReadFile("../server/toolbox.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string][3]string{
+		"addTool": {"POST", "/api/tools", `{"address":"https://127.0.0.1/mcp","name":"Home"}`}, "finishTool": {"POST", "/api/tools/finish", `{}`},
+		"changeTool": {"POST", "/api/tools/x", `{"name":"x"}`}, "beginTool": {"POST", "/api/tools/x/begin", `{}`}, "sameTool": {"POST", "/api/tools/x/same", `{}`}, "oldEnded": {"POST", "/api/tools/x/ended", `{}`},
+		"tryTool": {"POST", "/api/tools/x/try", ""}, "removeTool": {"DELETE", "/api/tools/x", ""},
+	}
+	for name, x := range routes {
+		if code, text := h.do(h.App(), x[0], x[1], x[2]); code != 403 {
+			t.Errorf("the app, %s: %d %s", name, code, text)
+		}
+		if code, text := h.do(h.Person(), x[0], x[1], x[2]); code == 403 || code >= 500 || code < 400 {
+			t.Errorf("the window, %s: %d %s", name, code, text)
+		}
+	}
+	// Turning a tool on for a session is for its own window here, or for a phone. That way around the window is
+	// shut for both, and everybody may take away: there is no tool here, so that is not found.
+	h.link()
+	id := h.session()
+	for what, x := range map[string][5]string{
+		"on":             {"POST", "/api/tools/x/session", `{"session":"` + id + `","on":true}`, "403", "404"},
+		"for a phone":    {"POST", "/api/tools/x/session", `{"session":"` + id + `","on":true,"for":"x"}`, "403", "409"},
+		"a card":         {"GET", "/api/sessions/" + id + "/tools/card?id=q", "", "403", "403"},
+		"a yes to it":    {"POST", "/api/sessions/" + id + "/tools/card", `{"id":"q","how":"session"}`, "403", "403"},
+		"off":            {"POST", "/api/tools/x/session", `{"session":"` + id + `"}`, "404", "404"},
+		"less of a tool": {"POST", "/api/tools/x/less", `{"name":"x","knows":5}`, "404", "404"},
+	} {
+		for who, by := range map[int]http.RoundTripper{3: h.App(), 4: h.Person()} {
+			if code, text := h.do(by, x[0], x[1], x[2]); strconv.Itoa(code) != x[who] {
+				t.Errorf("%s, %d: %d %s, not %s", what, who, code, text, x[who])
+			}
+		}
+	}
+	// What an app says of its own half is only shown. It changes no tool.
+	_, was := h.do(h.Person(), "GET", "/api/tools", "")
+	if code, text := h.do(h.App(), "POST", "/api/app/tools/here", `{"all":true}`); code != 204 {
+		t.Errorf("the app says its half: %d %s", code, text)
+	}
+	if _, now := h.do(h.Person(), "GET", "/api/tools", ""); now != was {
+		t.Errorf("that changed a tool: %s, and it was %s", now, was)
+	}
+
+	// A route that is new has to be in the list above.
+	found := 0
+	for _, part := range strings.Split(string(source), "\nfunc ")[1:] {
+		name := regexp.MustCompile(`^\(s \*Server\) (\w+)\(w http\.ResponseWriter, r \*http\.Request`).FindStringSubmatch(part)
+		if name == nil {
+			continue
+		}
+		if _, tried := routes[name[1]]; tried != strings.Contains(part, "s.setsTools(w, c)") {
+			t.Errorf("%s was not tried, or does not look who asks", name[1])
+		} else if tried {
+			found++
+		} else if name[1] != "listTools" && name[1] != "hearsTools" {
+			t.Errorf("%s is for everybody", name[1])
+		}
+	}
+	if found != len(routes) {
+		t.Errorf("found %d of %d", found, len(routes))
 	}
 }
 

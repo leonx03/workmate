@@ -162,6 +162,36 @@ func TestWhenADayIsOver(t *testing.T) {
 	}
 }
 
+// The end of a turn can come in between the list and the look whether the thread is at work. Its last
+// step before that can be older than a day, and still the day begins at the end.
+func TestAnEndWhileTheServerLooks(t *testing.T) {
+	k := newAskNet(t)
+	id, _ := store.ReadPrivateID(k.begun(wire.Event{Kind: wire.Text, Text: "x"}))
+	st, err := k.srv.privates.open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := st.Thread(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed.Updated -= 2 * privateStays.Milliseconds()
+	stays := func() (time.Duration, bool) {
+		k.srv.asks.mu.Lock()
+		defer k.srv.asks.mu.Unlock()
+		return k.srv.dayLeft(st, listed)
+	}
+	if left, goes := stays(); goes {
+		t.Errorf("one at work goes in %v", left)
+	}
+	if _, err := st.Append(id, wire.Event{Kind: wire.Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	if left, goes := stays(); !goes || left.Round(time.Hour) != privateStays {
+		t.Errorf("one that ended just now stays %v, and that it goes is %v", left, goes)
+	}
+}
+
 // A day after its end a thread is gone, also without an answer and after a new start of the server.
 // One that a person keeps stays, until they do not keep it any more, and so does one at work.
 func TestAThreadClearsItselfUp(t *testing.T) {
@@ -214,7 +244,7 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 	eventually := func(what string, want ...string) {
 		t.Helper()
 		slices.Sort(want)
-		for end := time.Now().Add(5 * time.Second); !slices.Equal(left(), want); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(inTime); !slices.Equal(left(), want); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatalf("%s: %q is left and not %q", what, left(), want)
 			}
@@ -229,15 +259,15 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 	// Its computer is back and says that the turn is over. The day begins then.
 	st, _ := s.privates.open(false)
 	over, _ := store.ReadPrivateID(works)
+	ended := time.Now().UnixMilli()
 	if _, err := st.Append(over, wire.Event{Kind: wire.Stopped}); err != nil {
 		t.Fatal(err)
 	}
 	s.privateNews("")
-	time.Sleep(privateStays / 3)
-	if !slices.Contains(left(), works) {
-		t.Error("the day of one at work began before its end")
-	}
 	eventually("a day after its end", waits)
+	if stayed := time.Now().UnixMilli() - ended; stayed < privateStays.Milliseconds() { // a slow computer only makes this longer
+		t.Errorf("the day of one at work began before its end: it stayed %d ms", stayed)
+	}
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
 	if len(s.asks.all) != 1 {

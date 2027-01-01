@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -58,6 +59,8 @@ type move struct {
 
 	Had  *had `json:"had,omitempty"`  // of what was under the new name before it, if there was anything
 	Stay *had `json:"stay,omitempty"` // of one that puts another one back: the Had of that one
+
+	Waits []string `json:"waits,omitempty"` // the tools that wait in it from then on, by ID
 }
 
 // had is what a folder elsewhere kept under the new name of a move already. It counted for both from
@@ -65,11 +68,13 @@ type move struct {
 type had struct {
 	Keys  map[string]bool   `json:"keys"`            // see noteKey and the others; yes if the old name had the same, so that both get it
 	Names map[string]string `json:"names,omitempty"` // of the files that went along by their ID, as they were called: one can get a number
+	Lost  []toolbox.Lost    `json:"lost,omitempty"`  // the choices of tools that the folder brought, and that did not go along
 }
 
 func noteKey(n wire.Note, rest string) string { return n.Kind + "\n" + rest + "\n" + n.Name }
 func startKey(rest string) string             { return "start\n" + rest }
 func fileKey(id string) string                { return "file\n" + id }
+func toolKey(tool, rest string) string        { return "tool\n" + rest + "\n" + tool }
 
 // has reports whether something was there already, and whether the other name had it too.
 func (h *had) has(key string) (is, both bool) {
@@ -351,7 +356,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x), Before: s.before(x)}
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x), Before: s.before(x), Tools: s.toolsThere(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
@@ -447,6 +452,7 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		}
 		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x), Before: s.before(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
+		out.Tools = s.toolsThere(x)
 		return out, nil
 	case wire.MoveLetGo:
 		if known && x.Going {
@@ -472,7 +478,13 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		if q.Folders == nil {
 			return none, refusal{http.StatusBadRequest, "say which folders are linked now"}
 		}
+		if there := s.toolsThere(x); !x.Going && len(there) > 0 && !s.letsToolsWait(c.id) { // it was held by a newer one
+			return none, refusal{http.StatusConflict, "Workmate on " + c.name + " is older than the one that began this, and does not know that " + there[0].Name + " has to wait in this folder. Update it there"}
+		}
 		if !x.Going {
+			for _, t := range s.toolsThere(x) {
+				x.Waits = append(x.Waits, t.ID)
+			}
 			x.Going, x.At, x.Along, x.Others, x.Had = true, time.Now().UnixMilli(), s.along(x), s.others(x), s.hadThere(x)
 		}
 		x.Linked, x.Missing, x.Left = []string{}, q.Missing, q.Left
@@ -549,6 +561,13 @@ func (s *Server) hadThere(x move) *had {
 			out.Keys[fileKey(f.ID)] = false
 		}
 	}
+	for _, c := range s.tools.Folders() {
+		if rest, in := inName(x.As, c.Folder); in {
+			_, there := s.toolGoes(x.Name, nil, c.Tool, rest)
+			out.Keys[toolKey(c.Tool, rest)] = there
+		}
+	}
+	out.Lost = s.tools.Loses(x.Name, x.As, len(s.others(x)) > 0)
 	if len(out.Keys) == 0 {
 		return nil
 	}
@@ -590,7 +609,56 @@ func (s *Server) along(x move) (out wire.Along) {
 			out.Starts++
 		}
 	}
+	out.Tools, _ = s.toolGoes(x.Name, x.Stay, "", "")
 	return out
+}
+
+// toolGoes counts the choices of tools that go along with a folder, and reports whether this one
+// is among them.
+func (s *Server) toolGoes(name string, stay *had, tool, rest string) (n int, is bool) {
+	for _, c := range s.tools.Folders() {
+		if at, in := inName(name, c.Folder); in && !stay.tool(c.Tool, at) {
+			n++
+			is = is || c.Tool == tool && at == rest
+		}
+	}
+	return n, is
+}
+
+// tool reports whether a choice was under the name of a move before the folder came there. Then it stays
+// there for who has that name too, also if the folder brought one: see toolbox.Lost.
+func (h *had) tool(tool, rest string) bool {
+	is, _ := h.has(toolKey(tool, rest))
+	return is
+}
+
+// toolsThere gives the tools that have a choice under the new name already, for that folder or one in it.
+// The one that the folder itself left there for another computer is no reason to wait, if it is as it was.
+func (s *Server) toolsThere(x move) (out []wire.ToolThere) {
+	if !x.renames() {
+		return nil
+	}
+	for _, c := range s.tools.Folders() {
+		rest, in := inName(x.As, c.Folder)
+		own := x.Stay != nil && slices.ContainsFunc(x.Stay.Lost, func(l toolbox.Lost) bool {
+			return l.Kept && l.Tool == c.Tool && l.Rest == rest && l.On == c.On
+		})
+		if in && !own && !slices.ContainsFunc(out, func(t wire.ToolThere) bool { return t.ID == c.Tool }) {
+			out = append(out, wire.ToolThere{ID: c.Tool, Name: c.Name})
+		}
+	}
+	return out
+}
+
+// letsToolsWait reports whether the app of a computer knows that a tool has to wait then.
+func (s *Server) letsToolsWait(computer string) bool {
+	l := s.linkOf(computer)
+	if l == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return l.hello.Tools >= 4
 }
 
 // stays lists what does not go back with a folder that gets its old name again: it was under the other
@@ -614,6 +682,11 @@ func (s *Server) stays(x move) (out []wire.Stays) {
 	for _, f := range s.files.all() {
 		if isIn(x.Name, f.Folder) {
 			add("file", f.Name, f.Folder, fileKey(f.ID))
+		}
+	}
+	for _, c := range s.tools.Folders() {
+		if rest, in := inName(x.Name, c.Folder); in && x.Stay.tool(c.Tool, rest) {
+			out = append(out, wire.Stays{Kind: "tool", Name: c.Name, Folder: c.Folder})
 		}
 	}
 	return out
@@ -716,6 +789,9 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 		out = append(out, wire.InWay{What: wire.WayName, Folder: x.As})
 	default:
 		out = append(append(out, s.notes.clash(x.Name, x.As, x.Stay)...), s.starts.clash(x.Name, x.As, x.Stay)...)
+		if len(s.toolsThere(x)) > 0 && !s.letsToolsWait(x.Computer) { // the folder would get those tools
+			out = append(out, wire.InWay{What: wire.WayTool, Folder: x.As})
+		}
 	}
 	return out
 }
@@ -735,6 +811,23 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		{"notes", func() error { return s.notes.move(x.Name, x.As, x.Stay, x.By, x.At) }},
 		{"starts", func() error { return s.starts.move(x.Name, x.As, x.Stay) }},
 		{"files", func() error { return s.files.move(x.Name, x.As, x.Stay) }},
+		{"tools", func() error {
+			r := toolbox.Renaming{From: x.Name, To: x.As, Computer: x.Computer, Waits: x.Waits, Stays: func(c toolbox.FolderChoice) bool {
+				rest, _ := inName(x.Name, c.Folder)
+				return x.Stay.tool(c.Tool, rest)
+			}}
+			if x.Had != nil { // as it was before the first step, because this can be done twice
+				r.Others = slices.ContainsFunc(x.Had.Lost, func(l toolbox.Lost) bool { return l.Kept })
+			}
+			if x.Stay != nil {
+				r.Back = x.Stay.Lost
+			}
+			err := s.tools.Renamed(r)
+			if errors.Is(err, toolbox.ErrBroken) { // then there are none, and the folder does not wait for that
+				err = nil
+			}
+			return err
+		}},
 		{"cuts", func() error {
 			if list := s.cuts.forFolder(x.Move, x.Cut); len(list) > 0 {
 				return s.cut(list...)
@@ -770,7 +863,7 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		}},
 	}
 	for i, step := range steps {
-		if i < 4 && !x.renames() { // these go by name
+		if i < 5 && !x.renames() { // these go by name
 			continue
 		}
 		err := step.do()
@@ -819,9 +912,9 @@ func (s *Server) moveSessions(x move) error {
 	return nil
 }
 
-// endMoves is for a computer that is removed, so that nobody waits for its app. A folder that
-// is at its new place is finished. For one that was only held nobody knows whether it got
-// there: all that the server has stays under the old name, where it was.
+// endMoves is for a device that is removed, so that nobody waits for its app. A folder that is
+// at its new place is finished. For one that was only held nobody knows whether it got there:
+// all that the server has stays under the old name, where it was.
 func (s *Server) endMoves(computer string) {
 	s.moves.turn.Lock()
 	defer s.moves.turn.Unlock()
@@ -832,6 +925,12 @@ func (s *Server) endMoves(computer string) {
 	s.moves.changeWishes(func(all []wire.Wish) []wire.Wish {
 		return slices.DeleteFunc(all, func(w wire.Wish) bool { return w.Computer == computer })
 	})
+	// It can also be a phone that asked something elsewhere. What the app began with goes on.
+	for _, w := range s.moves.wished() {
+		if w.Device == computer && w.Phase == wire.WishAsked {
+			s.moves.endWish(w.ID, wire.WishNot, &wire.NotRenamed{Why: w.By + " is not linked any more. Nothing was renamed."})
+		}
+	}
 }
 
 // freeMoves is endMoves at the start, for what is only held by a computer that is not linked any
@@ -872,34 +971,6 @@ func (s *Server) finishMoves(computer string) {
 var errTookBack = refusal{http.StatusConflict, "this took too long, so it was taken back"}
 
 func (m *moves) wishesFile() string { return filepath.Join(filepath.Dir(m.path), "wishes.json") }
-
-// wishFor is what a device reads of a wish. Why a folder kept its name can name other folders. So
-// only a device that may approve reads that, and the computer itself, whose app said it. Any other
-// one hears that the folder was not renamed, and where the reason is. The name that was asked can
-// be in the reason, so that one gets it once the folder has it.
-//
-// This is the only place that decides it, and each way out of the server goes through it. It is
-// provisional: to let every linked device read the reason, return x here.
-func (s *Server) wishFor(c caller, x wire.Wish) wire.Wish {
-	if s.mayApproveNow(c) || c.isComputer && c.id == x.Computer {
-		return x
-	}
-	if x.Phase != wire.WishDone {
-		x.Name = ""
-	}
-	if x.Phase == wire.WishNot {
-		x.Why, x.More = "You can read why in the Workmate window on "+s.nameOf(x.Computer)+".", false
-	}
-	return x
-}
-
-func (s *Server) wishesFor(c caller, all []wire.Wish) []wire.Wish {
-	out := make([]wire.Wish, 0, len(all))
-	for _, x := range all {
-		out = append(out, s.wishFor(c, x))
-	}
-	return out
-}
 
 // changeWishes keeps another list. If the disk does not take it that is no harm: a server that
 // starts takes back what did not begin, and knows from the moves what became of the rest.
@@ -1008,7 +1079,7 @@ func slashOf(path string) string {
 // plainName reports whether something is a name and no way to another place. The app looks at
 // more than that, because it knows its system.
 func plainName(name string) bool {
-	return name != "" && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
+	return wire.Readable(name) && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
 // rename takes the wish of a person on a phone for another name of a folder, or for its old one. The
@@ -1030,7 +1101,7 @@ func (s *Server) rename(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
-	reply(w, s.wishFor(c, x))
+	reply(w, x)
 }
 
 const notRenamedHere = "you rename a folder on a linked phone, or in the Workmate window on its computer"
@@ -1079,7 +1150,10 @@ func (s *Server) wish(c caller, x wire.Wish, saw string) (wire.Wish, error) {
 	if err := s.moves.at(x.Computer, x.Folder); err != nil {
 		return x, err
 	}
-	x.By, x.At, x.Phase = c.name, time.Now().UnixMilli(), wire.WishAsked
+	if !s.devices.has(c.id) { // it was removed just now, and that ends its wishes only once
+		return x, refusal{http.StatusForbidden, notRenamedHere}
+	}
+	x.By, x.Device, x.At, x.Phase = c.name, c.id, time.Now().UnixMilli(), wire.WishAsked
 	s.moves.mu.Lock()
 	for _, y := range s.moves.wishes {
 		if y.Computer == x.Computer && !wishOver(y) { // the app does one at a time

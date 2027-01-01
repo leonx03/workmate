@@ -20,11 +20,11 @@ import (
 func TestAForgottenMoveAlwaysEnds(t *testing.T) {
 	for _, back := range []bool{false, true} {
 		for _, how := range []string{"the app closes while it waits", "the answer is lost", "it forgets that too", "another hold is in the way", "the computer is removed"} {
-			t.Run(strings.ReplaceAll(how, " ", "-")+map[bool]string{true: "-back"}[back], func(t *testing.T) {
+			sideBySide(t, strings.ReplaceAll(how, " ", "-")+map[bool]string{true: "-back"}[back], func(t *testing.T) {
 				x := newRenaming(t)
 				if back {
-					if code, _ := x.moves(); code != 200 {
-						t.Fatal(code)
+					if code, out := x.moves(); code != 200 {
+						t.Fatalf("%d %+v", code, out.InWay)
 					}
 					x.settled()
 				}
@@ -32,8 +32,8 @@ func TestAForgottenMoveAlwaysEnds(t *testing.T) {
 				if back {
 					x.back()
 					x.turnsRound()
-				} else {
-					x.moves()
+				} else if code, out := x.moves(); len(out.InWay) > 0 {
+					t.Fatalf("it is refused before it began: %d %+v", code, out.InWay)
 				}
 				going, is := x.app.moves.get()
 				if !is || !going.There {

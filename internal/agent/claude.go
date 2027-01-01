@@ -21,7 +21,8 @@ import (
 // because settings and MCP servers from files are not loaded.
 func claudeArgs(j Job) []string {
 	conversation, model, effort := j.Conversation, j.Model, j.Effort
-	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
+	// The last five are its own lists of steps. Workmate has one, and two would not say the same.
+	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate,TodoWrite,TaskCreate,TaskGet,TaskUpdate,TaskList"
 	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
 	if j.Box != nil {
 		// These run as the agent itself, so a link to its sign-in must not work.
@@ -96,6 +97,7 @@ type claude struct {
 	tells bool   // it says when it begins with a message
 	began bool   // it did with the last one, or never will
 	first bool   // a turn of its own goes before that one
+	still bool   // the same, for the next message: the one before it did not go out
 
 	// For messages that join a turn; see join.go. The lock of the run is for these too.
 	older   bool   // it does not say when it begins with a message
@@ -186,8 +188,11 @@ func (c *claude) wake() error {
 		return nil
 	}
 	c.greeted, c.brief = true, c.r.brief()
-	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
-		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}})
+	hooks := map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}
+	if c.r.host.GiveBack != nil {
+		hooks["SessionStart"] = []any{map[string]any{"matcher": "compact", "hookCallbackIds": []string{afterSummary}, "timeout": hookTime}}
+	}
+	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief, "hooks": hooks})
 }
 
 func (c *claude) begin(t turn) error {
@@ -221,7 +226,7 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	c.sent, c.began, c.first = newName(), false, false
+	c.sent, c.began, c.first, c.still = newName(), false, c.still, false
 	return c.r.sendTurn(c.message(c.sent, text))
 }
 

@@ -396,7 +396,7 @@ func TestNamesOfNewFolders(t *testing.T) {
 			t.Errorf("%q: %v", n, err)
 		}
 	}
-	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "../x", ".git", ".workmate", "C:", "x ", " x", "x.", "nul", "Com1.txt", "CON .txt", "aux  .tar.gz", "COM¹", "com².txt", "COM³", "LPT¹", "lpt²", "LPT³ .x", "CONIN$", "conout$", "ConOut$.log", "a\nb", strings.Repeat("x", 101)} {
+	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "../x", ".git", ".workmate", "C:", "x ", " x", "x.", "nul", "Com1.txt", "CON .txt", "aux  .tar.gz", "COM¹", "com².txt", "COM³", "LPT¹", "lpt²", "LPT³ .x", "CONIN$", "conout$", "ConOut$.log", "a\nb", "\u200b", "\u3164", "a\u202eb", strings.Repeat("x", 101)} {
 		if goodName(n) == nil {
 			t.Errorf("%q is taken", n)
 		}

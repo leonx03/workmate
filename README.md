@@ -26,7 +26,7 @@ Start a session with Claude, ChatGPT or a model you run yourself, in the folders
 You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
-2. **Folder.** Choose one folder for all your work. A folder in it gets another name behind its gear, with **Rename**, also on your phone: its sessions and notes go along, and you can put it back.
+2. **Folder.** Choose one folder for all your work. A folder in it gets another name behind its gear, with **Rename**, also on your phone: its sessions and notes go along, and you can put it back. **Move** puts it in another linked folder, in the window of its computer only. You first see which rules change there, and choose to follow those or to keep what counts now.
 3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with local models.
 
 There is no copy of your sessions anywhere else. **Settings** says where they are, under **Where your work is kept**.
@@ -47,7 +47,7 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Administrator rights on Windows
 
-Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download. Read [what it does not stop](docs/plan.md#safety) first.
+Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download, and Workmate takes no other one. Read [what it does not stop](docs/plan.md#safety) first.
 
 ### Get the app
 
@@ -56,10 +56,10 @@ The app is not released yet. Take it from the latest [build of `main` that succe
 | | Command |
 | --- | --- |
 | Windows, in PowerShell | `go generate ./cmd/workmate; $env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
-| Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin` |
+| Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin`. Do this first, and give the app its hash: put ` -X github.com/leonx03/workmate/internal/admin.Mark=workmate-admin-sha256:$((Get-FileHash workmate-admin.exe).Hash.ToLower())` behind `windowsgui` above. Without that the app works, but does not set up Admin |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
-`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed and, on Windows, without those methods, and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
+`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, with [two options](docs/plan.md#size) that make the app smaller, and without [the methods that nothing calls](docs/plan.md#size), and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
 
 To work on Workmate, `go build ./...` without tags is fine too: that program is only larger. `go generate ./cmd/workmate` makes [the program that holds agents](docs/plan.md#a-program-that-holds-agents), which the app for Windows carries. Without it the app works too, and says in its settings that it has none. Do it again after each change in `internal/holder`; `go run ./internal/packed/make workmate.exe` looks whether an app carries what the source gives now.
 
@@ -139,7 +139,7 @@ Good to know:
 
 ### With a release
 
-There is none yet. With one you give its `release.signed`, with the files of the release beside it, and no commands:
+There is none yet. Later the app finds one by itself and puts it ready; that is built, and [switched off](docs/plan.md#how-the-app-finds-a-release) until there is a key to sign with. By hand you give its `release.signed`, with the files of the release beside it, and no commands:
 
 ```
 workmate-update -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready
@@ -166,7 +166,7 @@ Build it from your own copy of `main` and not from a download, because you give 
 
 `go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
-GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On `main` it only builds the programs if a pull request was green already with exactly the same files; else, and once each night, it runs all of it there too. A newer commit on a pull request stops the run of the one before. The tests go in parts, on Linux and on Windows: `go run ./check/part 1 4` runs the first of four parts of `go test ./...`. A new test is in one of them by itself. So are the pictures of the page: `node check/look.js --part 1 2`. On GitHub, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
+GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On `main` it only builds the programs if a pull request was green already with exactly the same files; else, and once each night, it runs all of it there too. A newer commit on a pull request stops the run of the one before. The tests go in parts, on Linux and on Windows: `go run ./check/part 1 4` runs the first of four parts of `go test ./...`. They are dealt out by the time that each test took at GitHub before, from `check/part/times.txt`, and run in short rounds beside each other. A new test is in one part by itself. If the parts take unequal time, measure again: `check/part/main.go` says how. In parts too are the pictures of the page: `node check/look.js --part 1 2`. On GitHub, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 

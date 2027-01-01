@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/internal/wordtest"
 )
 
 // moving is a network with a computer that has a folder with all that a server can keep of
@@ -41,7 +43,7 @@ func newMoving(t *testing.T) *moving {
 	m := &moving{net: n, pc: n.join("pc", "key"), laptop: n.join("laptop", "kl"), old: n.join("old", "ko")}
 	n.join("phone", "")
 	who := map[string]wire.Rule{"c": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}
-	m.hello = wire.Hello{Live: []string{}, Looks: true, Addrs: []string{"addr-of-browser"}, Folders: []string{"/w", shop, shop + "/deep"},
+	m.hello = wire.Hello{Live: []string{}, Looks: true, Tools: wire.ToolRules, Addrs: []string{"addr-of-browser"}, Folders: []string{"/w", shop, shop + "/deep"},
 		Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Sandbox: true, Models: []wire.Model{{ID: "big"}}}},
 		Rights:   []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who}, {Path: shop, Sandbox: true, Direct: true, Who: who}, {Path: shop + "/deep", Direct: true, Who: who}}}
 	m.link()
@@ -356,7 +358,7 @@ func sameOthers(a, b []wire.HasToo) bool {
 	return slices.Equal(a, b)
 }
 
-var steps = []string{"notes", "starts", "files", "cuts", "folders", "sessions", "end"}
+var steps = []string{"notes", "starts", "files", "tools", "cuts", "folders", "sessions", "end"}
 
 // The server ends after each step. The next one has all of it at the old place, or all at
 // the new one, before anybody can ask it anything.
@@ -625,7 +627,7 @@ func TestAFileThatComesDuringAMove(t *testing.T) {
 		code <- resp.StatusCode
 	}()
 	w.Write([]byte("one"))
-	for deadline := time.Now().Add(5 * time.Second); m.fileCount() < 4; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(inTime); m.fileCount() < 4; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("it did not begin")
 		}
@@ -679,6 +681,15 @@ func TestWhatIsInTheWayOfAMove(t *testing.T) {
 			func(m *moving) []wire.InWay {
 				return []wire.InWay{{What: wire.WayNote, Kind: wire.Instructions, Folder: "w/store"}, {What: wire.WayNote, Kind: wire.Skill, Name: "ship", Folder: "w/store"}, {What: wire.WayNote, Kind: wire.MemoryNote, Name: "colour", Folder: "w/store/deep"}}
 			}},
+		"tools under both names, and an older app": {
+			func(m *moving) { m.hello.Tools = 3; m.tool([]string{"w/shop/deep"}, []string{"w/store/site"}) },
+			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
+		"a tool under the new name, and an app that knows nothing of tools": {
+			func(m *moving) { m.hello.Tools = 0; m.tool([]string{"w/store/site"}, nil) },
+			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
+		"a tool that is off under the new name, and an older app": {
+			func(m *moving) { m.hello.Tools = 3; m.tool([]string{"w"}, []string{"w/store"}) },
+			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayTool, Folder: "w/store"}} }},
 		"another start under the new name": {
 			func(m *moving) { m.srv.starts.set("w/store", &wire.Start{Place: wire.Sandbox}) },
 			func(m *moving) []wire.InWay { return []wire.InWay{{What: wire.WayStart, Folder: "w/store"}} }},
@@ -873,7 +884,7 @@ func TestAMoveTellsNothingOfAPrivateSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, x, text := m.says("pc", "key", wire.MoveAsk{Do: wire.MoveHold, ID: id1, From: shop, To: shopNow})
-	if len(x.InWay) != 1 || x.InWay[0].ID != id || strings.Contains(text, "secret") {
+	if len(x.InWay) != 1 || x.InWay[0].ID != id || wordtest.In(text, "secret") {
 		t.Error(text)
 	}
 	m.finish(id, "secret answer")
@@ -1024,6 +1035,188 @@ func TestWhatIsUnderTheNewName(t *testing.T) {
 	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: id1})
 	if x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/free"}); x.Joins != (wire.Along{}) || len(x.JoinedBy) != 2 {
 		t.Errorf("%+v", x) // whoever has the folder around it can have that one too
+	}
+}
+
+// tool gives this server one tool that is on in these folders, but not in those.
+func (m *moving) tool(on, not []string) {
+	m.t.Helper()
+	b, _ := json.Marshal(map[string]any{"version": toolbox.Version, "tools": []toolbox.Tool{{ID: "atool", Name: "Notes", Short: "notes", Address: "https://notes.example/mcp", Folders: on, Not: not, Round: 1, Since: 1}}})
+	if err := os.MkdirAll(filepath.Join(m.srv.opt.Dir, "tools"), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.srv.opt.Dir, "tools", "rules.json"), b, 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	m.restart()
+	m.link()
+}
+
+func (m *moving) toolFolders() (on, not []string) {
+	v := m.srv.tools.Views()[0]
+	return v.Folders, v.Not
+}
+
+var notesThere = []wire.ToolThere{{ID: "atool", Name: "Notes"}} // what waits after m.tool
+
+// The choices of a tool for a folder go along with its name, and come back with it.
+func TestToolsMoveAlong(t *testing.T) {
+	m := newMoving(t)
+	m.tool([]string{"w/shop", "w/shopping"}, []string{"w/shop/deep"})
+	look := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: shopNow})
+	if look.Along.Tools != 2 || look.Joins.Tools != 0 || len(look.InWay) != 0 {
+		t.Fatalf("%+v", look)
+	}
+	// It stops right after it, and the next start does it once more.
+	m.hold(id1, shop, shopNow)
+	m.srv.moves.step = func(step string) error {
+		if step == "tools" {
+			return errors.New("the server ends here")
+		}
+		return nil
+	}
+	m.says("pc", "key", done(id1, shopNow))
+	m.restart()
+	m.link()
+	if on, not := m.toolFolders(); !slices.Equal(on, []string{"w/store", "w/shopping"}) || !slices.Equal(not, []string{"w/store/deep"}) {
+		t.Error(on, not)
+	}
+	// The same goes for another place.
+	m = newMoving(t)
+	m.tool([]string{"w/deep/shop"}, nil)
+	if look := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/deep/shop"}); len(look.InWay) > 0 || !slices.Equal(look.Tools, notesThere) {
+		t.Fatalf("%+v", look)
+	}
+	// With a file that cannot be read there are no tools, and a folder still moves.
+	m = newMoving(t)
+	m.tool(nil, nil)
+	os.WriteFile(filepath.Join(m.srv.opt.Dir, "tools", "rules.json"), []byte("{"), 0o600)
+	m.restart()
+	m.link()
+	m.hold(id1, shop, shopNow)
+	if x := m.must(done(id1, shopNow)); !x.Done {
+		t.Errorf("%+v", x)
+	}
+}
+
+// What somebody chose for the new name while the folder was on its way stays there when it goes back.
+func TestToolsStayWithTheirName(t *testing.T) {
+	m := newMoving(t)
+	m.hold(id1, shop, shopNow)
+	m.tool([]string{"w/store/site"}, nil)
+	m.must(done(id1, shopNow))
+	back := wire.MoveAsk{Do: wire.MoveHold, ID: id2, From: shopNow, To: shop, Knows: true, Back: id1}
+	if x := m.must(back); !x.Held || x.Along.Tools != 0 || !slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return s.Kind == "tool" && s.Name == "Notes" && s.Folder == "w/store/site" }) {
+		t.Fatalf("%+v", x)
+	}
+	m.must(done(id2, shop))
+	if on, _ := m.toolFolders(); !slices.Equal(on, []string{"w/store/site"}) {
+		t.Error(on)
+	}
+}
+
+// A folder can come to a name that has a choice for a tool. Its computer hears which tools have to wait in it
+// before anything changes, and nobody else notices: the choice there stays as it was.
+func TestANameThatHasATool(t *testing.T) {
+	steps := []string{"", "notes", "starts", "files", "tools", "cuts", "folders", "sessions", "end"}
+	for _, stop := range steps { // the server ends right after that one, and the next start does it once more
+		m := newMoving(t)
+		m.tool([]string{"w/shop", "w/store"}, []string{"w/shop/deep", "w/store/site"})
+		look := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: shopNow})
+		got := m.hold(id1, shop, shopNow)
+		if !slices.Equal(look.Tools, notesThere) || !slices.Equal(got.Tools, notesThere) || !got.Held || len(look.InWay) > 0 {
+			t.Fatalf("%+v\n%+v", look, got)
+		}
+		if again := m.hold(id1, shop, shopNow); !slices.Equal(again.Tools, notesThere) {
+			t.Errorf("asked once more: %+v", again)
+		}
+		// While it is held nobody can choose a tool for either name.
+		if err := m.srv.moves.named("w/store/site"); err == nil {
+			t.Error("a tool can get a choice for the new name meanwhile")
+		}
+		m.srv.moves.step = func(step string) error {
+			if step == stop {
+				return errors.New("the server ends here")
+			}
+			return nil
+		}
+		m.says("pc", "key", done(id1, shopNow))
+		if stop != "" {
+			m.restart()
+			m.link()
+		}
+		// The old computer and the laptop can have that name too, so the choice stays there for them.
+		if on, not := m.toolFolders(); !same(on, "w/shop", "w/store") || !same(not, "w/store/deep", "w/store/site") {
+			t.Errorf("a stop after %q: on %q, off %q", stop, on, not)
+		}
+		// Back again the tool does not wait for the choice that the folder left there itself.
+		back := wire.MoveAsk{Do: wire.MoveHold, ID: id2, From: shopNow, To: shop, Knows: true, Back: id1}
+		if x := m.must(back); !x.Held || len(x.Tools) != 0 {
+			t.Errorf("a stop after %q, back: %+v", stop, x)
+		}
+		m.must(done(id2, shop))
+		if on, not := m.toolFolders(); !same(on, "w/shop", "w/store") || !same(not, "w/shop/deep", "w/store/site") {
+			t.Errorf("a stop after %q, back: on %q, off %q", stop, on, not)
+		}
+	}
+}
+
+func same(got []string, want ...string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), want)
+}
+
+// Somebody changed what stands under the old name since. Then the tool waits there as well.
+func TestAToolWaitsUnderTheOldNameToo(t *testing.T) {
+	m := newMoving(t)
+	m.tool([]string{"w/shop", "w/store"}, nil)
+	m.hold(id1, shop, shopNow)
+	m.must(done(id1, shopNow))
+	m.tool([]string{"w/store"}, []string{"w/shop"})
+	back := m.must(wire.MoveAsk{Do: wire.MoveHold, ID: id2, From: shopNow, To: shop, Knows: true, Back: id1})
+	if !slices.Equal(back.Tools, notesThere) {
+		t.Fatalf("%+v", back)
+	}
+	m.must(done(id2, shop))
+	if on, not := m.toolFolders(); !same(on, "w/store") || !same(not, "w/shop") {
+		t.Errorf("on %q, off %q", on, not)
+	}
+}
+
+// An app that became an older one while its folder was held does not know that a tool has to wait.
+func TestAnAppThatBecameOlderInAMove(t *testing.T) {
+	m := newMoving(t)
+	m.tool([]string{"w/store"}, nil)
+	m.hold(id1, shop, shopNow)
+	before := m.all()
+	m.hello.Tools = 3
+	m.link()
+	if code, _, text := m.says("pc", "key", done(id1, shopNow)); code != 409 || !strings.Contains(text, "older") || m.all() != before {
+		t.Fatal(code, text)
+	}
+	m.hello.Tools = wire.ToolRules
+	m.link()
+	if x := m.must(done(id1, shopNow)); !x.Done {
+		t.Errorf("%+v", x)
+	}
+}
+
+// A choice for a name and a hold of that name do not pass each other: one of the two hears of the other.
+func TestAChoiceForAToolWaitsForAHold(t *testing.T) {
+	m := newMoving(t)
+	m.tool([]string{"w/shop"}, nil)
+	m.srv.moves.turn.Lock()
+	came := make(chan int)
+	v := m.srv.tools.Views()[0]
+	r := toolbox.Rules{Seen: v.Seq, Knows: wire.ToolRules, Name: "Notes", Folders: []string{"w/shop", "w/store"}}
+	go func() { came <- m.do("pc", "key", "POST", "/api/tools/atool", r) }()
+	select {
+	case code := <-came:
+		t.Error("it did not wait:", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	m.srv.moves.turn.Unlock()
+	if code := <-came; code != 200 {
+		t.Error(code)
 	}
 }
 

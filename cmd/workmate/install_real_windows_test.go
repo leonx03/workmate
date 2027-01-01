@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,12 +23,14 @@ import (
 	"unsafe"
 
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/server"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 // TestRealInstall opens the program that people download and presses its buttons: only open
-// it, install, open it from there, update it and remove it. It writes in the registry of who
+// it, install it from Settings and remove it, and then install, open it from there, update it
+// and remove it. It writes in the registry of who
 // runs it, so it only does so on a computer that is thrown away. WORKMATE_TEST_BUILT is the
 // folder with the programs, and WORKMATE_TEST_NEXT the one with those of a later version.
 func TestRealInstall(t *testing.T) {
@@ -65,6 +68,107 @@ func TestRealInstall(t *testing.T) {
 		c.title(t, begins) // it has settings now, so it is not asked again
 		c.ends(t)
 		c.nothing(t)
+	})
+	removes := func(t *testing.T) *exec.Cmd {
+		t.Helper()
+		k, err := registry.OpenKey(registry.CURRENT_USER, uninstallKey, registry.QUERY_VALUE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer k.Close()
+		line, _, err := k.GetStringValue("UninstallString")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(c.program)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, Token: c.person} // as the list of installed apps starts it
+		cmd.Dir, cmd.Env = filepath.Dir(c.program), c.env
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	const yes, no = 1, 2          // IDOK and IDCANCEL
+	typed := func(t *testing.T) { // as a person types it, by App Paths
+		t.Helper()
+		if out, err := c.does(t, exec.Command("cmd", "/c", "start", "", "workmate")); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	// The browser of the window ends a moment later, and may write until then.
+	atRest := func(t *testing.T) (now map[string]string) {
+		t.Helper()
+		c.until(t, "the settings are at rest", func() bool {
+			last := now
+			var err error
+			if now, err = allOf(c.data); err != nil {
+				t.Log(err)
+			}
+			time.Sleep(2 * time.Second)
+			return err == nil && len(now) > 0 && maps.Equal(now, last)
+		})
+		return now
+	}
+	const row, installed = "Put Workmate on this computer", "It is installed. Nothing was stopped, and this window is still the old one. When no session is at work, quit Workmate in its tray and open it from the Start menu."
+	work := filepath.Join(c.user, "work")
+	step(t, "the row in Settings, for who has settings", func(t *testing.T) {
+		c.start(t, download)
+		c.press(t, "Work here")
+		c.title(t, "Where is your work?")
+		c.ends(t)
+		c.worksIn(t, work) // the page asks it with a window of Windows
+		c.start(t, download)
+		c.press(t, "Settings")
+		c.title(t, row)
+		ids := c.runs(download)
+
+		inWay := filepath.Dir(c.menu)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(inWay), 0o700), os.WriteFile(inWay, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		c.press(t, "Install")
+		c.title(t, "The Start menu of Windows cannot be written, so nothing was installed.")
+		c.nothing(t)
+		if err := os.Remove(inWay); err != nil {
+			t.Fatal(err)
+		}
+		c.press(t, "Install")
+		c.title(t, installed)
+		c.whole(t, c.built)
+		if _, err := os.Stat(placed); err == nil {
+			t.Error("the helper came along from the folder for downloads")
+		}
+		c.start(t, c.program) // it shows the window that is open, and never runs beside it
+		c.until(t, "the second one ended", func() bool { return len(c.runs(c.program)) == 0 })
+		if now := c.runs(download); len(ids) != 1 || !slices.Equal(now, ids) {
+			t.Errorf("the one that was open is %v now, and was %v", now, ids)
+		}
+		c.ends(t)
+	})
+	step(t, "the installed one has the same settings", func(t *testing.T) {
+		typed(t)
+		c.press(t, "Settings")
+		c.title(t, "Diagnostics") // near the end of that page
+		if now := c.reads(""); slices.Contains(now, row) || len(c.runs(c.program)) != 1 || len(c.runs(download)) > 0 {
+			t.Errorf("there run %v, and the window has %q", c.running(), now)
+		}
+		if b, err := os.ReadFile(filepath.Join(c.data, "config.json")); err != nil || !strings.Contains(string(b), string(quoted(work))) {
+			t.Errorf("the work folder is gone from the settings: %v", err)
+		}
+		c.ends(t)
+	})
+	step(t, "remove what the row installed", func(t *testing.T) {
+		before := atRest(t)
+		c.box(t, removes(t), "stay in "+c.data, yes)
+		c.nothing(t)
+		if now := all(t, c.data); !maps.Equal(now, before) {
+			t.Errorf("the settings are not the same: %q and %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(now)))
+		}
+		c.start(t, download)
+		c.press(t, "Settings")
+		c.title(t, row) // who removed it can install it again
+		c.ends(t)
+		os.Remove(filepath.Dir(c.menu)) // it is empty, and below a file stands there
 	})
 	// A new computer once more. The browser may have its files a moment longer.
 	c.until(t, "the settings are gone", func() bool { return os.RemoveAll(c.data) == nil })
@@ -105,10 +209,7 @@ func TestRealInstall(t *testing.T) {
 		c.ends(t)
 	})
 	step(t, "open it again", func(t *testing.T) {
-		cmd := exec.Command("cmd", "/c", "start", "", "workmate") // as a person types it, by App Paths
-		if out, err := c.does(t, cmd); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
+		typed(t)
 		c.title(t, begins)
 		if len(c.runs(c.program)) == 0 {
 			t.Error("another program was opened")
@@ -118,6 +219,7 @@ func TestRealInstall(t *testing.T) {
 	step(t, "an update in that place", func(t *testing.T) {
 		c.press(t, "Work here")
 		c.title(t, "Where is your work?")
+		c.linked(t)
 		cmd := exec.Command(filepath.Join(c.built, "workmate-update.exe"), "-app", c.program, "-new", filepath.Join(c.next, programFile), "-apart")
 		out, err := c.does(t, cmd)
 		t.Logf("%s", out)
@@ -139,44 +241,13 @@ func TestRealInstall(t *testing.T) {
 			t.Errorf("Windows has %s, and had %s", now, entries)
 		}
 	})
-	removes := func(t *testing.T) *exec.Cmd {
-		t.Helper()
-		k, err := registry.OpenKey(registry.CURRENT_USER, uninstallKey, registry.QUERY_VALUE)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer k.Close()
-		line, _, err := k.GetStringValue("UninstallString")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(c.program)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, Token: c.person} // as the list of installed apps starts it
-		cmd.Dir, cmd.Env = filepath.Dir(c.program), c.env
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		return cmd
-	}
-	const yes, no = 1, 2 // IDOK and IDCANCEL
 	step(t, "not while it is open", func(t *testing.T) {
 		cmd := removes(t)
 		c.box(t, cmd, "Workmate is still open.", yes)
 		c.whole(t, c.next)
 		c.ends(t)
 	})
-	// The browser of the window ends a moment later, and may write until then.
-	var before map[string]string
-	c.until(t, "the settings are at rest", func() bool {
-		last := before
-		now, err := allOf(c.data)
-		before = now
-		if err != nil {
-			t.Log(err)
-		}
-		time.Sleep(2 * time.Second)
-		return err == nil && len(now) > 0 && maps.Equal(now, last)
-	})
+	before := atRest(t)
 	step(t, "remove", func(t *testing.T) {
 		c.box(t, removes(t), "stay in "+c.data, no)
 		if now := c.entries(t); now != entries {
@@ -213,6 +284,7 @@ type computer struct {
 	person                                 syscall.Token // with which all is started
 	to                                     io.Writer     // of the reader
 	from                                   *bufio.Scanner
+	wrong                                  string // what the reader last could not do
 }
 
 // reader reads the window of a program and presses its buttons, as a program for people who
@@ -223,6 +295,15 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $el = [Windows.Automation.AutomationElement]
+# A button that opens something, or that stays down, is pressed in another way than a plain one.
+function Push-Button($e) {
+  $how = $null
+  if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$how)) { $how.Invoke() }
+  elseif ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$how)) { $how.Toggle() }
+  elseif ($e.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$how)) { $how.Expand() }
+  else { throw "no way to press " + $e.Current.Name }
+}
+$buttons = 'Button', 'SplitButton', 'MenuItem', 'ComboBox' | ForEach-Object { [Windows.Automation.ControlType]::$_ }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $q = $line | ConvertFrom-Json; $names = @(); $pressed = $false; $wrong = ''
   try {
@@ -233,8 +314,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         foreach ($e in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
           $name = $e.Current.Name
           if ($name) { $names += $name }
-          if ($q.press -and -not $pressed -and $name -ceq $q.press -and $e.Current.IsEnabled -and $e.Current.ControlType -eq [Windows.Automation.ControlType]::Button) {
-            $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $pressed = $true
+          if ($pressed -or -not $e.Current.IsEnabled) { continue }
+          $type = $e.Current.ControlType
+          if ($buttons -contains $type -and $q.press -and $name -ceq $q.press) {
+            Push-Button $e; $pressed = $true
+          } elseif ($type -eq [Windows.Automation.ControlType]::Edit -and $q.into -and $name -ceq $q.into) {
+            # The page can take a new field at that moment, so it only counts once it is there.
+            $field = $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            if ($field.Current.Value -ceq $q.text) { $pressed = $true } else { $field.SetValue($q.text) }
           }
         }
       }
@@ -247,11 +334,17 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 // with that name, if one is given. A window that changes meanwhile gives a part. more are
 // other programs of which it reads the windows too.
 func (c *computer) reads(press string, more ...uint32) []string {
+	return c.asks(map[string]any{"press": press}, more...)
+}
+
+// asks does one thing for the reader: it can also put a text into the field with a name.
+func (c *computer) asks(q map[string]any, more ...uint32) []string {
 	ids := slices.AppendSeq(more, maps.Keys(c.running()))
 	if len(ids) == 0 {
 		return nil
 	}
-	json.NewEncoder(c.to).Encode(map[string]any{"ids": ids, "press": press})
+	q["ids"] = ids
+	json.NewEncoder(c.to).Encode(q)
 	if !c.from.Scan() {
 		return []string{"the reader stopped"}
 	}
@@ -267,12 +360,21 @@ func (c *computer) reads(press string, more ...uint32) []string {
 		says.Names = append(says.Names, pressed)
 	}
 	if says.Wrong != "" {
-		says.Names = append(says.Names, "wrong: "+says.Wrong)
+		c.wrong = says.Wrong
+		says.Names = append(says.Names, wrongly+says.Wrong)
 	}
 	return says.Names
 }
 
-const pressed = "(it was pressed)"
+const (
+	pressed = "(it was pressed)"
+	wrongly = "wrong: "
+)
+
+// partly tells that the window changed while it was read, so what is not in the names can be there.
+func partly(names []string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, wrongly) })
+}
 
 // startReader starts it as the person who runs the test, and not as the made-up one.
 func (c *computer) startReader(t *testing.T) {
@@ -407,6 +509,36 @@ func (c *computer) does(t *testing.T, cmd *exec.Cmd) (string, error) {
 	return string(out), err
 }
 
+// worksIn chooses the folder for all work, while no Workmate is open.
+func (c *computer) worksIn(t *testing.T, folder string) {
+	t.Helper()
+	file := filepath.Join(c.data, "config.json")
+	b, err := os.ReadFile(file)
+	x := map[string]any{}
+	if err := errors.Join(err, json.Unmarshal(b, &x), os.MkdirAll(folder, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	x["folders"] = []any{map[string]any{"path": folder, "root": true, "sandbox": true, "direct": true, "who": map[string]any{}}}
+	if b, err = json.Marshal(x); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linked waits until the app is linked to the server that it is itself, as that says to an update.
+// The page is there before, and an update that begins too soon is refused.
+func (c *computer) linked(t *testing.T) {
+	t.Helper()
+	c.until(t, "the app is linked", func() bool {
+		var now server.UpdateState
+		return server.AskAdmin(server.AdminSocket(filepath.Join(c.data, "server")), http.MethodGet, "/update", &now) == nil && len(now.Apps) == 1
+	})
+}
+
+func quoted(text string) []byte { b, _ := json.Marshal(text); return b }
+
 func copies(t *testing.T, to, from string) {
 	t.Helper()
 	if err := copyWhole(to, from); err != nil {
@@ -420,14 +552,14 @@ func (c *computer) until(t *testing.T, what string, f func() bool) {
 	t.Helper()
 	for end := time.Now().Add(3 * time.Minute); !f(); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatalf("not in time: %s. The window has: %q. There run: %v", what, c.reads(""), c.running())
+			t.Fatalf("not in time: %s. The window has: %q. There run: %v. The reader said last: %q", what, c.reads(""), c.running(), c.wrong)
 		}
 	}
 }
 
-func (c *computer) start(t *testing.T, program string) {
+func (c *computer) start(t *testing.T, program string, args ...string) {
 	t.Helper()
-	cmd := exec.Command(program)
+	cmd := exec.Command(program, args...)
 	cmd.Env, cmd.Dir = c.env, filepath.Dir(program)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Token: c.person}
 	if err := cmd.Start(); err != nil {
@@ -493,6 +625,43 @@ func (c *computer) title(t *testing.T, want string) {
 func (c *computer) press(t *testing.T, button string) {
 	t.Helper()
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
+}
+
+// leads presses its way to what the window has to show. A press can be lost: the page draws a form
+// again for each piece of news until somebody is in it, and then the button that the reader saw is not
+// there any more. So it looks each time, and presses what next gives for as long as the window does
+// not show it. Both get all names that the window has, never a part. It gives what it pressed.
+func (c *computer) leads(t *testing.T, to string, there func(names []string) bool, next func(names []string) string) []string {
+	t.Helper()
+	var did []string
+	c.until(t, to, func() bool {
+		now := c.reads("")
+		if partly(now) {
+			return false
+		}
+		if there(now) {
+			return true
+		}
+		if b := next(now); b != "" && slices.Contains(c.reads(b), pressed) {
+			did = append(did, b)
+		}
+		return false
+	})
+	t.Logf("%s, after the presses %q", to, did)
+	return did
+}
+
+// once is leads for a button that has to work at the first press.
+func (c *computer) once(t *testing.T, to string, there func(names []string) bool, button string) {
+	t.Helper()
+	if did := c.leads(t, to, there, func([]string) string { return button }); len(did) != 1 {
+		t.Fatalf("%s: %q was pressed %d times, and not once", to, button, len(did))
+	}
+}
+
+func (c *computer) fills(t *testing.T, field, text string) {
+	t.Helper()
+	c.until(t, "there is a field "+field, func() bool { return slices.Contains(c.asks(map[string]any{"into": field, "text": text}), pressed) })
 }
 
 // hasVersion finds a value with a version in its name. The names of the keys have that word too.

@@ -94,6 +94,10 @@ type Host struct {
 	Read  func(session, id string)
 	Back  func(session, id string)
 
+	// GiveBack gives what was asked of a session, for its agent after a summary of the
+	// conversation; see given.go. It ends with its context. Without it nothing is given.
+	GiveBack func(ctx context.Context, session string) (Again, error)
+
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
@@ -108,6 +112,8 @@ type Host struct {
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
+
+	GiveTime, GiveEvery time.Duration // the same, instead of giveTime and giveEvery
 
 	mu      sync.Mutex
 	all     map[string]*run
@@ -153,7 +159,11 @@ type Tool struct {
 	Pictures          bool           // it can answer with one
 	Always            bool           // the model sees what it is for without a search
 
+	Brief string // a line on when to use it, which the agent gets at its start, beside its notes
+
 	Say func(input json.RawMessage) string // what a person sees of a use, if not the usual
+
+	Sum string // of what it is, for one that can change under the same name
 }
 
 // Reply is what a tool of Workmate answers. A picture only goes to the agent,
@@ -213,11 +223,14 @@ type Job struct {
 	Room    wire.Room // when to summarise
 	Local   bool      // the work stays on this computer: no push, no GitHub
 	Added   []File    // files that came with the message
+	Again   *Again    // what comes before the message, unless the agent got it since the last summary
 	Earlier string    // the folder with those of earlier messages, if there are any
 	Hidden  []string  // files and folders that the agent may not read; a name in it can be a pattern
 	Only    bool      // it works with Model and no other; that is its full name then. See only.go
 	Since   time.Time // when the message came in, to measure from
 	Joins   bool      // a person sent the message, so it may join the turn that runs
+	Anew    bool      // a new conversation begins with this message; History is what was said before
+	Tooled  bool      // a person just turned a tool on, so an agent that does not have it yet may not take this
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -276,6 +289,7 @@ type run struct {
 
 	gauge gauge
 	pause pausing
+	given giving
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
 	heard int64      // bytes of what the agent said that were handled; work guards this and the next two
 	deaf  bool       // nothing more is heard here: the agent said all, or another app goes on with it
@@ -317,6 +331,10 @@ type Said struct {
 	Minutes int  `json:"minutes,omitempty"`
 	Rest    bool `json:"rest,omitempty"` // for the rest of the session, which a person chose with a button of its own
 
+	// All is for every program that Workmate allows, see wire.ThisComputer. It is only in
+	// memory, so an answer that is written down never has it.
+	All bool `json:"-"`
+
 	// Nobody says that no person gave it in time. It is a no, whatever OK says, but
 	// who asked never hears that the user refused.
 	Nobody bool `json:"nobody,omitempty"`
@@ -332,6 +350,7 @@ type turn struct {
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
 	wakes               bool      // no turn at all: the agent only has to be there
 	job                 *Job      // to start a new agent with, if this one ends before it got the message
+	again               *Again    // the Again of that job, also for the agent that is started for this message
 	since, said         time.Time // when the message came in, and when the agent could have it
 	joins               bool      // it may join the turn that runs
 	told                *Reach    // what the app knows of that
@@ -493,6 +512,24 @@ func (h *Host) Working(session string) bool {
 	return r.turns > 1 || r.turns == 1 && !r.now.own
 }
 
+// During gives what tells whether the turn that a session has now still goes on. One that a
+// person stopped does not, also if its agent did not end it yet. Without an agent it holds until
+// there is one.
+func (h *Host) During(session string) (goes func() bool) {
+	r := h.get(session)
+	if r == nil {
+		return func() bool { return h.get(session) == nil }
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	began := r.began // the end of a turn changes it too
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.stdin != nil && !r.halted && r.began.Equal(began)
+	}
+}
+
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
 	text, images, err := j.withFiles(text)
@@ -516,6 +553,9 @@ func (h *Host) give(j Job, t turn) error {
 
 func (h *Host) giveLocked(j Job, t turn) error {
 	r := h.all[j.Session]
+	if j.History == "" { // else that has it all
+		t.again = j.Again
+	}
 	used := false
 	defer func() {
 		if j.Box != nil && !used {
@@ -546,11 +586,14 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
-	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
+	if r != nil && !r.hasTools(h, j.Tools) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
 		r = nil // it only hears at its start how much the model holds
+	}
+	if j.Anew {
+		j.Conversation = ""
 	}
 	if r != nil && (r.only != j.Only || r.unlike(&j)) && r.rest(startsAnew) {
 		r = nil // nor which model its helpers use. One at work first ends its turn; see begin
@@ -566,7 +609,9 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	}
 	// The message can be older than the conversation: it left the server before
 	// that heard its name, and the agent before this one is gone.
-	if j.Conversation == "" {
+	if j.Anew {
+		h.talks.Delete(j.Session)
+	} else if j.Conversation == "" {
 		j.Conversation = h.talk(j.Session, j.Account.ID)
 	}
 	t.text, t.before = strings.TrimPrefix(t.text, t.before), "" // Begin is asked again
@@ -585,11 +630,20 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	if j.Conversation == "" && j.History != "" {
 		said := j.History
 		if j.Earlier != "" {
-			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
+			said += "\n\n" + EarlierFiles(j.Earlier)
 		}
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
+		why := "This conversation began with another model."
+		if j.Anew {
+			why = "This is a new conversation in the same session, because a conversation of Codex only learns its tools when it begins. The files are as they were."
+		}
+		t.text = why + " This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(&t)
+}
+
+// EarlierFiles says where the files of earlier messages are.
+func EarlierFiles(folder string) string {
+	return "(The files that were added earlier are in " + folder + ", each in a folder of its own.)"
 }
 
 func (h *Host) start(j Job) (*run, error) {
@@ -737,6 +791,12 @@ func (r *run) begin(t *turn) error {
 		}
 		t.text, t.before = before+t.text, before
 	}
+	if again := r.before(t); again != "" {
+		if t.before == "" {
+			again += itsMessage
+		}
+		t.text, t.before = again+t.text, again+t.before
+	}
 	r.laying = nil
 	if r.box != nil && t.job != nil && t.job.Files != nil { // a new sandbox has them already
 		r.lays(t.job.Files, t.job.Unsent)
@@ -837,7 +897,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	if r.begun { // else Codex began it by itself, which calls no itself, and what is counted still waits
+	if r.begun { // else nobody saw it begin, and what is counted still waits
 		r.turns = max(r.turns-1, 0)
 	}
 	r.again = nil
@@ -916,13 +976,33 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 // AnswerFor is Answer for a question that a person answers with a time, or for
 // the rest of the session.
 func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int, rest bool) bool {
-	return h.answer(session, id, Said{OK: ok, Minutes: minutes, Rest: rest && ok}, here, false)
+	return h.AnswerWith(session, id, Said{OK: ok, Minutes: minutes, Rest: rest}, here)
+}
+
+// AnswerWith is Answer with all that a person chose.
+func (h *Host) AnswerWith(session, id string, got Said, here bool) bool {
+	got.Rest, got.All = got.Rest && got.OK, got.All && got.OK
+	return h.answer(session, id, got, here, false)
 }
 
 // LeaveOut refuses an open question because nobody answered it in time, and tells
 // that to who asked. If a person answered just before, that stands.
 func (h *Host) LeaveOut(session, id string) bool {
 	return h.answer(session, id, Said{Nobody: true}, false, false)
+}
+
+// ToolOf gives the Tool of a question that waits for a person, or nothing if that is not open.
+func (h *Host) ToolOf(session, id string) string {
+	r := h.get(session)
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if q, is := r.asks[id]; is && q.got == nil {
+		return q.ev.Tool
+	}
+	return ""
 }
 
 // Offers reports whether an open question of Workmate itself can be answered for
@@ -935,6 +1015,17 @@ func (h *Host) Offers(session, id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.asks[id].rest
+}
+
+// OffersAll reports whether an open question can be answered with wire.ThisComputer.
+func (h *Host) OffersAll(session, id string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].ev.Wide
 }
 
 // Lose takes a question back because its answer cannot be kept. That is a no for who
@@ -955,6 +1046,7 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 		return false
 	}
 	if h.stage.Load() == holds && !lost && asked.keeps(h) {
+		got.All = false // what waits for the end of an update never gives that
 		asked.got = &got
 		r.asks[id] = asked
 		h.Keeper.Keep(session, asked.kept(id)) // if this fails, it is tried again when the agent is stopped
@@ -1112,6 +1204,7 @@ func (h *Host) Answered(session string, ev wire.Event) (got Said, answered bool)
 func (h *Host) AnsweredOr(session, use string, ev wire.Event, no string) (got Said, answered bool) {
 	got, answered = h.askedIn(session, use, ev, false, no)
 	got.OK, got.Rest = got.OK && !got.Nobody, got.Rest && ev.Keep == wire.ThisSession
+	got.All = got.All && got.OK && ev.Wide
 	return got, answered
 }
 
@@ -1123,7 +1216,11 @@ func (h *Host) askedIn(session, use string, ev wire.Event, within bool, no strin
 	ev.Kind, ev.ID, ev.Alone = wire.Ask, newAsk(), r.p != nil && r.p.alone()
 	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, no: no, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
-		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
+		shown := []string{ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here)}
+		if ev.Of != "" { // else it is the same as before there was one, for a question that was kept
+			shown = append(shown, ev.Of)
+		}
+		q.hash = r.same(shown...)
 	}
 	r.mu.Lock()
 	if r.stdin == nil || r.turns == 0 && (within || !h.joins() || !r.helped()) {
@@ -1215,15 +1312,20 @@ func (h *Host) KindsOf(session, id string) []string {
 }
 
 // Ready reports whether the agent of a session runs and can take a message, with
-// these notes or while it is at work.
-func (h *Host) Ready(session, account, notes string) bool {
+// these notes and tools or while it is at work. An agent hears of its tools only at its start.
+func (h *Host) Ready(session, account, notes string, tools []Tool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes && r.hasTools(h, tools))
+}
+
+// hasTools reports whether an agent has these tools beside those of each session, as they are now.
+func (r *run) hasTools(h *Host, tools []Tool) bool {
+	return slices.EqualFunc(r.tools, slices.Concat(h.Tools, tools), func(a, b Tool) bool { return a.Name == b.Name && a.Sum == b.Sum })
 }
 
 // ErrOther says that a message has to wait for the agent of another account.
@@ -1930,17 +2032,25 @@ const bareNote = `You work in a closed sandbox that Workmate made. You have only
 
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
-	if r.box == nil {
-		return r.notes
-	}
-	note := boxNote
+	parts := []string{}
 	switch {
+	case r.box == nil:
 	case r.host.Bare:
-		note = bareNote
+		parts = append(parts, bareNote)
 	case r.host.Private:
-		note = privateNote
+		parts = append(parts, privateNote)
+	default:
+		parts = append(parts, boxNote)
 	}
-	return strings.TrimSpace(note + "\n\n" + r.notes)
+	for _, t := range r.tools {
+		if t.Brief != "" {
+			parts = append(parts, t.Brief)
+		}
+	}
+	if r.notes != "" {
+		parts = append(parts, r.notes)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
@@ -1950,5 +2060,8 @@ func boxEnv(a Account) []string {
 	if u, err := url.Parse(a.URL); err == nil {
 		where += u.Path
 	}
-	return accountEnv(a, box.Login, where, "")
+	return append(accountEnv(a, box.Login, where, ""), boxMore[a.Kind]...)
 }
+
+// boxMore is only there in a build for the checks: see box_check.go.
+var boxMore map[string][]string

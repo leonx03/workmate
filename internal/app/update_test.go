@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/release"
@@ -68,6 +69,7 @@ type worker struct {
 }
 
 func workingAgent(dir string) {
+	filetest.NoGC()
 	w := &worker{dir: dir, talk: fmt.Sprintf("talk-%d", os.Getpid()), waits: map[string]chan json.RawMessage{}, stops: map[string]chan struct{}{}}
 	for _, a := range os.Args {
 		if m := regexp.MustCompile(`talk-\d+`).FindString(a); m != "" {
@@ -371,7 +373,8 @@ type updater struct {
 }
 
 var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute,
-	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond, Tidy: 5 * time.Second, Offer: 20 * time.Millisecond, Start: time.Minute}
+	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond, Tidy: 5 * time.Second, Offer: 20 * time.Millisecond, Start: time.Minute,
+	Mend: usualTimes.Mend} // without it each app looks at that all the time
 
 // looking is quick, with sessions that look at their long work.
 func looking() updateTimes {

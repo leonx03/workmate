@@ -24,7 +24,7 @@ const lookBack = "look_back"
 // ownUse is the use of a tool that is not told: it is a search in the conversation, or
 // what came of it is a step of its own.
 func ownUse(name string) bool {
-	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser
+	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser || name == showWaiting
 }
 
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")
@@ -309,11 +309,11 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"
 	}
-	if ev.From == "" && ev.Cut == "" {
+	if ev.From == "" && ev.Cut == "" && ev.Pressed == "" {
 		return "the user", text
 	}
 	who = "Workmate"
-	if ev.From != "" && (ev.About > 0 || len(ev.Faults)+len(ev.Lands) == 0) {
+	if ev.From != "" && ev.From != me.ID && (ev.About > 0 || len(ev.Faults)+len(ev.Lands)+len(ev.Checks) == 0) {
 		who = s.threadName(me, ev.From)
 	}
 	if ev.Own && !me.Own {
@@ -325,9 +325,10 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 func signed(text string) string { return "> " + strings.ReplaceAll(text, "\n", "\n> ") }
 
 // byPerson gives the words of a person in a step, if it has any. What Workmate put
-// before the first message, to begin with a skill, is not theirs.
+// before the first message, to begin with a skill, is not theirs, and neither is what it says for a press.
 func byPerson(ev wire.Event) (string, bool) {
 	switch {
+	case ev.Pressed != "": // they wrote nothing with it
 	case ev.Kind == wire.User && ev.From == "" && ev.Cut == "":
 		return strings.TrimPrefix(ev.Text, "/"+wire.Coordinator+" "), true
 	case ev.Kind == wire.Compact && ev.Text != "": // what has to stay
@@ -387,6 +388,8 @@ func backAnswer(ask, ev wire.Event) (who, text string, is bool) {
 		return "the user", "no to " + what, true
 	case ev.Keep == wire.ThisSession:
 		return "the user", "yes, for this whole session, to " + what, true
+	case ev.Keep == wire.ThisComputer:
+		return "the user", "yes, for every program on the computer until the session ends, to " + what, true
 	case ev.Keep == wire.Always:
 		return "the user", "yes, always, to " + what, true
 	}

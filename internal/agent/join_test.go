@@ -289,21 +289,25 @@ func (x *joining) got(when string, want ...string)   { x.t.Helper(); x.is(when, 
 
 func (x *joining) is(when string, list *[]string, want []string) {
 	x.t.Helper()
-	var got []string
+	if got := x.collects(list, len(want)); !slices.Equal(got, want) {
+		x.t.Errorf("%s:\n got %q\nwant %q", when, got, want)
+	}
+}
+
+// collects empties a list and gives what was in it, as soon as that is n long.
+func (x *joining) collects(list *[]string, n int) (got []string) {
 	for end := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
 		x.mu.Lock()
 		got = slices.Clone(*list)
 		x.mu.Unlock()
-		if len(got) >= len(want) || time.Now().After(end) {
+		if len(got) >= n || time.Now().After(end) {
 			break
 		}
 	}
 	x.mu.Lock()
 	*list = nil
 	x.mu.Unlock()
-	if !slices.Equal(got, want) {
-		x.t.Errorf("%s:\n got %q\nwant %q", when, got, want)
-	}
+	return got
 }
 
 func (x *joining) run() *run { return x.h.get("s") }
@@ -1064,7 +1068,15 @@ func TestTheAppRefusesAMessage(t *testing.T) {
 	x.must("b", "c")
 	x.says(codexDone("1"))
 	x.got("only c", "steer c")
-	x.heard("b does not come again", "has b back cuts", "has c back cuts", "end 1", "given c cuts", "refused b")
+	// The app hears of b from beside, so at any moment after it was refused.
+	got, want := x.collects(&x.log, 5), []string{"has b back cuts", "has c back cuts", "end 1", "given c cuts", "refused b"}
+	inOrder := slices.Clone(got)
+	if i := slices.Index(inOrder, "refused b"); i >= 2 {
+		inOrder = append(slices.Delete(inOrder, i, i+1), "refused b")
+	}
+	if !slices.Equal(inOrder, want) {
+		t.Errorf("b does not come again:\n got %q\nwant %q, with the last one anywhere after the second", got, want)
+	}
 }
 
 // It can also be that the app just cannot note it, such as with a full disk. Then the message waits
@@ -1227,6 +1239,46 @@ func TestAMessageInATurnOfTheAgent(t *testing.T) {
 	x.says(claudeOwn)
 	x.heard("one end", "end 1", "done", "given b back cuts", "read b", "done")
 	x.rests("after it")
+}
+
+// An agent at rest can begin a turn by itself, because something in the background ended. A Stop
+// without a name ends that one, and a message that comes right after the Stop has a turn of its own.
+func TestAStopReachesATurnOfTheAgentAtRest(t *testing.T) {
+	both(t, func(t *testing.T, kind string) {
+		var x *joining
+		if kind == wire.OpenAI {
+			x = codexAtWork(t, wire.Yes)
+			x.says(codexDone("1"), codexEnds("u", "completed"))
+		} else {
+			x = claudeAtWork(t, wire.Yes)
+			x.says(ran("1"), claudeEnds)
+		}
+		x.heard("its turn is over", "end 1", "done")
+		x.rests("before it")
+		x.collects(&x.in, 1)
+		if kind == wire.OpenAI {
+			x.says(codexBegins("v"))
+		} else {
+			x.says(claudeBegins)
+		}
+		if len(x.h.Live()) != 1 || !x.h.Working("s") {
+			t.Error("its own turn does not count")
+		}
+		x.h.Interrupt("s")
+		if got := x.collects(&x.in, 1); len(got) != 1 || got[0] != "stop" && got[0] != "interrupt" {
+			t.Fatalf("the Stop: %q", got)
+		}
+		x.must("b")
+		if kind == wire.OpenAI {
+			x.says(codexEnds("v", "interrupted"))
+		} else {
+			x.says(claudeBroke)
+		}
+		x.heard("one end, and then the message", "has b back", "done", "begin b")
+		if r := x.run(); r.now.id != "b" || r.halted {
+			t.Errorf("the turn is about %q, stopped %v", r.now.id, r.halted)
+		}
+	})
 }
 
 // Until the app asks for it, all of this is off.

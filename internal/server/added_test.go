@@ -8,8 +8,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -319,5 +322,83 @@ func TestTidyName(t *testing.T) {
 	}
 	if got := tidyName(strings.Repeat("a", 300) + ".jpeg"); !strings.HasSuffix(got, "a.jpeg") {
 		t.Errorf("without its ending: %q", got)
+	}
+}
+
+// The same message can come twice at once. The first gives the file to the session, and the other
+// one is stored with it. What the first then does with its file must not take it from that message.
+func TestTheSameMessageTwiceKeepsItsFile(t *testing.T) {
+	n, pc, hello := withFiles(t)
+	cmds, _ := n.connect("pc", "key", hello)
+	if code, why := n.text("phone", "POST", "/api/sessions", map[string]any{"computer": pc, "folder": "/x", "account": "a", "model": "m", "text": "go"}); code != 200 {
+		t.Fatal(code, why)
+	}
+	id := command(t, cmds).Session
+	phone := caller{}
+	brings := func() wire.File {
+		t.Helper()
+		_, sent := n.bring("phone", "", "a.txt", strings.NewReader("hello"))
+		x, ok := n.srv.added.get(sent.ID)
+		if !ok {
+			t.Fatal("it did not come")
+		}
+		phone.id = x.Device
+		if err := n.srv.added.give(id, []wire.File{x}); err != nil { // as the first request does
+			t.Fatal(err)
+		}
+		return x
+	}
+	says := func(name string, x wire.File) (int, string) {
+		return n.text("phone", "POST", "/api/sessions/"+id+"/messages", map[string]any{"id": name, "text": "look", "files": []string{x.ID}})
+	}
+	for name, ends := range map[string]func([]wire.File){
+		"twiceone": func(list []wire.File) { n.srv.dropFiles(id, list) },
+		"twicetwo": func(list []wire.File) { n.srv.backFiles(phone, id, list) },
+	} {
+		x := brings()
+		if code, why := says(name, x); code != 204 {
+			t.Fatal(code, why)
+		}
+		ends([]wire.File{x})
+		if now, ok := n.srv.added.get(x.ID); !ok || now.Session != id {
+			t.Errorf("%s: a stored message lost its file: %+v", name, now)
+		}
+	}
+
+	// One that no message names goes, or waits again.
+	x := brings()
+	n.srv.dropFiles(id, []wire.File{x})
+	if _, ok := n.srv.added.get(x.ID); ok {
+		t.Error("nobody needs it, and it stays")
+	}
+
+	// The first is refused and takes its file back while the other one is about to be stored.
+	x = brings()
+	n.srv.choosing.Lock()
+	type answer struct {
+		code int
+		why  string
+	}
+	over := make(chan answer, 1)
+	go func() { code, why := says("twicethree", x); over <- answer{code, why} }()
+	// It took the file by then: it stands at choosing itself, and not somewhere before that.
+	all, atLock := make([]byte, 4<<20), regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock\(.*\n.*\n.*\(\*Server\)\.message\.func`)
+	waits := func() bool { return atLock.Match(all[:runtime.Stack(all, true)]) }
+	for end := time.Now().Add(inTime); !waits(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			n.srv.choosing.Unlock()
+			t.Fatal("the other one does not come")
+		}
+	}
+	err := n.srv.added.back(phone.id, []wire.File{x})
+	n.srv.choosing.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-over; got.code != 400 || !strings.Contains(got.why, "is not on the server any more") {
+		t.Errorf("a message is stored without its file: %+v", got)
+	}
+	if now, ok := n.srv.added.get(x.ID); !ok || now.Session != "" {
+		t.Errorf("it cannot be sent again: %+v", now)
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/store"
 )
 
 // What GitHub takes. Tests make these smaller.
@@ -378,10 +380,13 @@ func ignoreLine(e entry) string {
 // first commit. It is made aside in temp, on the same disk, and gets its place
 // when all is ready: a break before that leaves the folder as it was.
 func Begin(ctx context.Context, folder, temp, mark string, take []string, s Sorts) (commit, branch string, err error) {
-	if err := errors.Join(os.RemoveAll(temp), os.MkdirAll(temp, 0o755)); err != nil {
+	if err := Plain(temp); err != nil {
 		return "", "", err
 	}
-	defer os.RemoveAll(temp)
+	if err := errors.Join(Away(temp), os.MkdirAll(temp, 0o755)); err != nil {
+		return "", "", err
+	}
+	defer Away(temp)
 	look := func() (Goes, error) {
 		g, err := Look(ctx, folder, temp, s)
 		if err == nil && (g.Git || g.Mark != mark) {
@@ -518,7 +523,7 @@ func replace(file string, b []byte) error {
 	if err = errors.Join(err, f.Sync(), f.Close(), os.Chmod(f.Name(), mode)); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), file)
+	return store.Replace(f.Name(), file)
 }
 
 const noLFS = "This folder uses Git LFS, for large files outside the commits. Workmate cannot send those; push it yourself with git, and link it here after that."

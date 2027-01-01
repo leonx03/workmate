@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -31,10 +32,11 @@ import (
 type arrivals struct {
 	path string
 
-	mu   sync.Mutex
-	own  string // what the server calls this computer
-	all  map[string]arrival
-	runs map[string]*arriving
+	mu    sync.Mutex
+	own   string // what the server calls this computer
+	since int64  // when it was linked, as the server says, or 0
+	all   map[string]arrival
+	runs  map[string]*arriving
 
 	telling sync.Mutex            // held while the server hears of one
 	at      func(id, what string) // of a test: it can end the work there
@@ -696,6 +698,9 @@ func (a *App) takesPlace(x arrival, from string) error {
 	if _, err := a.comes.change(x.ID, func(x *arrival) { x.Makes = makesFolder }); err != nil {
 		return err
 	}
+	if err := a.keep(func(c *Config) { c.madeByPhone(x.Folder, x.Phone) }); err != nil {
+		return err
+	}
 	a.comes.reached(x.ID, "before the place")
 	if err := git.Move(from, x.Folder); err != nil {
 		a.comes.change(x.ID, func(x *arrival) { x.Makes = "" })
@@ -808,6 +813,9 @@ func (a *App) neverCame(x arrival) error {
 
 func (a *App) makeFolder(ctx context.Context, x arrival, may func() error) error {
 	made, temp := x.aside("new"), x.aside("begin")
+	if err := git.Plain(made); err != nil {
+		return err
+	}
 	if err := errors.Join(git.Away(made), os.MkdirAll(made, 0o755)); err != nil {
 		return err
 	}
@@ -836,6 +844,9 @@ func (a *App) makeFolder(ctx context.Context, x arrival, may func() error) error
 		x.Makes, x.Made.Folder, x.Commit, x.Branch, x.Print = makesFolder, false, commit, branch, print
 	})
 	if err != nil {
+		return err
+	}
+	if err := a.keep(func(c *Config) { c.madeByPhone(x.Folder, x.Phone) }); err != nil {
 		return err
 	}
 	cfg := a.Config()
@@ -917,6 +928,10 @@ func (a *App) leaves(ctx context.Context, x arrival) bool {
 		return a.writeHistory(time.Now().UnixMilli(), cfg, cfg.Name, "", []string{x.Folder + staysHere}) == nil
 	}
 	gone := x.aside("gone")
+	if err := git.Plain(gone); err != nil {
+		log.Printf("a folder that was made for a start that is thrown away stays for now: %v", err)
+		return false
+	}
 	if _, err := os.Lstat(gone); errors.Is(err, fs.ErrNotExist) { // else it broke off here
 		if _, err := os.Lstat(x.Folder); err == nil && (a.worksIn(x.Folder) || !git.Untouched(ctx, x.Folder, x.Print) || git.Move(x.Folder, gone) != nil) {
 			return stays()

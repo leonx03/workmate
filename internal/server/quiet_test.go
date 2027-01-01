@@ -617,6 +617,13 @@ func TestWhatBreaksNothing(t *testing.T) {
 			c.happen(c.kid, well("I painted it.")...)
 			c.finds()
 		},
+		"a thread with a step that is stuck": func(c *calm) {
+			if _, err := c.s.store.Append(c.kid, wire.Event{Kind: wire.Tasks, Tasks: []wire.Task{{Text: "x", State: "stuck"}}}); err != nil {
+				c.t.Fatal(err)
+			}
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
 		"a step that a person approved": func(c *calm) {
 			c.must("phone", "POST", "/api/sessions/"+c.kid+"/answer", map[string]any{"id": c.asks(c.kid, "ls"), "ok": true})
 			c.happen(c.kid, well("I painted it.")...)
@@ -862,6 +869,39 @@ func TestANeedStaysThroughAHiddenTurn(t *testing.T) {
 	}
 }
 
+// A turn with the list in it shows, also if the coordinator finds that it has nothing for the user.
+func TestATurnWithTheListShows(t *testing.T) {
+	c := newCalm(t)
+	c.happen(c.kid, well("I painted it.")...)
+	c.takes(c.boss)
+	if _, err := c.s.store.Append(c.boss, wire.Event{Kind: wire.Showed}); err != nil {
+		t.Fatal(err)
+	}
+	c.proposes()
+	c.happen(c.boss, well("Nothing for you.")...)
+	if c.hidden() {
+		t.Error("the step is in a hidden turn")
+	}
+
+	c = newCalm(t)
+	c.write(c.boss, "how are things?")
+	c.takes(c.boss)
+	if code, text := c.asksList(c.boss); code != http.StatusOK {
+		t.Fatal(code, text)
+	}
+	c.happen(c.boss, c.uses(own+showWaiting, "")...)
+	c.proposes()
+	c.happen(c.boss, well("Nothing for you.")...)
+	if evs, _ := c.ofPage(); c.hidden() || !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Showed }) {
+		t.Error("the user does not see it")
+	}
+	// Who looks back does not find that it was used either: what came of it is a step of its own.
+	got, err := c.s.supervised(c.session(c.boss), c.l, wire.SupervisorAsk{Session: c.boss, Do: "back", From: 1})
+	if err != nil || strings.Contains(got.Text, showWaiting) || !strings.Contains(got.Text, "how are things?") {
+		t.Errorf("%v %s", err, got.Text)
+	}
+}
+
 // Only the server says that a turn does not show.
 func TestNobodyElseHidesATurn(t *testing.T) {
 	c := newCalm(t)
@@ -976,7 +1016,7 @@ func TestTheModelNeverHearsThatATurnIsHidden(t *testing.T) {
 			got, err := c.s.supervised(me, c.l, q)
 			out = append(out, fmt.Sprintf("%+v %v", got, err))
 		}
-		out = append(out, c.s.store.History(c.boss, me.Last+1, store.MaxHistory), c.s.said(c.boss, 4000), c.s.ending(c.boss, 0),
+		out = append(out, c.s.store.History(c.boss, me.Last+1, store.MaxHistory), c.s.said(c.boss, 4000, 0), c.s.ending(c.boss, 0, 0),
 			c.s.recall(c.l, me, wire.Event{Seq: me.Last + 1, Kind: wire.User, Account: "d", Model: "m"}).text)
 		c.write(c.boss, "go on")
 		for _, x := range c.got() {

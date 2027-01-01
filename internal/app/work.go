@@ -69,12 +69,16 @@ type work struct {
 	Was    string            `json:"was,omitempty"`    // the same of one from before this went by account; open makes it Been
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
+	Tools []sessionTool `json:"tools,omitempty"` // of outside, that a person let it use
+	Cards []askedCard   `json:"cards,omitempty"` // that it asked for a tool with, and that brought no yes
+
 	Outside bool `json:"outside,omitempty"` // its conversation surely never had an own model; not known of one from before this was kept
 
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
 	use   string        // for a tool that is carried out: what the agent calls that; see agent.Host.AnsweredOr
+	id    string        // of the session, if it is known here
 	only  bool          // for the turn that begins: its agent only uses this model; see agent.Job.Only
 }
 
@@ -286,9 +290,11 @@ func (w *works) get(session string) work {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if x := w.all[session]; x != nil {
-		return *x
+		y := *x
+		y.id = session
+		return y
 	}
-	return work{}
+	return work{id: session}
 }
 
 // told gives the hashes of all notes that a conversation has, or began with.
@@ -533,9 +539,12 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				return false
 			}
 			if w.Account != c.Account {
-				a.desks.forget(c.Session)
+				a.forgetYes(c.Session)
 			}
 			a.works.change(c.Session, turn)
+			if a.desks.hasAll(c.Session) && !a.mayWide(a.works.get(c.Session)) {
+				a.forgetYes(c.Session)
+			}
 			return true
 		}
 		begins := func() bool {
@@ -587,13 +596,22 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if a.mayDesk(then()) == nil {
 			job.Tools = append(slices.Clone(job.Tools), deskTool)
 		}
+		if a.mayAskTool(then()) {
+			job.Tools = append(slices.Clone(job.Tools), askTool)
+		}
+		if err == nil {
+			job.Tools = append(slices.Clone(job.Tools), a.toolsFor(ctx, c.Session, then(), job.Room.Size)...)
+		}
 		letGo := func() {}
-		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		ready := func() bool { // one that rests makes place for a new conversation
+			return (!job.Anew || a.opt.Agent.Working(c.Session)) && a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools)
+		}
+		if err == nil && len(c.Files) > 0 && ready() {
 			// An idle agent stays while its files come in, and so does its sandbox.
 			letGo = a.opt.Agent.Hold(c.Session)
 			defer letGo()
 		}
-		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		if err == nil && !ready() {
 			change() // a new agent starts with it; one at work refuses the message below
 			if woke != nil {
 				if why := a.noRoom(ctx, job.Boxed); why != "" {
@@ -635,7 +653,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				}
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
-		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
 		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
@@ -657,6 +675,9 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			if job.Earlier = boxShared; !job.Boxed {
 				job.Earlier, err = takenAt(c.Folder, c.Session)
 			}
+		}
+		if c.Again != nil {
+			job.Again = a.withFiles(*c.Again, job.Earlier)
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
@@ -802,6 +823,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.leaves(c.Session, true)
 	a.works.inOrder(c.Session, func() {
 		defer a.works.leaves(c.Session, false)
+		a.forgetYes(c.Session)
 		a.endDesk(c.Session, "", closedNow)
 		a.SetAdmin(wire.AdminWord{Session: c.Session, Do: wire.AdminDrop}, "", false)
 		a.opt.Agent.Stop(c.Session)
@@ -831,7 +853,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if linked {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			if err := dropTree(dir + sharedExt); err != nil {
+			if err := dropGiven(w.Folder, c.Session); err != nil {
 				log.Printf("files that a deleted session was given stay: %v", err)
 				later = true
 			}
@@ -868,6 +890,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			return
 		}
 		a.works.drop(c.Session)
+		a.forgetTools(c.Session)
 		if w.Apart {
 			go a.tellMissing(context.Background(), false) // its folder can stay, and then the person hears where that is
 		}

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,7 @@ type oneProgram struct {
 var editor = desk.Window{ID: 1, Program: desk.Program{Path: `C:\Apps\Editor.exe`, Name: "Text Editor"}, Bounds: desk.Rect{Width: 640, Height: 400}}
 
 func (o *oneProgram) Here() bool                              { return true }
+func (o *oneProgram) Elevated() bool                          { return false }
 func (o *oneProgram) Fetch(context.Context) error             { return nil }
 func (o *oneProgram) Programs() ([]desk.Program, error)       { return []desk.Program{editor.Program}, nil }
 func (o *oneProgram) Front() (desk.Window, error)             { return editor, nil }
@@ -41,9 +43,44 @@ func (o *oneProgram) At(int, int) (desk.Window, error)        { return editor, n
 func (o *oneProgram) Raise(desk.Program) (desk.Window, error) { return editor, nil }
 func (o *oneProgram) Used() time.Time                         { return time.Time{} }
 func (o *oneProgram) Now() time.Time                          { return time.Now() }
+func (o *oneProgram) Person() (app.DeskPerson, error)         { return nobody{make(chan struct{})}, nil }
+func (o *oneProgram) Sign() (app.DeskSign, error)             { return nil, errors.New("no sign") }
 func (o *oneProgram) Start(context.Context) (app.DeskDriver, error) {
 	return &oneDriver{o: o, gone: make(chan struct{})}, nil
 }
+
+func (o *oneProgram) Hands(ctx context.Context, _ app.DeskPerson, may desk.May) (app.DeskDriver, error) {
+	d, err := o.Start(ctx)
+	return &oneHands{d, may}, err
+}
+func (o *oneProgram) Locked() error { return nil }
+
+// oneHands asks before each step, as Hands does.
+type oneHands struct {
+	app.DeskDriver
+	may desk.May
+}
+
+func (h *oneHands) Do(ctx context.Context, s desk.Step) error {
+	if err := h.may(editor); err != nil {
+		return err
+	}
+	return h.DeskDriver.Do(ctx, s)
+}
+
+// Pixels gives a window in which nothing moves.
+func (h *oneHands) Pixels(_ context.Context, part desk.Rect, each func([]byte) error) error {
+	return each(make([]byte, part.Width*part.Height*4))
+}
+
+// nobody is at the computer.
+type nobody struct{ twice chan struct{} }
+
+func (n nobody) Last() time.Time        { return time.Time{} }
+func (n nobody) Twice() <-chan struct{} { return n.twice }
+func (n nobody) Marked(bool)            {}
+func (n nobody) Close()                 {}
+
 func (o *oneProgram) did() int { o.mu.Lock(); defer o.mu.Unlock(); return len(o.steps) }
 
 type oneDriver struct {
@@ -83,7 +120,8 @@ func (d *oneDriver) Do(ctx context.Context, s desk.Step) error {
 
 // TestDeskTurn lets the real agents work on a made-up desktop: one question,
 // then ten steps in one call without another one, and nothing in the next turn.
-// Then a person watches in a real browser, and stops it.
+// Then a person watches in a real browser, and stops it. In the next turn they approve a step that
+// waits for a yes there, and skip another one.
 func TestDeskTurn(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	r := &room{t: t, folder: filepath.Join(home, "work")}
@@ -164,9 +202,39 @@ func TestDeskTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	if pc.shut.IsZero() {
+	shut := pc.shut
+	pc.mu.Unlock()
+	if shut.IsZero() {
 		t.Error("nothing closed")
+	}
+
+	before := pc.did()
+	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"name"},{"do":"key","keys":["enter"]},{"do":"type","text":"one\ntwo"}]}`, "card").CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.mu.Lock()
+	if did := pc.steps[before:]; len(did) != 2 || did[0].Text != "name" || !slices.Equal(did[1].Keys, []string{"enter"}) {
+		t.Errorf("with one yes and one Skip it did %+v", did)
+	}
+	pc.mu.Unlock()
+
+	// Where its commands go on by themselves, one yes counts for each next turn.
+	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		r.set("own", what, wire.Yes)
+	}
+	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: "own", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	before = pc.did()
+	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+" then: call: use_desktop "+string(act), "wide").CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := pc.did() - before; n != 30 {
+		t.Errorf("%d steps in three turns", n)
 	}
 }
 
@@ -195,12 +263,17 @@ func cannot(t *testing.T, format string, args ...any) {
 	t.Logf("SKIPPED: "+format, args...)
 }
 
-// TestDesk holds the real DeskDive to what Workmate knows of it. It takes a
-// picture if this computer lets it.
+// TestDesk holds what does the work on the screen to what Workmate knows of it, for both kinds of
+// yes: the real DeskDive, that takes a picture if this computer lets it, and Hands.
 func TestDesk(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("DeskDive only runs on Windows")
+		t.Skip("the desktop can only be used on Windows")
 	}
+	t.Run("a yes for one program", withDeskDive)
+	t.Run("a yes for the computer", withHands)
+}
+
+func withDeskDive(t *testing.T) {
 	dir := t.TempDir()
 	if err := desk.Fetch(t.Context(), dir, http.DefaultClient); err != nil {
 		t.Fatal(err)
@@ -255,6 +328,14 @@ func TestDesk(t *testing.T) {
 		} else {
 			t.Logf("✓ a sharp part of %d x %d, and a step after it", part.Width, part.Height)
 		}
+	}
+	// Enter waits for a click on its card, and nothing is pressed before that.
+	if _, err := d.Look(t.Context(), p.Bounds); err != nil {
+		cannot(t, "no picture before Enter on this computer: %v", err)
+	} else if h := (*desk.Halt)(nil); !errors.As(d.Do(t.Context(), desk.Step{Do: desk.Key, Keys: []string{"enter"}}), &h) || h.State != desk.Reviewing {
+		t.Errorf("Enter does not wait for a click: %v", h)
+	} else {
+		t.Log("✓ Enter waits for a click")
 	}
 	at := time.Now()
 	d.Close()

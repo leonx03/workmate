@@ -44,12 +44,12 @@ func changesModel(name string) bool {
 
 // errUnlike gives a message back that waited for the turn before it. It comes again, and
 // then a new agent gets it.
-var errUnlike = errors.New("this needs a new agent, because the folder is kept for some models; send it again")
+var errUnlike = errors.New("this needs a new agent, for its model or its tools; send it again")
 
 // unlike reports whether a job cannot go to this agent: it is held to another model, or
 // the job wants an agent that is held to one.
 func (r *run) unlike(j *Job) bool {
-	return j.Only && !r.only || r.only && r.model != j.Model
+	return j.Only && !r.only || r.only && r.model != j.Model || j.Anew || j.Tooled && !r.hasTools(r.host, j.Tools)
 }
 
 // otherwise ends the agent if it says that it answers with another model than the only

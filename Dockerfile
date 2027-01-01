@@ -6,11 +6,13 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
+# The page goes in packed, as in check/build.sh.
+RUN gzip -9 -n -c web/index.html > /page.gz && echo '{"Replace": {"web/index.html": "/page.gz"}}' > /page.json
 # The repository is not in here, so the server only knows its version if it is told.
 # RELEASE is only for check/build.sh, which looks whether that name is right.
 ARG TARGETOS TARGETARCH COMMIT= RELEASE=
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/leonx03/workmate/internal/server.Commit=$COMMIT -X github.com/leonx03/workmate/internal/server.Release=$RELEASE" -o /out/workmate-server ./cmd/workmate-server
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -overlay /page.json -trimpath -ldflags="-s -w -X github.com/leonx03/workmate/internal/server.Commit=$COMMIT -X github.com/leonx03/workmate/internal/server.Release=$RELEASE" -o /out/workmate-server ./cmd/workmate-server
 RUN mkdir -m 700 /out/data
 
 FROM scratch

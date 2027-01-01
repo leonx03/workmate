@@ -104,12 +104,20 @@ func (b *noteBook) titles() []wire.Note {
 	return list
 }
 
-// last lists the last versions, the newest first.
+// last lists the last versions, the newest first. The two that a move of a folder writes for a note are
+// not in it: nobody wrote those, and the text is that of the version before.
 func (b *noteBook) last(n int) []wire.Note {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := slices.Clone(b.all[max(len(b.all)-n, 0):])
-	slices.Reverse(out)
+	out := []wire.Note{}
+	for i := len(b.all) - 1; i >= 0 && len(out) < n; i-- {
+		x := b.all[i]
+		if x.Moved == "" {
+			out = append(out, x)
+		} else if i > 0 && b.all[i-1].Kind == x.Kind && b.all[i-1].Name == x.Name && b.all[i-1].Folder == x.Moved {
+			i-- // keep wrote that one with it
+		}
+	}
 	return out
 }
 

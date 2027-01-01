@@ -28,7 +28,11 @@ type desktops struct {
 	all map[string]*desktop
 	was map[string]waited // of a connection that broke; the app says it again with the next one
 
+	held map[string]map[string]bool // by computer, the sessions that use its desktop until the app says that they do not
+
 	pressed map[string]press // by session, the last word that the app did not confirm yet
+	wide    map[string]press // by session that may use all of the desktop, the Stop that takes that away
+	narrow  map[string]press // the same by session that uses one program, for while its computer is away
 	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
 
 	path string              // of the file with the Stops in pressed
@@ -91,13 +95,31 @@ func (d *desktops) keep() {
 // keeps whether it has that. If a new line began since the caller looked, it goes there:
 // that one can have gone past this session before the Stop was on disk. Without a name it
 // could stop something newer there.
+//
+// A turn that the agent began by itself has no name. That Stop has the same ID each time, and
+// goes on being told until the app has it: before any newer message, and only after the app told
+// what ended.
 func (s *Server) stop(l *link, session string) {
 	c, d := wire.Command{Type: "stop", Session: session, Only: s.store.Halting(session)}, &s.desks
+	own := s.store.HaltsOwn(session)
 	d.mu.Lock()
-	if now := s.linkOf(l.id); now != nil && len(c.Only) > 0 {
+	if now := s.linkOf(l.id); now != nil && (len(c.Only) > 0 || own != "" && now.hello.Presses) {
 		l = now
 	}
 	old := d.stops[session]
+	if own != "" && l.hello.Presses {
+		x := wire.Command{Type: "stop", Session: session, ID: own}
+		if d.stops == nil {
+			d.stops = map[string]press{}
+		}
+		d.stops[session] = press{x, l.id, old.late && old.ID == own}
+		s.later(hearsIn, func() { s.stopIs(session, own, true) })
+		l.send(x)
+		if len(c.Only) == 0 {
+			d.mu.Unlock()
+			return
+		}
+	}
 	again := slices.Equal(old.Only, c.Only)
 	if l.hello.Presses && len(c.Only) > 0 && !(again && old.ID == "") {
 		c.ID = store.NewID()
@@ -135,7 +157,8 @@ func (s *Server) unstopped(session string) bool {
 	s.desks.mu.Lock()
 	turn, x := s.desks.stops[session], s.desks.pressed[session]
 	s.desks.mu.Unlock()
-	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session))
+	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session)) ||
+		turn.late && turn.ID != "" && turn.ID == s.store.HaltsOwn(session)
 }
 
 // press is what a person pressed. late is that the app should have had it by now.
@@ -177,6 +200,30 @@ func (s *Server) press(l *link, c wire.Command) {
 	}
 }
 
+// deskDrop takes back that a session may use all of the desktop, if it may. If its computer
+// is away, the Stop waits for that, and also one for a use of one program: that goes on by
+// itself after a break.
+func (s *Server) deskDrop(session string) bool {
+	s.desks.mu.Lock()
+	x, all := s.desks.wide[session]
+	if !all {
+		x = s.desks.narrow[session]
+	}
+	s.desks.mu.Unlock()
+	if x.computer == "" {
+		return false
+	}
+	l := s.linkOf(x.computer)
+	if l != nil && !all {
+		return false
+	}
+	if l == nil {
+		l = &link{id: x.computer, hello: wire.Hello{Presses: true}} // each app that knows of this does
+	}
+	s.press(l, x.Command)
+	return true
+}
+
 // pressAgain sends over a new connection what the app did not confirm on the one before. An
 // older app confirms nothing, so with that one nothing of it can be late any more.
 func (s *Server) pressAgain(l *link) {
@@ -216,7 +263,7 @@ func (s *Server) pressIs(session, id string, late bool) {
 	if y := d.all[session]; y != nil {
 		was := y.Unheard
 		y.Unheard = d.unheard(session, y.Desktop)
-		now, news = y.Desktop, y.Unheard != was
+		now, news = y.shown(), y.Unheard != was
 	}
 	d.mu.Unlock()
 	if news {
@@ -258,8 +305,18 @@ type waited struct {
 type desktop struct {
 	wire.Desktop
 	jpeg []byte
-	by   *link // it came with, of the computer
-	seq  int64 // the last step of the session when this began to wait for a person, or 0
+	by   *link     // it came with, of the computer
+	at   time.Time // when it came
+	seq  int64     // the last step of the session when this began to wait for a person, or 0
+}
+
+// shown is that for a page that gets it now.
+func (x *desktop) shown() wire.Desktop {
+	now := x.Desktop
+	if now.Left > 0 {
+		now.Left = max(now.Left-time.Since(x.at).Milliseconds(), 0)
+	}
+	return now
 }
 
 // using are the states with a picture.
@@ -270,21 +327,86 @@ func (d *desktops) list() map[string]wire.Desktop {
 	defer d.mu.Unlock()
 	out := map[string]wire.Desktop{}
 	for id, x := range d.all {
-		out[id] = x.Desktop
+		out[id] = x.shown()
 	}
 	return out
 }
 
-// usedOn reports whether a session uses the desktop of a computer now.
+// usedOn reports whether a session uses the desktop of a computer now. That is so until the
+// app says that it is over: when a connection breaks, a step can still be under way.
 func (d *desktops) usedOn(computer string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, x := range d.all {
-		if x.by.id == computer && slices.Contains(using, x.State) {
-			return true
+	return len(d.held[computer]) > 0
+}
+
+// holds keeps whether a session uses the desktop of a computer. It is for who holds the lock.
+func (d *desktops) holds(computer, session string, on bool) {
+	switch {
+	case !on:
+		delete(d.held[computer], session)
+	case d.held[computer] == nil:
+		if d.held == nil {
+			d.held = map[string]map[string]bool{}
 		}
+		d.held[computer] = map[string]bool{session: true}
+	default:
+		d.held[computer][session] = true
 	}
-	return false
+}
+
+// uses takes which sessions use the desktop of a computer, as its app says with a hello.
+// Nothing else counts after it, and an older app says nothing.
+func (d *desktops) uses(computer string, sessions []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.held, computer)
+	its := func(_ string, x press) bool { return x.computer == computer }
+	maps.DeleteFunc(d.wide, its) // the app says it again
+	maps.DeleteFunc(d.narrow, its)
+	for _, id := range sessions {
+		d.holds(computer, id, true)
+	}
+}
+
+// deskLeft is how long a desktop still counts as used once its computer is away. An app
+// without the server begins no step, and the longest one takes a minute.
+var deskLeft = 2 * time.Minute
+
+// deskLet lets the desktop of a computer go that stays away. What a session may use there stays
+// known, because only the app can end that; see deskDrop.
+func (s *Server) deskLet(computer string) {
+	s.later(deskLeft, func() {
+		s.mu.Lock()
+		away := s.computers[computer] == nil && time.Since(s.left[computer]) >= deskLeft
+		s.mu.Unlock()
+		if away {
+			s.desks.mu.Lock()
+			delete(s.desks.held, computer)
+			s.desks.mu.Unlock()
+		}
+	})
+}
+
+// errInUse is what a browser on a computer in use hears.
+const errInUse = "a session uses the desktop of this computer now, so a browser on it can only read and stop. Use the Workmate window there, or another device"
+
+// stopsThere are the routes that stay open for such a browser, because they stop something.
+// What else those of a desktop, Admin and a session of a tool can do is only for who may approve, so not for
+// that browser.
+var stopsThere = map[string]bool{
+	"POST /api/sessions/{id}/stop":   true,
+	"POST /api/landings/stop":        true,
+	"POST /api/sessions/{id}/desk":   true,
+	"POST /api/computers/{id}/admin": true,
+	"POST /api/tools/{id}/less":      true,
+	"POST /api/tools/{id}/session":   true,
+}
+
+// besideDesk reports whether a page is open on a computer whose desktop is in use. The window
+// of the app is no such page: a step never lands in it, and the app looks after it.
+func (s *Server) besideDesk(c caller) bool {
+	return !c.isComputer && slices.ContainsFunc(s.devices.at(c.addr), s.desks.usedOn)
 }
 
 // waits gives the desktops that wait for a person.
@@ -311,6 +433,8 @@ func (d *desktops) forget(session string) {
 	delete(d.was, session)
 	delete(d.pressed, session)
 	delete(d.stops, session)
+	delete(d.wide, session)
+	delete(d.narrow, session)
 	d.keep()
 }
 
@@ -321,6 +445,9 @@ func (d *desktops) gone(computer string) {
 	its := func(_ string, x press) bool { return x.computer == computer }
 	maps.DeleteFunc(d.pressed, its)
 	maps.DeleteFunc(d.stops, its)
+	maps.DeleteFunc(d.wide, its)
+	maps.DeleteFunc(d.narrow, its)
+	delete(d.held, computer)
 	d.keep()
 }
 
@@ -330,6 +457,17 @@ func (d *desktops) gone(computer string) {
 func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	d := &s.desks
 	d.mu.Lock()
+	if s.linkOf(computer) != nil {
+		d.holds(computer, session, slices.Contains(using, now.State))
+	}
+	d.mu.Unlock()
+	return s.showDesk(computer, session, now)
+}
+
+// showDesk is setDesk for what the pages show, and does not say that the desktop is let go.
+func (s *Server) showDesk(computer, session string, now wire.Desktop) bool {
+	d := &s.desks
+	d.mu.Lock()
 	by := s.linkOf(computer) // with the lock held, so that deskOff comes before or after
 	if by == nil {
 		d.mu.Unlock()
@@ -337,6 +475,17 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	}
 	old, before := d.all[session], d.was[session]
 	delete(d.was, session)
+	delete(d.wide, session)
+	delete(d.narrow, session)
+	if d.wide == nil {
+		d.wide, d.narrow = map[string]press{}, map[string]press{}
+	}
+	stop := press{Command: wire.Command{Type: wire.UseDesk, Session: session, Text: wire.DeskStop, About: now.Run}, computer: computer}
+	if now.Wide {
+		d.wide[session] = stop
+	} else if by.hello.Presses && now.Run > 0 && slices.Contains(using, now.State) {
+		d.narrow[session] = stop
+	}
 	if now.State == "" {
 		delete(d.all, session)
 		d.mu.Unlock()
@@ -348,7 +497,7 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 		}
 		return true
 	}
-	x := &desktop{Desktop: now, by: by}
+	x := &desktop{Desktop: now, by: by, at: time.Now()}
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
@@ -385,15 +534,22 @@ func (s *Server) deskOff(computer string) {
 		s.desks.mu.Lock()
 		x := s.desks.all[id]
 		gone := x != nil && x.by != s.linkOf(computer)
-		if gone {
+		now := wire.Desktop{}
+		if gone && x.Wide && s.linkOf(computer) == nil { // it still may, as far as anybody knows, so it can be taken back
+			now = wire.Desktop{State: wire.DeskRest, Run: x.Run, Wide: true}
+			now.Unheard = s.desks.unheard(id, now)
+			s.desks.all[id] = &desktop{Desktop: now, by: x.by}
+		} else if gone {
 			delete(s.desks.all, id)
+		}
+		if gone {
 			if x.seq > 0 {
 				s.desks.was[id] = waited{x.State, x.seq, x.Wait}
 			}
 		}
 		s.desks.mu.Unlock()
 		if gone {
-			s.pushDesk(id, wire.Desktop{})
+			s.pushDesk(id, now)
 		}
 	}
 }
@@ -426,19 +582,35 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request, c caller) (id stri
 
 // deskNow takes from the app what a session does on the desktop.
 func (s *Server) deskNow(w http.ResponseWriter, r *http.Request, c caller) {
-	id, ok := s.mine(w, r, c)
 	var now wire.Desktop
-	if !ok || !read(w, r, 8<<10, &now) {
+	if !read(w, r, 32<<10, &now) { // with all of a text that waits for a yes
 		return
 	}
-	if !slices.Contains(append([]string{"", wire.DeskTaken, wire.DeskOver, wire.DeskEnded}, using...), now.State) {
+	if !slices.Contains(append([]string{"", wire.DeskTaken, wire.DeskOver, wire.DeskEnded, wire.DeskRest}, using...), now.State) {
 		http.Error(w, "unknown state", http.StatusBadRequest)
 		return
 	}
+	id, ok := s.mine(w, r, c)
+	if !ok {
+		if !slices.Contains(using, now.State) { // of a session that is deleted: its driver is closed now
+			s.desks.mu.Lock()
+			s.desks.holds(c.id, r.PathValue("id"), false)
+			s.desks.mu.Unlock()
+		}
+		return
+	}
 	now.Program, now.Task, now.Now = clip(now.Program, 100), clip(now.Task, 300), clip(now.Now, 300)
+	if now.State != wire.DeskReview {
+		now.Press, now.Type = "", ""
+	}
 	if !s.setDesk(c.id, id, now) {
 		off(w)
 		return
+	}
+	if now.State == wire.DeskRest { // it can have been put away while its computer did not tell this yet
+		if sum, err := s.store.Session(id); err == nil && sum.Archived {
+			s.deskDrop(id)
+		}
 	}
 	s.watched(w, c)
 }
@@ -469,7 +641,7 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	// Never the number of another picture, so that a page does not keep an old one.
 	x.jpeg, x.Shot = b, max(x.Shot+1, time.Now().UnixMilli())
-	now := x.Desktop
+	now := x.shown()
 	d.mu.Unlock()
 	s.pushDesk(id, now)
 	s.watched(w, c)
@@ -502,14 +674,19 @@ func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
 
 // deskWord passes on what a person wants with the desktop. Everybody can stop
 // it; the rest lets an agent go on, so that is for who may approve. The window is on
-// that desktop itself, so an agent with the mouse could press it there.
+// that desktop itself, so an agent with the mouse could press it there. DeskAll and DeskApprove
+// go out once and are never kept: they are for how things are when somebody presses them.
 func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Do string }
+	var q struct {
+		Do   string
+		Wait int64 // of DeskApprove and DeskSkip: the wait that the page showed
+	}
 	if !read(w, r, 1<<10, &q) {
 		return
 	}
 	switch q.Do {
 	case wire.DeskStop:
+	case wire.DeskAll, wire.DeskApprove:
 	case wire.DeskResume, wire.DeskSkip, wire.DeskTake:
 		if !c.mayApprove || c.person {
 			http.Error(w, "a computer that runs agents cannot do this; use a phone", http.StatusForbidden)
@@ -524,13 +701,78 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	if q.Do == wire.DeskAll {
+		if err := s.mayGiveAll(c, sum); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	if q.Do == wire.DeskApprove {
+		if err := s.mayApproveStep(c, sum, q.Wait); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	now := s.desks.list()[sum.ID]
+	// A Skip is for the step that they saw, and not for one that came after it.
+	if q.Do == wire.DeskSkip && q.Wait != now.Wait && (q.Wait != 0 || now.Press+now.Type != "") {
+		http.Error(w, errOtherStep, http.StatusConflict)
+		return
+	}
 	l := s.linkOf(sum.Computer)
+	if l == nil && q.Do == wire.DeskStop && s.deskDrop(sum.ID) { // it waits for that computer
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if l == nil {
 		off(w)
 		return
 	}
-	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(s.desks.list()[sum.ID], q.Do)})
+	if q.Do == wire.DeskAll || q.Do == wire.DeskApprove {
+		l.send(wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: q.Wait})
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(now, q.Do)})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// mayGiveAll says why a person may not let a session use all of the desktop from here now, if
+// so. A window tells its own app, so this is only for other devices.
+func (s *Server) mayGiveAll(c caller, sum wire.Session) error {
+	l := s.linkOf(sum.Computer)
+	switch {
+	case s.besideDesk(c):
+		return refusal{http.StatusForbidden, errInUse}
+	case !c.mayApprove || c.isComputer:
+		return refusal{http.StatusForbidden, "a computer that runs agents cannot do this; use a phone"}
+	case l == nil:
+		return refusal{http.StatusConflict, "this computer is not reachable"}
+	case s.heldFor(sum.Computer):
+		return refusal{http.StatusConflict, errUpdating.Error()}
+	case sum.Archived || sum.Parked || !l.hello.Wide:
+		return refusal{http.StatusConflict, "this cannot be done for this session now"}
+	}
+	return nil
+}
+
+const errOtherStep = "this step does not wait for you any more. Look what is there now"
+
+// mayApproveStep says why a person may not approve the step that waits from here now, if so. It
+// has to be the one that they saw. A window tells its own app here too.
+func (s *Server) mayApproveStep(c caller, sum wire.Session, wait int64) error {
+	now := s.desks.list()[sum.ID]
+	switch {
+	case s.besideDesk(c):
+		return refusal{http.StatusForbidden, errInUse}
+	case !c.mayApprove || c.isComputer:
+		return refusal{http.StatusForbidden, "a computer that runs agents cannot do this; use a phone"}
+	case s.linkOf(sum.Computer) == nil:
+		return refusal{http.StatusConflict, "this computer is not reachable"}
+	case now.State != wire.DeskReview || now.Press+now.Type == "" || wait == 0 || now.Wait != wait:
+		return refusal{http.StatusConflict, errOtherStep}
+	}
+	return nil
 }
 
 // Desktops tells what the sessions do on the desktop now.

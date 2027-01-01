@@ -34,6 +34,7 @@ type Desktop struct {
 	OpenLogin  func()
 	Shield     func(on bool)    // leaves the window out of pictures of the screen, as far as the system does that
 	Open       func(url string) // in the browser
+	Installs   *Installs        // nothing where this program cannot be installed
 }
 
 // installs are the pages that tell how to install the program of an agent.
@@ -47,6 +48,12 @@ var goodRepo = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
 
 var messagePath = regexp.MustCompile(`^/api/sessions/[^/]+/messages$`)
+
+// wordPath is where a person says what a session may do with the desktop.
+var wordPath = regexp.MustCompile(`^/api/sessions/([^/]+)/desk$`)
+
+// haltPath is where a person stops the turn of a session.
+var haltPath = regexp.MustCompile(`^/api/sessions/([^/]+)/stop$`)
 
 const maxMessage = 1 << 20 // more than the server takes
 
@@ -98,6 +105,10 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
 				return
 			}
+			if q.OK && a.isCard(m[1], q.ID) {
+				http.Error(w, errCardHow.Error(), http.StatusBadRequest)
+				return
+			}
 			if q.Keep == "" && a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -125,12 +136,12 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		// That a session on a local model may go to an outside model is a yes too, and what a
-		// coordinator left for a person is not for the agent that has the mouse.
+		// coordinator left for a person, or that a session may go on, is not for the agent that has the mouse.
 		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
 			var q struct {
-				Share   bool
-				Answers string
+				Share         bool
+				Answers, GoOn string
 			}
 			if err != nil || json.NewDecoder(bytes.NewReader(b)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
@@ -144,7 +155,56 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, a.guardedText("answer it on another device"), http.StatusForbidden)
 				return
 			}
+			if q.GoOn != "" {
+				http.Error(w, a.guardedText("do it on another device"), http.StatusForbidden)
+				return
+			}
 			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		// With the desktop in use a Stop goes on here, and a yes does not. Both go straight to a
+		// session of this computer: the server takes no yes from a computer, and a Stop also
+		// counts while there is no server. That hears it from the app.
+		if m := wordPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+			var q struct {
+				Do   string
+				Wait int64
+			}
+			if err != nil || json.Unmarshal(b, &q) != nil {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			if (q.Do == wire.DeskAll || q.Do == wire.DeskApprove) && a.guarded() {
+				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
+				return
+			}
+			if here := a.works.get(m[1]).Account != ""; here && q.Do == wire.DeskStop {
+				a.deskWord(m[1], q.Do, 0)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			} else if here && q.Do == wire.DeskAll {
+				if err := a.letAll(m[1]); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// While a step waits for a yes the mouse and keyboard are free, so that comes from a person.
+			if here := a.works.get(m[1]).Account != ""; here && (q.Do == wire.DeskApprove || q.Do == wire.DeskSkip) {
+				if err := a.answersStep(m[1], q.Do, q.Wait, true); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		// A Stop of the turn goes on to the server. What the session may do on the desktop ends
+		// here already, because the server can be away, or can think that the turn is over.
+		if m := haltPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			a.deskWord(m[1], wire.DeskStop, 0)
 		}
 		proxy.ServeHTTP(w, r)
 	})
@@ -160,11 +220,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		cfg := a.Config()
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+		out["install"] = d.Installs.state()
 		out["ticks"] = a.privateState()
 		if wire.PrivatesOpen(wire.PrivateReading) {
 			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), len(a.leftHere())
 		}
 		a.homeState(out)
+		if x := a.releaseState(); x != nil {
+			out["releases"] = x
+		}
 		json.NewEncoder(w).Encode(out)
 	})
 	if a.opt.Ask { // else nobody can choose, and all is as before there was a choice
@@ -188,6 +252,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}
+	mux.HandleFunc("POST /app/place", placed(d.Installs))
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			agent.Account
@@ -276,6 +341,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		resp.Body.Close()
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /app/releases", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.SetUpdates(q.On))
+	})
+	mux.HandleFunc("POST /app/releases/look", func(w http.ResponseWriter, r *http.Request) { fail(w, a.LookNow()) })
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {
 		var q wire.PR
@@ -376,15 +450,6 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		json.NewEncoder(w).Encode(out)
 	})
-	mux.HandleFunc("POST /app/desk/stop", func(w http.ResponseWriter, r *http.Request) {
-		a.desks.mu.Lock()
-		t := a.desks.task
-		a.desks.mu.Unlock()
-		if t != nil {
-			a.deskWord(t.session, wire.DeskStop, 0)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
 	mux.HandleFunc("POST /app/accounts/{id}/sees", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Model string
@@ -413,6 +478,10 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewEncoder(w).Encode(a.clicks.sums(time.Now()))
 	})
 	mux.HandleFunc("DELETE /app/desk/clicks", func(w http.ResponseWriter, r *http.Request) { fail(w, a.clicks.clear()) })
+	mux.HandleFunc("GET /app/desk/halts", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(a.halts.sums(time.Now()))
+	})
+	mux.HandleFunc("DELETE /app/desk/halts", func(w http.ResponseWriter, r *http.Request) { fail(w, a.halts.clear()) })
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Session, ID, Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
@@ -494,15 +563,32 @@ func (a *App) Window(d Desktop) http.Handler {
 			json.NewEncoder(w).Encode(x)
 			return
 		}
-		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
+		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name"), q.Has("keep")))
+	})
+	// It only looks too, and it can be asked about many places at once.
+	mux.HandleFunc("POST /app/folder/move/places", func(w http.ResponseWriter, r *http.Request) {
+		if a.guarded() {
+			http.Error(w, a.guardedText("stop it first"), http.StatusForbidden)
+			return
+		}
+		var q struct {
+			Path string
+			In   []string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q) != nil || q.Path == "" || len(q.In) > maxFolders {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"why": a.noPlaces(r.Context(), q.Path, q.In)})
 	})
 	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Path, In, Name string
+			Keep           bool   // in another folder: with the rules that count now
 			Back           string // alone it puts an earlier one back
 			Saw            ToMove // the look that the page showed
 		}
-		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && q.Path+q.In+q.Name != "" {
+		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && (q.Path+q.In+q.Name != "" || q.Keep) {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
@@ -511,7 +597,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		if q.Back != "" {
 			x, err = a.PutNameBack(r.Context(), q.Back, q.Saw)
 		} else {
-			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name, q.Saw)
+			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name, q.Keep, q.Saw)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -664,6 +750,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.TryVault(r.PathValue("id"), q.Password))
 	})
 	a.keyRoutes(mux, fail)
+	a.toolRoutes(mux, d)
 	a.privateRoutes(mux, fail)
 	a.orderRoutes(mux, d, fail)
 	mux.HandleFunc("POST /app/keepers/{id}/end", func(w http.ResponseWriter, r *http.Request) { fail(w, a.EndKeeper(r.PathValue("id"))) })
@@ -714,7 +801,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Whoever has the mouse of this computer could be an agent. Only these
 		// go on then; each of them takes something away or changes nothing.
-		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live", "/app/admin"}, r.URL.Path) {
+		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/live", "/app/admin"}, r.URL.Path) {
 			http.Error(w, a.guardedText("stop it first, or do this on another device"), http.StatusForbidden)
 			return
 		}

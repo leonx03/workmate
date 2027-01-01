@@ -38,7 +38,8 @@ type lined struct {
 	lines []*gate
 	shut  chan struct{} // no new line begins until this closes
 	older bool          // the server does not know of marks
-	holds time.Duration // that something on the way keeps back what comes, on each line
+	first time.Duration // that something on the way keeps back the beginning of each line
+	holds time.Duration // and what comes after that
 	loses bool          // no mark comes through, on each line
 	drips bool          // a big message is under way, on each line
 	slow  time.Duration // that the server takes for an answer
@@ -107,7 +108,7 @@ func (l *lined) Fetch(context.Context) error       { return nil }
 
 func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
 	l.mu.Lock()
-	shut, older, slow, holds := l.shut, l.older, l.slow, l.holds
+	shut, older, slow, first := l.shut, l.older, l.slow, l.first
 	l.mu.Unlock()
 	link, beat := r.URL.Path == "/api/app/link", r.URL.Path == "/api/app/ping" && r.ContentLength == 0
 	if link && shut != nil {
@@ -126,7 +127,7 @@ func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp, err := l.ends.RoundTrip(r)
 	if link {
-		time.Sleep(holds) // the beginning is kept back too
+		time.Sleep(first)
 	}
 	if err == nil && link {
 		g := &gate{ReadCloser: resp.Body, over: make(chan struct{})}
@@ -211,7 +212,7 @@ func newLined(t *testing.T) *lined {
 		return l.phone("POST", "/api/sessions", map[string]any{"computer": me.ID, "folder": a.Config().Folders[0].Path, "account": "c", "place": wire.Direct, "text": "think"}, &made) == 200
 	})
 	l.id = made.ID
-	soon(t, "it is at work", func() bool { return a.atWork(l.id) && a.opt.Agent.Ready(l.id, "c", "") })
+	soon(t, "it is at work", func() bool { return a.atWork(l.id) && a.opt.Agent.Ready(l.id, "c", "", nil) })
 	return l
 }
 
@@ -275,9 +276,13 @@ func (l *lined) startsFor(keep string) *task {
 		}
 		return n == l.asked
 	})
-	if code := l.phone("POST", "/api/sessions/"+l.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": keep}, nil); code != 204 {
-		l.t.Fatal(code)
-	}
+	soon(l.t, "the answer is taken", func() bool { // as in press
+		code := l.phone("POST", "/api/sessions/"+l.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": keep}, nil)
+		if code != 204 && code != 409 {
+			l.t.Fatal(code)
+		}
+		return code == 204
+	})
 	return l.began(out)
 }
 
@@ -543,23 +548,25 @@ func TestALinePastItsMarks(t *testing.T) {
 // without. A line that is silent after that is still noticed.
 func TestALineThatHoldsBack(t *testing.T) {
 	for name, x := range map[string]struct {
-		holds time.Duration // on each line, also before its beginning; or else no mark comes
+		first time.Duration // before the beginning of each line
+		holds time.Duration // on each line; or else no mark comes
 		lone  time.Duration
 	}{
-		"all comes late":           {500 * time.Millisecond, deskLone},
-		"no mark comes":            {0, deskLone},
-		"a task may not wait long": {time.Second, 2 * time.Second},
+		"all comes late": {500 * time.Millisecond, 500 * time.Millisecond, deskLone},
+		"no mark comes":  {0, 0, deskLone},
+		// Longer than one line takes to begin, also on a slow computer, and not as long as two.
+		"a task may not wait long": {4 * time.Second, time.Second, 8 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lateAfter(t, 100*time.Millisecond)
 			was, lone := lineGone, deskLone
-			lineGone, deskLone = 4*time.Second, x.lone
+			lineGone, deskLone = 8*time.Second+x.first, x.lone // from before a line begins
 			t.Cleanup(func() { lineGone, deskLone = was, lone })
 			l := newLined(t)
 			task := l.starts()
 			n, g := l.last()
 			l.mu.Lock()
-			l.holds, l.loses = x.holds, x.holds == 0
+			l.first, l.holds, l.loses = x.first, x.holds, x.holds == 0
 			l.mu.Unlock()
 			g.set(func() {
 				if g.holds = x.holds; x.holds == 0 {
@@ -866,7 +873,7 @@ func TestALateStopAndAYes(t *testing.T) {
 				t.Errorf("a Stop %s ends a use that a person allowed after it: %+v", name, r)
 			}
 			l.lets()
-			l.app.desks.forget(l.id)
+			l.app.forgetYes(l.id)
 		}
 	}
 }
@@ -876,7 +883,7 @@ func TestALateStopAndAYes(t *testing.T) {
 // still ends it.
 func TestABigMessageAfterABreak(t *testing.T) {
 	was := deskLone
-	deskLone = 500 * time.Millisecond
+	deskLone = 5 * time.Second // the task rightly ends if another line takes longer than this to begin
 	t.Cleanup(func() { deskLone = was })
 	lateAfter(t, 500*time.Millisecond)
 	for name, over := range map[string]bool{"the mark comes": false, "the time is over": true} {
@@ -890,8 +897,13 @@ func TestABigMessageAfterABreak(t *testing.T) {
 			l.hangs()()
 			soon(t, "another line", func() bool { m, _ := l.last(); return m == n+1 })
 			out := l.key(1)
-			from, end := l.beats.Load(), time.Now().Add(3*deskLone)
-			soon(t, "some time passes", func() bool { return l.beats.Load() >= from+10 && time.Now().After(end) })
+			from, end := l.beats.Load(), time.Now().Add(deskLone+time.Second)
+			soon(t, "some time passes", func() bool {
+				if l.app.desks.of(l.id) != task {
+					t.Fatalf("the task ended: %v", l.app.whyEnded(task))
+				}
+				return l.beats.Load() >= from+10 && time.Now().After(end)
+			})
 			if m, _ := l.last(); m != n+1 || l.app.desks.of(l.id) != task || !l.app.alone(task) {
 				t.Fatalf("%d lines, and before %d; alone %v, %v", m, n, l.app.alone(task), l.app.whyEnded(task))
 			}

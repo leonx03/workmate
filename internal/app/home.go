@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -224,7 +223,7 @@ func serverName(name string) (string, error) {
 
 var (
 	errLinked    = errors.New("this computer was linked to a server already, so its work is there")
-	errHasWork   = errors.New("there is work on this computer already: a session, a note, a shared file or a step that waits. So it stays here")
+	errHasWork   = errors.New("there is work on this computer already: a session, a note, a shared file, a tool or a step that waits. So it stays here")
 	errKeepsHere = errors.New("this Workmate keeps its work on this computer, and uses no server")
 )
 
@@ -339,7 +338,7 @@ func (a *App) leaveHere() error {
 	// This folder tells an app without a choice that there is work here. It only goes
 	// if there is nothing in it: Remove takes no folder that is not empty.
 	sessions := filepath.Join(a.dataDir(), "sessions")
-	if b, err := os.ReadFile(filepath.Join(sessions, "reports.json")); err == nil && string(bytes.TrimSpace(b)) == "{}" {
+	if b, err := os.ReadFile(filepath.Join(sessions, "reports.json")); err == nil && store.NoneOld(b) {
 		if list, err := os.ReadDir(sessions); err == nil && len(list) == 1 {
 			os.Remove(filepath.Join(sessions, "reports.json"))
 		}

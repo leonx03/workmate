@@ -22,6 +22,7 @@ type keeper struct {
 	phone   *http.Client
 	app     *App
 	dir     string
+	work    string // the linked folder
 	id      string // of the session
 	stopApp func()
 	before  func(*App) // to change the app before it runs
@@ -34,12 +35,13 @@ func newKeeper(t *testing.T, change ...func(*keeper)) *keeper {
 		t.Fatal(err)
 	}
 	k := &keeper{network: n, phone: phone, dir: dir}
-	os.Mkdir(filepath.Join(dir, "work"), 0o700)
+	k.work = filepath.Join(dir, "work")
 	for _, f := range change {
 		f(k)
 	}
+	folder(t, k.work)
 	k.boot()
-	linkDirect(t, k.app, filepath.Join(dir, "work"))
+	linkDirect(t, k.app, k.work)
 	return k
 }
 
@@ -61,6 +63,7 @@ func (k *keeper) boot() {
 		k.t.Fatal(err)
 	}
 	a.boxes.ready = true // no Docker
+	stopsItself(k.t, a)
 	opened(a)
 	a.keep(func(c *Config) {
 		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}
@@ -81,7 +84,7 @@ func (k *keeper) begin(text string) {
 	}
 	var made struct{ ID string }
 	eventually(k.t, "a session begins", func() bool {
-		code, _ := k.do(k.phone, "POST", "/api/sessions", map[string]string{"computer": pc, "folder": filepath.Join(k.dir, "work"), "account": "c", "place": wire.Direct, "text": text}, &made)
+		code, _ := k.do(k.phone, "POST", "/api/sessions", map[string]string{"computer": pc, "folder": k.work, "account": "c", "place": wire.Direct, "text": text}, &made)
 		return code == 200
 	})
 	k.id = made.ID

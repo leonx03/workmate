@@ -133,3 +133,12 @@ func TestPushesAndMerges(t *testing.T) {
 		t.Error("too much")
 	}
 }
+
+// A tool of an outside service goes by the choice for that action, and never by a mode.
+func TestAutoModeCoversNoTool(t *testing.T) {
+	for _, k := range []string{"notes__make_note", "notes", "mcp__notes__search_notes", ""} {
+		if ByAuto(k) {
+			t.Errorf("auto mode covers %q", k)
+		}
+	}
+}

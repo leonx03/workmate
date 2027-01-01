@@ -801,8 +801,9 @@ var (
 	merges = regexp.MustCompile(`(?is)\bgh(\.exe)?\b.*\bmerge|/merge\b|mergePullRequest|enablePullRequestAutoMerge`)
 )
 
-// ByAuto reports whether auto mode covers a kind. A tool of a connected service
-// can speak to others, so that is not one of them.
+// ByAuto reports whether auto mode covers a kind. A tool of an outside service is none of them, and
+// has no kind at all: it can speak to others, so there the choice that a person made for that action
+// decides, whatever the mode.
 func ByAuto(k string) bool {
 	return k == Write || k == Back || k == Search || slices.ContainsFunc([]string{Site, Reach, Issues, Pulls, Comments, Labels, People}, func(p string) bool { return strings.HasPrefix(k, p) })
 }

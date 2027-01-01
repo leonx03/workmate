@@ -285,8 +285,11 @@ func TestARuleThatAsksInAFolderInsideAnother(t *testing.T) {
 		"claude, the account, own rules": {wire.Claude, wire.Link, "", map[string][]string{"a": {wire.Who}}, 403},
 		"claude, one model":              {wire.Claude, wire.Who, "small-1", nil, 204},
 		"own, nothing set":               {wire.Own, wire.Link, "", nil, 204},
+		"claude, nothing set":            {wire.Claude, wire.Link, "", nil, 403},
 		"claude, yes inside":             {wire.Claude, wire.Link, "yes", map[string][]string{"a": {wire.Who}}, 204},
 		"own, yes inside":                {wire.Own, wire.Link, "yes", map[string][]string{"a": {wire.Who}}, 204},
+		"claude, yes for those of then":  {wire.Claude, wire.Link, "then", map[string][]string{"a": {wire.Who}}, 403},
+		"own, yes for those of then":     {wire.Own, wire.Link, "then", map[string][]string{"a": {wire.Who}}, 403},
 	} {
 		n := newNet(t)
 		pc := n.join("pc", "key")
@@ -298,8 +301,11 @@ func TestARuleThatAsksInAFolderInsideAnother(t *testing.T) {
 		in := rights.Clone(h.Rights)[0]
 		in.Path, in.Set = "/home/me/Shop/in", x.set
 		to := wire.No
-		if x.model == wire.Yes { // for the models of now
-			in.Who["a"], in.Known, x.model = rights.Default, map[string][]string{"a": {"small-1"}}, ""
+		if x.model == wire.Yes || x.model == "then" { // for every model, or for those that it had
+			if in.Who["a"] = rights.Default; x.model == "then" {
+				in.Known = map[string][]string{"a": {"small-1"}}
+			}
+			x.model = ""
 		} else if x.model != "" {
 			in.Models = map[string]map[string]string{"a": {x.model: wire.Asks}}
 		}
@@ -748,7 +754,7 @@ func TestAChoiceOfModelsForEachComputer(t *testing.T) {
 		}
 	}
 	cut()
-	for until := time.Now().Add(5 * time.Second); n.srv.linkOf(one) != nil && time.Now().Before(until); {
+	for until := time.Now().Add(inTime); n.srv.linkOf(one) != nil && time.Now().Before(until); {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if got := pick(two); got != 409 {

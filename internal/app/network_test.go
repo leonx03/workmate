@@ -4,17 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -38,7 +45,11 @@ type network struct {
 
 	deaf sync.RWMutex // locked while the server does not hear what agents do
 
+	loses atomic.Value // func(path string) bool: a request that does not reach the server
+	addrs atomic.Value // []string: more addresses of a computer that boot starts
+
 	times server.UpdateTimes
+	way   *toolbox.Way // to the made-up service, for tests of tools
 }
 
 func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
@@ -66,9 +77,30 @@ func (n *network) approveAll() {
 	}
 }
 
-// inTime is how long a test waits for what has to come. Where the app itself may take longer,
-// a test sets it to more; see inTheHolder.
-var inTime = 8 * time.Second
+// inTime is how long a test waits for what has to come. A wait ends as soon as that is there, so
+// this only counts on a slow computer, and for a test that fails. An agent may take 10 seconds to
+// wait for the holder and 12 to start in there, with all other sessions behind it. It is less
+// than a minute, because after that the server or the app looks again by itself, and a test has
+// to notice that something did not go at once.
+const inTime = 30 * time.Second
+
+// stopsItself fails a test in which Workmate had to end an agent, because that did not stop when
+// asked. The turn ends then too, but only after 10 seconds, so who waits for its end sees nothing.
+func stopsItself(t *testing.T, a *App) {
+	var ended atomic.Bool
+	emit := a.opt.Agent.Emit
+	a.opt.Agent.Emit = func(session string, ev wire.Event) {
+		if strings.HasPrefix(ev.Text, "The agent did not stop by itself") {
+			ended.Store(true)
+		}
+		emit(session, ev)
+	}
+	t.Cleanup(func() {
+		if ended.Load() {
+			t.Error("a Stop did not reach the agent, and Workmate ended it after a while")
+		}
+	})
+}
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -118,19 +150,13 @@ func noAgents(a *App) bool {
 	return h.Busy()+h.Idle() == 0 && len(h.Memory()) == 0
 }
 
-// oneHome is that the parts of a test share the home folder of that test. A part that sets its own
-// cannot go at the same time as another one.
-var oneHome bool
-
 func ownHome(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
 }
 
 func newNetwork(t *testing.T) (*network, *http.Client) {
-	if !oneHome {
-		ownHome(t)
-	}
+	ownHome(t)
 	n := &network{t: t, dir: t.TempDir()}
 	n.open()
 	t.Cleanup(func() { n.srv.Close() }) // the last one, after a test has told what it saw there
@@ -138,6 +164,10 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 		if r.URL.Path == "/api/app/events" {
 			n.deaf.RLock()
 			n.deaf.RUnlock()
+		}
+		if f, _ := n.loses.Load().(func(string) bool); f != nil && f(r.URL.Path) {
+			http.Error(w, "lost", http.StatusBadGateway)
+			return
 		}
 		n.mu.RLock()
 		srv := n.srv
@@ -162,7 +192,7 @@ func (n *network) open() {
 	if n.srv != nil {
 		n.srv.Close()
 	}
-	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, ToolWay: n.way, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
 	}})
@@ -218,5 +248,84 @@ func linkDirect(t *testing.T, a *App, dir string) {
 	}
 	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// noPorts is what Windows says if it has no port left for a connection: WSAENOBUFS.
+const noPorts = syscall.Errno(10055)
+
+// whoHasPorts says for the log how many ports Windows gives out, and how many each program has in
+// which state. It has no addresses.
+var whoHasPorts = sync.OnceValue(func() string {
+	ports, _ := exec.Command("netsh", "int", "ipv4", "show", "dynamicport", "tcp").CombinedOutput()
+	all, err := exec.Command("netstat", "-anoq", "-p", "tcp").Output()
+	many := map[string]int{}
+	for line := range strings.Lines(string(all)) {
+		if f := strings.Fields(line); len(f) == 5 && f[0] == "TCP" {
+			many[f[3]+" of "+f[4]]++
+		}
+	}
+	return fmt.Sprint(strings.Join(strings.Fields(string(ports)), " "), "; by state and program, this is ", os.Getpid(), ": ", many, " ", err)
+})
+
+// counted is the way of an app to its server, which counts its connections.
+type counted struct {
+	peer
+	via              *http.Transport
+	asks, made, open atomic.Int64
+}
+
+type countedConn struct {
+	net.Conn
+	shut func()
+}
+
+func (c countedConn) Close() error { c.shut(); return c.Conn.Close() }
+
+func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.asks.Add(1)
+	r = r.Clone(r.Context())
+	r.Host, r.URL.Host = "workmate", c.url
+	r.Header.Set("X-Peer", c.name)
+	return c.via.RoundTrip(r)
+}
+
+// An app runs for weeks. What it asks again and again goes over the connections that it has.
+func TestTheAppKeepsItsConnections(t *testing.T) {
+	n, phone := newNetwork(t)
+	way := &counted{peer: peer{"pc", n.url}}
+	way.via = &http.Transport{DialContext: func(ctx context.Context, network, at string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, at)
+		if err != nil {
+			return nil, err
+		}
+		way.made.Add(1)
+		way.open.Add(1)
+		return countedConn{c, sync.OnceFunc(func() { way.open.Add(-1) })}, nil
+	}}
+	t.Cleanup(way.via.CloseIdleConnections)
+	a, err := Open(Options{Dir: t.TempDir(), Client: &http.Client{Transport: way}, Agent: &agent.Host{}})
+	ok(t, err)
+	n.run(a)
+	for i := range 10 { // so many that the answer comes in pieces
+		if code, text := n.do(phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.MemoryNote, Name: fmt.Sprint("note-", i), About: "x", Text: strings.Repeat("words ", 300)}}, nil); code != 200 {
+			t.Fatal(code, text)
+		}
+	}
+	asks, made := way.asks.Load(), way.made.Load()
+	const rounds = 50
+	for range rounds {
+		ok(t, a.ping(t.Context()))
+		a.tellMissing(t.Context(), true)
+		a.tellAccounts(t.Context())
+		a.files.mu.Lock()
+		a.files.n = "" // as if it has none of them yet
+		err := a.fetchNotes(t.Context())
+		a.files.mu.Unlock()
+		ok(t, err)
+	}
+	asks, made = way.asks.Load()-asks, way.made.Load()-made
+	if open := way.open.Load(); asks < 5*rounds || made > 10 || open > 10 {
+		t.Errorf("%d requests made %d new connections, and %d are open", asks, made, open)
 	}
 }

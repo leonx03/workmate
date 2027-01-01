@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,6 +138,79 @@ func below(dir, path string) []string {
 	}
 	rel, _ := filepath.Rel(dir, real)
 	return strings.Split(filepath.ToSlash(rel), "/")
+}
+
+// baseOf is the real path of a folder that a person chose, such as that of the settings. On
+// Windows some links do not show in a real path, and one further up gives an error. Then it is
+// the path as it was given: a person may put their folder behind a link.
+func baseOf(dir string) (string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if err == nil {
+		return real, nil
+	}
+	if st, err2 := os.Stat(dir); err2 == nil && st.IsDir() {
+		return filepath.Clean(dir), nil
+	}
+	return "", err
+}
+
+// openWay opens a folder below base, and no link in its place or on the way there. With made it
+// makes the folders that are not there. What is done in it stays in that very folder, also if
+// something else gets its name meanwhile. base itself can be a link, or lie behind one.
+func openWay(base, dir string, made bool) (*os.Root, error) {
+	rel, err := filepath.Rel(base, dir)
+	if err != nil {
+		return nil, err
+	} else if !filepath.IsLocal(rel) || rel == "." {
+		return nil, errAway
+	}
+	at, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		in, err := openReal(at, name, made)
+		at.Close()
+		if err != nil {
+			return nil, err
+		}
+		at = in
+	}
+	return at, nil
+}
+
+// likeIn gives what is in a folder and has such a name.
+func likeIn(in *os.Root, name string) (list []string) {
+	all, _ := fs.ReadDir(in.FS(), ".")
+	for _, x := range all {
+		if is, _ := filepath.Match(name, x.Name()); is {
+			list = append(list, x.Name())
+		}
+	}
+	return list
+}
+
+// dropTree removes what has this name in a folder, with all that is in it, also if a folder
+// there is read-only. It follows no links.
+func dropTree(in *os.Root, name string) error {
+	unlock(in, name)
+	return in.RemoveAll(name)
+}
+
+// unlock lets this user remove what is in a folder, and in those in it.
+func unlock(in *os.Root, name string) {
+	if st, err := in.Lstat(name); err != nil || !st.IsDir() {
+		return
+	}
+	in.Chmod(name, 0o700) // before what is in it is read
+	sub, err := openReal(in, name, false)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+	for _, x := range likeIn(sub, "*") {
+		unlock(sub, x)
+	}
 }
 
 func linked(m os.FileMode) bool { return m&(os.ModeSymlink|os.ModeIrregular) != 0 }

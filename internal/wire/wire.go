@@ -33,7 +33,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
-	Tasks   = "tasks"   // the task list of a lead, all of it each time
+	Tasks   = "tasks"   // the list of steps of a session, all of it each time
 	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
@@ -45,8 +45,37 @@ const (
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
+// GaveBack says that the agent got again what was asked of the session, because its conversation was
+// shortened or began anew. Text is exactly what it got, and More how many messages stand in that
+// after the first one. From is the session that wrote the first one, if no person did. Without OK it
+// did not get it yet, and Why says the reason.
+const GaveBack = "gaveback"
+
+// AskAgain is the question of an app for what was asked of a session, because the agent of this
+// account and model just shortened its conversation. Again is the answer, or nothing.
+type AskAgain struct {
+	Session string `json:"session"`
+	Account string `json:"account"`
+	Model   string `json:"model,omitempty"`
+}
+
+// Again is what an agent gets again: Text, and as in a GaveBack how many messages stand in it after
+// the first one and who leads. Files says that one of them came with files, and the app then says
+// where those are.
+type Again struct {
+	Text  string `json:"text"`
+	More  int    `json:"more,omitempty"`
+	From  string `json:"from,omitempty"`
+	Files bool   `json:"files,omitempty"`
+}
+
+// MostAgain is how many characters such a text has at most, with what the app adds. Claude Code
+// leaves out the end of 12,000.
+const MostAgain = 9000
+
 // Halt is a person who stops what a session does. The server keeps it before the
-// computer hears of it, so that nothing of that goes on after a crash.
+// computer hears of it, so that nothing of that goes on after a crash. ID is that of the
+// Stop, if it is for a turn that the agent began by itself.
 const Halt = "halt"
 
 // Landing is a pull request that a session wants merged once its checks are green, or
@@ -249,6 +278,7 @@ type ReplyMark struct {
 	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
 	How     string `json:"how,omitempty"`     // it ended; empty until then
 	Shows   bool   `json:"shows,omitempty"`   // the page that sent it shows the answer, as the message says
+	Pressed string `json:"pressed,omitempty"` // a person pressed this and wrote nothing, as the message says
 	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
 
 	// The rest is only made on the way to a page, and never stored. Event.Text is then the answer.
@@ -256,6 +286,26 @@ type ReplyMark struct {
 	Says string `json:"says,omitempty"` // what of the answer is there, once it ended
 	Why  string `json:"why,omitempty"`  // it went wrong, and how
 }
+
+// What a person can press to let a session go on, for Event.Pressed and ReplyMark.Pressed. Neither
+// approves anything.
+const (
+	PressedAsk = "ask" // Ask again: it may ask once more what nobody answered
+	PressedOn  = "on"  // Go on
+)
+
+// What a person can press in the state of a Lead that is at work, for Event.Pressed. It is no work of
+// theirs, so who leads that session stays the same, and it may join the turn that runs.
+const (
+	PressedStruck = "struck" // they struck something out, or took that back
+	PressedKeep   = "keep"   // bring your state up to date
+
+	PressedTake = "take" // the first message of a Lead that they let take over from another one
+
+	// PressedTool is of an Answer and of the message that Workmate writes after it: a person turned a tool on
+	// with a card, and the session goes on with what it was doing. Detail is the name of the tool.
+	PressedTool = "tool"
+)
 
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
 const (
@@ -282,6 +332,136 @@ const (
 	KeptState = "state"   // where it is, in Text, all of it each time
 	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
 )
+
+// What a Lead keeps outside its conversation, besides its list of steps. Only the server makes these.
+const (
+	KeptLine = "line"   // Line. It never changes: a later one can take its place
+	Struck   = "struck" // By struck out what ID names, or with OK unset took that back; Text is the begin of it, for the page
+)
+
+// A Lead can take over from an earlier one. Only the server makes these steps. The first write of the new
+// one has all that it got, with Took behind that. From that write on it leads the sessions of the earlier
+// one, which leads nothing any more: that follows from Took alone, and Passed only says so there.
+const (
+	WasAsked = "wasasked" // in the new one: what was asked of an earlier one, at its own time. From, if the session that leads it wrote it; Files has only names; Why is set if a person stopped the work on it, with OK if that had not begun
+	Took     = "took"     // in the new one: Took, and By let it
+	Passed   = "passed"   // in the earlier one: From took over, with the title Text, and By let it
+)
+
+// Takeover says from which Lead a new one took over.
+type Takeover struct {
+	From  string   `json:"from"`
+	Title string   `json:"title,omitempty"` // as it was then
+	At    int64    `json:"at,omitempty"`
+	Older []string `json:"older,omitempty"` // those that led before that one, the last one first
+
+	// The rest is only in the step, and no page gets it. Kept is when the state was last brought up to
+	// date, Heard, Faults and Checks are what the earlier one was told, and Lands what waited for it.
+	Kept   int64     `json:"kept,omitempty"`
+	Heard  []HeardOf `json:"heard,omitempty"`
+	Faults []Fault   `json:"faults,omitempty"`
+	Checks []Checked `json:"checks,omitempty"`
+	Lands  []Land    `json:"lands,omitempty"`
+	Words  []string  `json:"words,omitempty"` // as Event.Words, of what it kept
+}
+
+// ForPage is that without the rest.
+func (x Takeover) ForPage() *Takeover {
+	return &Takeover{From: x.From, Title: x.Title, At: x.At, Older: x.Older}
+}
+
+// HeardOf is how far a supervisor was told of a session: see About, Upto, Waits and Under.
+type HeardOf struct {
+	Session string `json:"session"`
+	About   int64  `json:"about,omitempty"`
+	Upto    int64  `json:"upto,omitempty"`
+	Waits   int64  `json:"waits,omitempty"`
+	Under   int64  `json:"under,omitempty"`
+}
+
+// TakeOver is what a page sends to let a new Lead take over. ID is the name of the new one, so that the
+// same press counts once.
+type TakeOver struct {
+	ID      string `json:"id"`
+	Account string `json:"account"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+	Share   bool   `json:"share"` // what a local model saw may go to an outside one
+}
+
+// The parts of the state of a Lead, for Line.Part.
+const (
+	LineDecided = "decided" // what was decided, with why
+	LineAvoid   = "avoid"   // what not to do again, with why
+	LineAfter   = "after"   // what comes after the list of steps
+)
+
+// LineParts are these, in the order in which they show.
+var LineParts = []string{LineDecided, LineAvoid, LineAfter}
+
+// Line is one line of the state of a Lead.
+type Line struct {
+	ID       string `json:"id,omitempty"` // k1, k2 and so on, by the server; never used twice
+	Part     string `json:"part"`
+	Text     string `json:"text"`
+	Why      string `json:"why,omitempty"`
+	Replaces string `json:"replaces,omitempty"` // the ID of the line of which it takes the place
+}
+
+// Keeps is what the row of a Lead says of its state. It has no word of that.
+type Keeps struct {
+	N       int64 `json:"n,omitempty"`     // Seq of the last step that changed it
+	At      int64 `json:"at,omitempty"`    // the lead last brought it up to date, or its list; 0 if it never did
+	Since   int64 `json:"since,omitempty"` // while it is at work: now less Since is how long it worked after that
+	Decided int   `json:"decided,omitempty"`
+	Avoid   int   `json:"avoid,omitempty"`
+	After   int   `json:"after,omitempty"`
+
+	// Held is how many changes the server could not store yet. It is made for a page, and never stored.
+	Held int `json:"held,omitempty"`
+}
+
+// MostSilent is after how long at work without a word about its state that of a Lead is out of date, in
+// milliseconds.
+const MostSilent = 45 * 60 * 1000
+
+// LeadState is all of that state for a page, without the steps: those are Session.Tasks. No session gets
+// it but the lead itself, and that as text.
+type LeadState struct {
+	N     int64       `json:"n,omitempty"` // as in Keeps
+	Asked []AskedLine `json:"asked"`       // from old to new
+	Lines []StateLine `json:"lines"`       // from new to old, without those that another one took the place of, unless they are struck out
+	Held  []Line      `json:"held,omitempty"`
+	List  bool        `json:"list,omitempty"` // the list of steps is not stored either
+}
+
+// AskedLine is a message that counts as what was asked.
+type AskedLine struct {
+	ID    string   `json:"id"`  // m and its Seq, for StrikeOut
+	Seq   int64    `json:"seq"` // of the message
+	At    int64    `json:"at"`
+	Text  string   `json:"text"`
+	Cut   bool     `json:"cut,omitempty"` // it is longer
+	Files []string `json:"files,omitempty"`
+	Led   bool     `json:"led,omitempty"` // the session that leads this one wrote it
+	Off   string   `json:"off,omitempty"` // the device that struck it out
+
+	Before bool `json:"before,omitempty"` // an earlier lead was asked this, so it is not in this conversation
+}
+
+// StateLine is a Line as it is now.
+type StateLine struct {
+	Line
+	At   int64  `json:"at"`
+	Off  string `json:"off,omitempty"`  // the device that struck it out
+	Over bool   `json:"over,omitempty"` // another one took its place, so it stays struck out
+}
+
+// StrikeOut is what a page sends to strike out a line or a message of the state, or to take that back.
+type StrikeOut struct {
+	ID  string `json:"id"`
+	Off bool   `json:"off"`
+}
 
 // LeftChoice is a step about a choice that a Coordinator left for the user: Event.Choice. The
 // first one with an ID holds the choice, and a later one what became of it. The message with
@@ -331,6 +511,11 @@ type AnswerTo struct {
 	Words  string `json:"words,omitempty"`  // those
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
+
+// Showed is the place in the conversation of a Coordinator where a person asked what waits for them: a
+// page draws the list there. It says nothing else, and holds nothing of what waited. Only the server
+// makes this step, and no model gets it.
+const Showed = "showed"
 
 // Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
 // user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
@@ -405,6 +590,7 @@ type Event struct {
 	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence; of a Got with Has or a Given: see Unread
 	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Wide     bool     `json:"wide,omitempty"`   // of an Ask about the desktop: it can be answered with ThisComputer
 	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
@@ -415,10 +601,12 @@ type Event struct {
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
-	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
+	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along. Of a Halt: it is only about such a turn, without a message
+	Of       string   `json:"of,omitempty"`      // of an Ask about a tool of outside: its ID and the sum of the action, so that a yes is for exactly that
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
+	Line     *Line    `json:"line,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on, or if no agent got the message, of what goes on beside it
@@ -426,8 +614,9 @@ type Event struct {
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
-	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
+	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again, or that Workmate tells again after a Stop took it back: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
+	Pressed  string   `json:"pressed,omitempty"` // of a message of a person: they pressed this, and the text is of Workmate
 	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right
 
 	Limited  *AtLimit   `json:"limited,omitempty"`
@@ -438,11 +627,20 @@ type Event struct {
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
 	Quiet    *QuietTurn `json:"quiet,omitempty"`
+	Took     *Takeover  `json:"took,omitempty"`
+
+	Card *ToolCard `json:"card,omitempty"` // of an Ask of an agent that misses a tool; no model gets it
+	Anew bool      `json:"anew,omitempty"` // with PressedTool: in a new conversation of the agent
 
 	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
 	Fine bool `json:"fine,omitempty"`
 
+	// Closes is of the message that made a list of steps one line, and of the Got or Read with which its
+	// turn began. The server adds it when it gives that step to a page, and never keeps it.
+	Closes *ShutList `json:"closes,omitempty"`
+
+	More  int      `json:"more,omitempty"`  // of a GaveBack
 	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
 	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
 
@@ -453,16 +651,32 @@ type Event struct {
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
 
+	// Checks are, of a PRs, those that ended with this step, which only the store says. Of a
+	// message to a lead they are the ends that it tells of.
+	Checks []Checked `json:"checks,omitempty"`
+
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+
+	Along []ToolAlong `json:"along,omitempty"` // of a Created: the tools that the session which started it gave it
+
+	// Words are all sessions of which a message with From can have words: that one, and those that wrote in its
+	// turn when it sent this. A message of before this has none, and then nobody knows. The store writes it.
+	Words []string `json:"words,omitempty"`
 }
 
 // ByWorkmate reports whether a message tells a supervisor of something
-// that happened. It is no work.
+// that happened. It is no work. By alone does not say so: a person can give a
+// device that name, but what a person writes has no From.
 func (ev Event) ByWorkmate() bool {
-	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
+	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands)+len(ev.Checks) > 0 || ev.From != "" && ev.By == Self
+}
+
+// OfState reports whether a person pressed this in the state of a Lead.
+func (ev Event) OfState() bool {
+	return ev.Kind == User && (ev.Pressed == PressedStruck || ev.Pressed == PressedKeep)
 }
 
 // Reply reports whether a person wrote this message from the conversation of the coordinator
@@ -503,6 +717,10 @@ type Ending struct {
 const (
 	ThisSession = "session"
 	Always      = "always" // in the folder with the rules, for the account; also a thing that a Change is about
+
+	// ThisComputer is for a question about the desktop with Wide: for every program that
+	// Workmate allows, until a person takes it back or the session ends. It is only in memory.
+	ThisComputer = "computer"
 )
 
 // States of a session.
@@ -544,16 +762,25 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Lead, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	List       *List    `json:"list,omitempty"`     // which list Tasks is, if there is one; never changed, only replaced
+	Keeps      *Keeps   `json:"keeps,omitempty"`    // of a Lead; nil from an older server; never changed, only replaced
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
 	Unheard    bool     `json:"unheard,omitempty"`  // made by the server for a page: its computer does not have yet that a person stopped it
+	Halted     bool     `json:"halted,omitempty"`   // made by the server for a page: it is at rest because somebody stopped it, and goes on after a message
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
 	// then, so an older page shows it as stopped. Never changed, only replaced.
 	Limit *AtLimit `json:"limit,omitempty"`
+
+	// Took is of a Lead that took over from an earlier one; never changed. Next is of that earlier one:
+	// the Lead that leads in its place now. The store finds it each time, and so Parent too: of a session
+	// that a Lead started, it is the one that leads it now.
+	Took *Takeover `json:"took,omitempty"`
+	Next string    `json:"next,omitempty"`
 
 	// Undone are the last messages of a person that no agent carried out, the oldest
 	// first. Never changed, only replaced.
@@ -578,6 +805,10 @@ type Session struct {
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
+
+	// Along are the tools that the one which started it gave it, from the start; never changed. What it can
+	// do with them, package toolbox says.
+	Along []ToolAlong `json:"along,omitempty"`
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Lead
 	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
@@ -677,7 +908,20 @@ func RoleName(role string) string {
 	return role
 }
 
-// Task is one step to the goal of a lead.
+// List says which list of steps a session has. The agent gives the whole list each time; the server
+// decides whether that is the same one.
+type List struct {
+	ID   int64 `json:"id"`             // Seq of the step that kept it first
+	Shut bool  `json:"shut,omitempty"` // a message came after it, so a page shows it as one line
+}
+
+// ShutList is a list of steps as it was when a message made it one line.
+type ShutList struct {
+	ID    int64  `json:"id"` // as in List
+	Tasks []Task `json:"tasks"`
+}
+
+// Task is one step of the work of a session, as its agent says it.
 type Task struct {
 	Text  string `json:"text"`
 	Done  string `json:"done,omitempty"` // how to see that it is finished
@@ -721,7 +965,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), takeover (start a Lead that takes over from To), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), waiting (the user sees what waits for them), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -735,6 +979,7 @@ type SupervisorAsk struct {
 	Number  int    `json:"number,omitempty"`
 	Commit  string `json:"commit,omitempty"` // for pr and merge: the last one of the pull request, as GitHub says now
 	Tasks   []Task `json:"tasks,omitempty"`
+	Lines   []Line `json:"lines,omitempty"` // for tasks, of a Lead: new lines for its state. Without Tasks its list stays as it is
 
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
 	With []string `json:"with,omitempty"` // other sessions that do it
@@ -760,6 +1005,8 @@ type SupervisorAsk struct {
 
 	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
 
+	Give []ToolGive `json:"give,omitempty"` // for start and manage: the tools for the new session. An older server gives none
+
 	Form []laid.Question `json:"form,omitempty"` // for AskPrivate: the questions, with their choices
 }
 
@@ -768,6 +1015,7 @@ type SupervisorAnswer struct {
 	Text   string `json:"text"`
 	Ask    string `json:"ask,omitempty"`
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
+	Lines  bool   `json:"lines,omitempty"`  // the server took the lines that came along; an older one leaves them out and does not say so
 
 	// What Ask is about: the work leaves the sandbox of the supervisor, or
 	// a session on a local model tells an outside model something. An older server says
@@ -782,6 +1030,9 @@ type SupervisorAnswer struct {
 	// Over is the Coordinator that started the Lead that wants to merge. The app
 	// goes by the rights of both.
 	Over string `json:"over,omitempty"`
+
+	// Along are the tools that Ask names. After a yes nothing more than these goes along.
+	Along []ToolAlong `json:"along,omitempty"`
 }
 
 // PR is a pull request on GitHub.
@@ -817,6 +1068,35 @@ type Fault struct {
 // one that is, so then nobody can know whether it is new.
 func (p PR) Fault() (f Fault, is bool) {
 	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
+}
+
+// Checked is how the checks of a commit of a PR ended.
+type Checked struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Commit string `json:"commit"`
+	State  string `json:"state"` // ChecksPassed or ChecksFailed
+}
+
+// Checked gives how the checks of the last commit ended, if they did. One that failed is
+// enough for that. They only passed if none waits or runs any more, and at least one did
+// more than being skipped.
+func (p PR) Checked() (c Checked, is bool) {
+	c = Checked{p.Repo, p.Number, p.Commit, p.Checks}
+	if p.Commit == "" || p.State == Merged || p.State == Closed {
+		return c, false
+	}
+	if p.Checks != ChecksPassed {
+		return c, p.Checks == ChecksFailed
+	}
+	passed := len(p.Runs) == 0 && p.More > 0 // no name did fit
+	for _, r := range p.Runs {
+		if r.State != ChecksPassed && r.State != ChecksSkipped {
+			return c, false
+		}
+		passed = passed || r.State == ChecksPassed
+	}
+	return c, passed
 }
 
 // Land is a pull request that goes in by itself once the checks of one commit are
@@ -962,6 +1242,18 @@ type Report struct {
 	Bad   int         `json:"bad"`   // of those that went wrong
 	Total Turn        `json:"total"` // of all turns
 	Tools []ToolUse   `json:"tools"` // of all turns, the longest first
+
+	Shortened Shortened `json:"shortened"`
+}
+
+// Shortened is how often the agent made a summary of its conversation, and what came of giving back
+// what was asked. AtOnce, Late and Not add up to Times.
+type Shortened struct {
+	Times  int `json:"times"`
+	AtOnce int `json:"atOnce"`
+	Late   int `json:"late"` // after it failed first, or with a later message
+	Not    int `json:"not"`  // also if there was nothing to give, or the app or the agent cannot do it
+	Chars  int `json:"chars"`
 }
 
 // Diagnosis is one turn of a Report.
@@ -1024,6 +1316,8 @@ type Fleet struct {
 	Slow     int64          `json:"slow"`   // nine of ten turns were faster
 	First    int64          `json:"first"`  // median, until the first sign of the model
 	Total    Turn           `json:"total"`
+
+	Shortened Shortened `json:"shortened"`
 }
 
 // Room is what a person chose for the conversations of one model.
@@ -1085,20 +1379,26 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop, a TakeBack or a SendNow: the messages that it is about, each as in a Got; of a stop, empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
-	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
-	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
-	Joins   bool     `json:"joins,omitempty"` // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
-	Twice   bool     `json:"twice,omitempty"` // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
-	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
+	Anew    bool     `json:"anew,omitempty"`   // of a message: a new conversation begins with it, see PressedTool; History is then what was said before
+	Tooled  bool     `json:"tooled,omitempty"` // of a message: a person just turned a tool on, so an agent without it may not take this
+	On      bool     `json:"on,omitempty"`     // of a message: a turn that was cut off or stopped for an update goes on with it
+	Apart   bool     `json:"apart,omitempty"`  // the session has no linked folder; Folder is then its own one, as Apart says
+	Joins   bool     `json:"joins,omitempty"`  // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
+	Twice   bool     `json:"twice,omitempty"`  // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
+	About   int64    `json:"about,omitempty"`  // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
 
+	Again *Again `json:"again,omitempty"` // with a message: what the agent did not get back since the last summary
+
 	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
 
 	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
+
+	Tool *ToolWord `json:"tool,omitempty"` // of a UseTool
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -1229,8 +1529,13 @@ const (
 	UseDesk    = "desk"
 	DeskStop   = "stop"
 	DeskResume = "resume" // after a person used the mouse
-	DeskSkip   = "skip"   // the step that waits for a click at the computer
+	DeskSkip   = "skip"   // the step that waits for a yes
 	DeskTake   = "take"   // from the session that has it now
+	DeskAll    = "all"    // gives what ThisComputer gives, before there is a question; it is sent once, and never kept
+
+	// DeskApprove lets the one step happen that waits with DeskReview. About has to be the Wait
+	// that the person saw. It is sent once, and never kept.
+	DeskApprove = "approve"
 )
 
 // DeskTool is the Tool of the question about the desktop, and DeskUse that of
@@ -1252,14 +1557,22 @@ func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && m
 type Desktop struct {
 	Program string `json:"program"`
 	Task    string `json:"task"`
-	Now     string `json:"now,omitempty"`  // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
-	Until   int64  `json:"until"`          // Unix milliseconds
-	State   string `json:"state"`          // one of the states below; empty means that it is over
-	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
-	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
-	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
-	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
-	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
+	Now     string `json:"now,omitempty"`    // what it does; with DeskEnded why, if no person did it; with DeskPaused why, if DeskDive did not say it
+	Until   int64  `json:"until"`            // Unix milliseconds; 0 without an end of its own
+	State   string `json:"state"`            // one of the states below; empty means that it is over
+	By      string `json:"by,omitempty"`     // with DeskTaken: the session that has it
+	Asks    bool   `json:"asks,omitempty"`   // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Card    bool   `json:"card,omitempty"`   // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
+	Itself  bool   `json:"itself,omitempty"` // with DeskPaused: it goes on by itself, so nobody has to do anything
+	Back    int64  `json:"back,omitempty"`   // with Itself: when that is, in Unix milliseconds of its computer; 0 while a person is busy there
+	Left    int64  `json:"left,omitempty"`   // with Back: how many milliseconds that is from now, for who has another clock
+	Wait    int64  `json:"wait,omitempty"`   // number of this wait for a person, higher than of the one before; an older app gives none
+	Shot    int64  `json:"shot,omitempty"`   // number of the last picture; the server gives it
+	Run     int64  `json:"run,omitempty"`    // number of this use, higher than of the one before; an older app gives none
+	Wide    bool   `json:"wide,omitempty"`   // the session may use every program that Workmate allows, see ThisComputer
+	Press   string `json:"press,omitempty"`  // with DeskReview: the keys that wait for a yes, such as Ctrl+W
+	Type    string `json:"type,omitempty"`   // with DeskReview: all of the text that waits for one
+	Missed  bool   `json:"missed,omitempty"` // the last step got a yes and was not done, because the window was another one by then, or looked different
 
 	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }
@@ -1269,10 +1582,11 @@ const (
 	DeskLive   = "live"
 	DeskPaused = "paused" // a person uses the mouse or keyboard, or may have taken over
 	DeskStuck  = "stuck"  // the last steps changed nothing
-	DeskReview = "review" // DeskDive wants a click at the computer itself
+	DeskReview = "review" // a step waits for a yes, see DeskApprove; without Press and Type it is DeskDive that wants a click at the computer itself
 	DeskTaken  = "taken"  // by another session
 	DeskOver   = "over"   // the time
 	DeskEnded  = "ended"  // by a person
+	DeskRest   = "rest"   // nothing happens, and what ThisComputer gave still counts. No driver runs then
 )
 
 // What a session can do on another computer, or on its own outside its folder.
@@ -1434,7 +1748,8 @@ type Wish struct {
 	Folder   string `json:"folder"`
 	Name     string `json:"name"`
 	Back     string `json:"back,omitempty"`
-	By       string `json:"by"` // the device
+	By       string `json:"by"`               // the device
+	Device   string `json:"device,omitempty"` // its ID: if it is removed, what did not begin yet ends
 	At       int64  `json:"at"`
 	Phase    string `json:"phase"`
 	Why      string `json:"why,omitempty"`  // of WishNot
@@ -1701,7 +2016,9 @@ type Hello struct {
 	Looks    bool      `json:"looks"`             // it knows Look and Make
 	Gets     bool      `json:"gets"`              // it knows Repos, Arrive and Arrivals
 	Renames  bool      `json:"renames,omitempty"` // it knows Rename and AskRename
+	Moves    bool      `json:"moves,omitempty"`   // a person can move a folder in its window, and nowhere else
 	Files    bool      `json:"files"`             // it takes files with a message; an older app would drop them
+	AnyFiles bool      `json:"anyFiles"`          // of any size and number; an older app takes MaxAdded and MostAdded
 	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
 
@@ -1722,16 +2039,24 @@ type Hello struct {
 
 	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
 
+	Uses []string `json:"uses,omitempty"` // sessions that use its desktop now, also in a pause
+
+	Wide bool `json:"wide,omitempty"` // it knows ThisComputer and DeskAll, and does not run as administrator
+
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
 	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
 
 	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
 
+	Tools int `json:"tools,omitempty"` // the ToolRules that it knows
+
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
 	Sites  bool `json:"sites,omitempty"`  // with Orders: it knows PrivateOpen
+
+	Again bool `json:"again,omitempty"` // it gives an agent again what was asked after a summary, and knows Command.Again
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -1777,6 +2102,8 @@ var AdminMinutes = []int{0, 60, 4 * 60, 8 * 60}
 type Apart struct {
 	In       string   `json:"in"`       // the folder in which each of those sessions gets one of its own
 	Accounts []string `json:"accounts"` // their IDs; without any it is off
+
+	Free []string `json:"free,omitempty"` // those whose commands go on by themselves there, and that may ask for the desktop
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no
@@ -1787,6 +2114,10 @@ type Ping struct {
 	// Silent are the sessions whose agent gives no sign of life for too long, all
 	// of them each time, with since when in Unix milliseconds.
 	Silent map[string]int64 `json:"silent"`
+
+	// Addrs are the addresses of the computer now, if they changed since the app last said
+	// them. An older server passes over it, and hears of them with the next Hello.
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // Memory is that of a computer with agents, in bytes.
@@ -2039,6 +2370,7 @@ type Along struct {
 	Memory       int `json:"memory,omitempty"`
 	Files        int `json:"files,omitempty"`  // shared ones
 	Starts       int `json:"starts,omitempty"` // what new sessions begin with
+	Tools        int `json:"tools,omitempty"`  // choices whether a tool is on there
 }
 
 // HasToo is a folder with the same name elsewhere, that loses what goes along.
@@ -2057,6 +2389,7 @@ const (
 	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
+	WayTool    = "tool"    // the new name has choices for tools already, and the app there does not know that those have to wait
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
 )
 
@@ -2086,13 +2419,23 @@ type Moving struct {
 	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
 
 	Before []HasToo `json:"before,omitempty"` // of that too: who had the old name when the folder lost it
+
+	// Of a look and a hold: the tools that have a choice under the new name already. In the folder each of
+	// them waits for a person in the window of its computer. An older server says WayTool.
+	Tools []ToolThere `json:"tools,omitempty"`
+}
+
+// ToolThere is one of those.
+type ToolThere struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
 // there if the folder gets its old name back, also if somebody changed it since.
 type Stays struct {
-	Kind   string `json:"kind"`           // of a note, or "start" or "file"
-	Name   string `json:"name,omitempty"` // of a note or file
+	Kind   string `json:"kind"`           // of a note, or "start", "file" or "tool"
+	Name   string `json:"name,omitempty"` // of a note, file or tool
 	Folder string `json:"folder"`         // the name that it stays under
 }
 
@@ -2195,15 +2538,18 @@ type Computer struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
-	Looks    bool      `json:"looks,omitempty"`   // it can tell which folders are on its disk
-	Gets     bool      `json:"gets,omitempty"`    // it can begin a session in a repository from GitHub
-	Renames  bool      `json:"renames,omitempty"` // a phone can ask it for another name of a folder
-	VPN      bool      `json:"vpn,omitempty"`     // it has one for its sandboxes
+	Looks    bool      `json:"looks,omitempty"`    // it can tell which folders are on its disk
+	Gets     bool      `json:"gets,omitempty"`     // it can begin a session in a repository from GitHub
+	Renames  bool      `json:"renames,omitempty"`  // a phone can ask it for another name of a folder
+	Moves    bool      `json:"moves,omitempty"`    // a person can move a folder in its window; another device only says so
+	AnyFiles bool      `json:"anyFiles,omitempty"` // with a message it takes files of any size
+	VPN      bool      `json:"vpn,omitempty"`      // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
 	Offer    *Offer    `json:"offer,omitempty"`
 	Admin    *Admin    `json:"admin,omitempty"` // nothing while it is off, or where it cannot be
+	Wide     bool      `json:"wide,omitempty"`  // a session on it can get what ThisComputer gives
 }
 
 // Device is anything that was, or wants to be, linked.
@@ -2229,6 +2575,123 @@ type State struct {
 	Wishes    []Wish           `json:"wishes,omitempty"` // for another name of a folder: those that go on, and the last ones that ended
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
+
+	Tools int `json:"tools,omitempty"` // another number after each change of a tool; the page then asks for them
+}
+
+// ToolRules is the number that app and server tell each other. It is one higher with each version
+// that adds a rule for tools. A tool with a rule that one of them does not know is off there.
+const ToolRules = 6
+
+// ToolAlong is a tool that a session got from the one that started it. That is no yes: toolbox.May looks at
+// each call whether who gave it still has it.
+type ToolAlong struct {
+	Tool  string `json:"tool"`            // its ID
+	Reads bool   `json:"reads,omitempty"` // only what reads
+}
+
+// ToolGive is a tool that a session wants to give along.
+type ToolGive struct {
+	Name  string `json:"name"`           // as the agent called it
+	Tool  string `json:"tool,omitempty"` // its ID, if the agent has that tool here itself
+	Reads bool   `json:"reads,omitempty"`
+}
+
+// AskTool is the Tool of a question of an agent that misses a tool. Its Text is what the agent called
+// that, and nothing in it says whether there is such a tool.
+const AskTool = "Ask for a tool"
+
+// The kinds of a ToolCard.
+const (
+	CardNeed  = "need"  // the tool is there, and something stops it for this session
+	CardNone  = "none"  // there is no such tool
+	CardCodex = "codex" // it is on, and a conversation of Codex only learns its tools when it begins
+)
+
+// ToolCard is what a person sees when an agent misses a tool. Workmate makes it from its own list and rules.
+// Of the agent are only Said and Why, as one line of plain text.
+type ToolCard struct {
+	Is       string   `json:"is"`
+	Tool     string   `json:"tool,omitempty"`  // its ID
+	Name     string   `json:"name,omitempty"`  // of the tool, or of a service that Workmate knows
+	Said     string   `json:"said"`            // how the agent called it
+	Why      string   `json:"why,omitempty"`   // what the agent wants with it
+	Left     bool     `json:"left,omitempty"`  // it gave something that looks like an address, which was left out
+	Named    string   `json:"named,omitempty"` // whether a person named it in this session: yes, no, or nothing if that cannot be told
+	Led      bool     `json:"led,omitempty"`   // the work of this turn came from another session
+	Computer string   `json:"computer"`        // the name of the one where it can be turned on
+	Folder   string   `json:"folder"`
+	Account  string   `json:"account"`
+	Model    string   `json:"model"`
+	Direct   bool     `json:"direct,omitempty"` // it works outside the sandbox
+	Stops    []string `json:"stops,omitempty"`  // the reasons, as in package toolbox
+	Just     bool     `json:"just,omitempty"`   // a person can turn it on for only this session
+	More     bool     `json:"more,omitempty"`   // and for its folder or this computer
+	Whole    *ToolAll `json:"whole,omitempty"`  // what goes on with it if this computer has no yes for the tool yet
+	Does     []Doing  `json:"does,omitempty"`   // what the session may do with it then
+	Phone    bool     `json:"phone,omitempty"`  // a person can do that on a phone too, with a ToolWord. A plain yes never counts
+	Sum      string   `json:"sum,omitempty"`    // of all that was shown: a yes is for exactly that
+}
+
+// UseTool is the kind of a Command with what a person on a phone wants of a tool in a session: see ToolWord. Only
+// an app that knows ToolRules of 5 gets it, and it answers with a ToolSaid. ID is of this request, and By the
+// name of the phone.
+const UseTool = "tool"
+
+// What a ToolWord does. Turning off is not in it: the server does that itself.
+const (
+	ToolOn   = "on"   // in this session, from the line above its conversation
+	ToolYes  = "yes"  // to a card
+	ToolLook = "look" // it only asks for the card as it is now
+)
+
+// ToolWord is what a person chose on a phone, with what they saw. The app looks at all of it in its own half.
+type ToolWord struct {
+	Do    string   `json:"do"`
+	Tool  string   `json:"tool,omitempty"`  // its ID
+	Seen  int      `json:"seen,omitempty"`  // the number of the tool as they saw it
+	Stops []string `json:"stops,omitempty"` // what stood there as the reason that it is off
+	Ask   string   `json:"ask,omitempty"`   // the ID of the question with the card
+	Sum   string   `json:"sum,omitempty"`   // of the card
+	How   string   `json:"how,omitempty"`   // for this session, or in a new conversation
+}
+
+// ToolSaid is the answer of the app to a UseTool.
+type ToolSaid struct {
+	ID      string    `json:"id"`
+	Code    int       `json:"code"` // of HTTP
+	Problem string    `json:"problem,omitempty"`
+	Card    *ToolCard `json:"card,omitempty"`
+}
+
+// ToolAll is where a tool is on by its rules.
+type ToolAll struct {
+	Folders []string `json:"folders"`
+	Not     []string `json:"not,omitempty"`
+	Who     []string `json:"who"`
+}
+
+// Doing are the actions of one kind with the same choice.
+type Doing struct {
+	Group string   `json:"group"`
+	Use   string   `json:"use"`
+	Names []string `json:"names"`
+}
+
+// ToolCall is one action of a tool that a session wants. The app makes the ID, sends this once,
+// and then only asks how it ended.
+type ToolCall struct {
+	ID      string          `json:"id"`
+	Session string          `json:"session"`
+	Tool    string          `json:"tool"`
+	Action  string          `json:"action"`
+	Sum     string          `json:"sum"`             // of the action, as the session has it
+	Use     string          `json:"use"`             // the choice that the app went by
+	Round   int             `json:"round,omitempty"` // of the sign-in in the list that the app went by. An app from before this says none
+	Input   json.RawMessage `json:"input"`
+	Most    int             `json:"most,omitempty"`  // characters of the answer, if fewer than usual
+	By      []string        `json:"by,omitempty"`    // the sessions to whose half the app looked too, see toolbox.Offer
+	Again   bool            `json:"again,omitempty"` // a person said yes, knowing that the same may have been done already
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

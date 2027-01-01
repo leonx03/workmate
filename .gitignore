@@ -1,6 +1,8 @@
 /.env
 /bin/
 /look/
+# Only there while check/build.sh builds the app for Linux.
+/wails/
 /check/node_modules/
 /cmd/workmate/holder/*.zst
 /workmate-data/

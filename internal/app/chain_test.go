@@ -20,6 +20,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -136,6 +137,7 @@ func (c *chain) starts() {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	stopsItself(c.t, a)
 	c.a, a.boxes.ready = a, true // no Docker
 	a.keep(func(x *Config) {
 		x.Server, x.Home, x.Accounts = "server", HomeServer, []agent.Account{{ID: "c", Name: "Seat", Kind: c.kind, Dir: folder(c.t, c.dir, "seat")}}
@@ -363,7 +365,7 @@ func TestAMessageWhateverStops(t *testing.T) {
 		for at, until := range map[string]func(c *chain){
 			"on its way": func(c *chain) {},
 			"given":      func(c *chain) { c.given("b") },
-			"read":       func(c *chain) { c.given("b"); c.does(".reads"); c.sees(wire.Read, "b") },
+			"read":       func(c *chain) { c.given("b"); c.reads("b (ends)"); c.sees(wire.Read, "b") },
 		} {
 			for _, kind := range joiners {
 				t.Run(kind+", "+what+", "+at, func(t *testing.T) {
@@ -460,6 +462,54 @@ func TestAnOrderWhateverStops(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A look at an account goes on until the app stops, and then its settings can still change. The
+// app has not stopped before that is on disk, or it writes in a folder that somebody else has by then.
+// Here such a look ends when the app has begun to end its agents, so after it first waited for
+// what is under way.
+func TestAnAppThatStoppedWritesNoSettings(t *testing.T) {
+	c := newChainOf(t, wire.Claude, otherAsks)
+	a := c.a
+	known := func() []string { return a.Config().Folders[0].Known["c"] }
+	held, over := make(chan struct{}), make(chan struct{})
+	now, once := a.ends.now, sync.Once{}
+	a.ends.now = func() time.Time { // Run asks for the time between that wait and its agents
+		once.Do(func() {
+			a.setup.Lock()           // so the settings have to wait
+			a.keep(func(x *Config) { // the look of the app itself can have ended sooner
+				x.Folders = rights.Clone(x.Folders)
+				x.Folders[0].Known = nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			a.readUsage(ctx, a.Config().Accounts[0])
+			close(held)
+		})
+		return now()
+	}
+	go func() { c.stop(); close(over) }()
+	select {
+	case <-held:
+	case <-time.After(inTime):
+		t.Fatal("waited in vain: it ends its agents")
+	}
+	free := sync.OnceFunc(a.setup.Unlock)
+	defer free() // also if this fails, or the end of the test waits for the app without end
+	eventually(t, "its agents are gone", func() bool { return noAgents(a) })
+	select {
+	case <-over:
+		t.Error("it stopped, and its settings are still to be written")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if len(known()) > 0 {
+		t.Fatalf("it knows the models already: %v", known())
+	}
+	free()
+	<-over
+	if len(known()) == 0 {
+		t.Error("it stopped, and does not know the models yet")
 	}
 }
 
@@ -731,8 +781,16 @@ func TestAPressWhileMessagesComeAgain(t *testing.T) {
 				}
 			}
 			if x[1] != "d" {
-				eventually(t, "it asks about d", func() bool { return c.row().State == wire.Asking })
-				c.a.answered(c.id, asking(t, c.a), true, true)
+				// It can have asked before d went back. The page still shows that for a moment, and an answer to it counts for nothing.
+				eventually(t, "d came again", func() bool {
+					return c.a.held.anew(c.id, "user:"+long("d")) && !c.a.works.comesAgain(c.id, "user:"+long("d"))
+				})
+				id := asking(t, c.a)
+				eventually(t, "the page asks about d", func() bool {
+					i := slices.IndexFunc(c.log(), func(ev wire.Event) bool { return ev.Kind == wire.Ask && ev.ID == id })
+					return i >= 0 && c.row().State == wire.Asking
+				})
+				c.a.answered(c.id, id, true, true)
 			}
 			eventually(t, "the models read them all", func() bool { return len(c.lines("")) >= len(want) })
 			c.settles("all")

@@ -162,3 +162,14 @@ func TestResident(t *testing.T) {
 		t.Error("it is still seen")
 	}
 }
+
+// TestWindowsElevated reads the own process, of which Windows tells it in another way too.
+func TestWindowsElevated(t *testing.T) {
+	want := windows.GetCurrentProcessToken().IsElevated()
+	if got := elevatedOf(uint32(os.Getpid())); got != want || Elevated() != want {
+		t.Errorf("this process is of an administrator: %v and %v, not %v", got, Elevated(), want)
+	}
+	if !elevatedOf(0) || !elevatedOf(3) { // a process never has an odd number
+		t.Error("a process that Windows does not tell of counts as an ordinary one")
+	}
+}
