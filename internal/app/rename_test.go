@@ -1477,10 +1477,10 @@ func TestWhatIsAtWorkKeepsAFolder(t *testing.T) {
 	})
 	stays("with a command in the background", "background "+id)
 	u.lets("b")
+	// The agent begins a turn by itself once its command is done, and that is work too. Just before it
+	// nothing is in the way for a moment, so the end of that turn counts and not the first quiet look.
+	u.once("slow a", "b", "quick after-b")
 	eventually(t, "it is done", func() bool { return len(u.app.LookAtMove(t.Context(), at, "", "job", false).InWay) == 0 })
-	for _, w := range []string{"slow a"} {
-		u.once(w)
-	}
 	var out Moved
 	if code, text := inWindow(u.app, "POST", "/app/folder/move", map[string]string{"path": at, "name": "job"}, &out); code != 200 || !out.Done {
 		t.Errorf("after that: %d %s", code, text)
