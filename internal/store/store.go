@@ -46,8 +46,8 @@ type session struct {
 		was, src string // the name before this one, and the step that brought this one
 		n        int64
 	}
-	old   struct{ waits, left string } // the conversation that a message with Anew leaves, and the one that was left
-	turns    int // messages the agent took and did not finish
+	old      struct{ waits, left string } // the conversation that a message with Anew leaves, and the one that was left
+	turns    int                          // messages the agent took and did not finish
 	asks     map[string]wire.Event
 	once     map[string]bool // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending  []wire.Event    // messages and answers the computer did not confirm
