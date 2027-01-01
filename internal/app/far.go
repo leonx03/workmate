@@ -545,9 +545,9 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 			real = filepath.Clean(path)
 		}
 		switch {
-		case shuts(a.closed(), real):
+		case a.shutIn(w, real):
 			return "", errClosed
-		case a.farNever(x, real):
+		case a.farNever(x, real), a.neverReads(w, real):
 			return "", errFarNever
 		case !goes:
 			return a.whyFar(x), nil
@@ -577,7 +577,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		if held && err == nil && sameName(now, real) {
 			real = now
 		}
-		return err == nil && now == real && !shuts(a.closed(), now) && !a.farNever(x, now)
+		return err == nil && now == real && !a.shutIn(w, now) && !a.farNever(x, now) && !a.neverReads(w, now)
 	}
 	if slices.ContainsFunc(w.Places, func(p string) bool { return within(p, real) }) {
 		if !same() { // also what is below a place counts by where it really is
@@ -649,9 +649,15 @@ func (a *App) visit(x *far) (w work, goes bool) {
 }
 
 // ruled gives the linked folder that a path is in, if that is not the one of the
-// session and it asks who comes in from elsewhere.
+// session and it asks who comes in from elsewhere. In the session's own copy that goes by
+// the same place in what was copied.
 func (a *App) ruled(w work, real string) *wire.Folder {
-	for _, f := range rulerOf(a.rules(w)).others(w, real) {
+	rules := rulerOf(a.rules(w))
+	list := rules.others(w, real)
+	for _, t := range a.twins(w, rules, real) {
+		list = append(list, t.rules...)
+	}
+	for _, f := range list {
 		if rights.Level(f, w.Account, w.Real) == wire.Asks && !a.letInto(w, f) {
 			return f
 		}
