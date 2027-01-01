@@ -20,7 +20,6 @@ import (
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/toolbox"
-	"github.com/leonx03/workmate/internal/wire"
 )
 
 // The page Tools in the window. Adding a tool, signing in and all that gives more goes by these
@@ -101,7 +100,7 @@ type toolRow struct {
 }
 
 func (a *App) toolPage(ctx context.Context) (p toolPage, code int, err error) {
-	if a.toolRules.Load() < wire.ToolRules && a.LinkState() == Linked {
+	if a.toolRules.Load() < 2 && a.LinkState() == Linked {
 		return p, http.StatusNotImplemented, errToolOld
 	}
 	var got struct {
@@ -339,6 +338,31 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		id := r.PathValue("id")
 		code, err := a.toolAsk(r.Context(), http.MethodPost, "/api/tools/"+url.PathEscape(id)+"/same", q, &v)
 		says(w, code, err, v)
+	})
+	mux.HandleFunc("GET /app/tools/card", func(w http.ResponseWriter, r *http.Request) {
+		session := r.URL.Query().Get("session")
+		if !a.isCard(session, r.URL.Query().Get("id")) {
+			says(w, http.StatusConflict, errCardOver, nil)
+			return
+		}
+		c, _, err := a.cardNow(r.Context(), session)
+		says(w, http.StatusConflict, err, c)
+	})
+	mux.HandleFunc("POST /app/tools/card", func(w http.ResponseWriter, r *http.Request) {
+		var q cardAnswer
+		if !reads(w, r, &q) {
+			return
+		}
+		code, err := a.answerCard(r.Context(), q)
+		says(w, code, err, struct{}{})
+	})
+	mux.HandleFunc("POST /app/tools/session", func(w http.ResponseWriter, r *http.Request) {
+		var q toolInSession
+		if !reads(w, r, &q) {
+			return
+		}
+		code, err := a.switchTool(r.Context(), q)
+		says(w, code, err, struct{}{})
 	})
 	pass := func(method, end string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

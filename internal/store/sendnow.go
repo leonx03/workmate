@@ -83,6 +83,10 @@ func (s *session) inARow() {
 // turnsTo takes from a message whose work this is now, and which model does it.
 func (s *session) turnsTo(ev wire.Event) {
 	x := &s.sum
+	if ev.Pressed == wire.PressedTool { // the same work, by who did it
+		s.asked = ev.Seq
+		return
+	}
 	if ev.Cut == "" {
 		// A reply is a part of the work that goes on here, and gives a session that a
 		// person had taken over back to who led it.

@@ -40,7 +40,7 @@ func toolFail(w http.ResponseWriter, err error) {
 	for _, x := range []struct {
 		err  error
 		code int
-	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}} {
+	}{{toolbox.ErrNoTool, http.StatusNotFound}, {toolbox.ErrOld, http.StatusConflict}, {toolbox.ErrBroken, http.StatusConflict}, {toolbox.ErrKeyFile, http.StatusConflict}, {toolbox.ErrOldApp, http.StatusConflict}, {toolbox.ErrDirect, http.StatusForbidden}, {toolbox.ErrOther, http.StatusConflict}} {
 		if errors.Is(err, x.err) {
 			http.Error(w, x.err.Error(), x.code)
 			return
@@ -274,14 +274,8 @@ func (s *Server) removeTool(w http.ResponseWriter, r *http.Request, c caller) {
 
 // siftTools takes computers away from the tools that are not linked any more.
 func (s *Server) siftTools() {
-	gone := map[string]bool{}
-	for _, v := range s.tools.Views() {
-		for _, id := range v.Computers {
-			gone[id] = gone[id] || !s.devices.has(id)
-		}
-	}
-	for id, is := range gone {
-		if is {
+	for _, id := range s.tools.Computers() {
+		if !s.devices.has(id) {
 			if err := s.tools.Unlinked(id); err != nil {
 				log.Printf("storage: %v", err)
 			}
@@ -296,8 +290,14 @@ func (s *Server) toolSession(id string, c caller) (toolbox.Session, error) {
 	if err != nil {
 		return toolbox.Session{}, err
 	}
-	turn := s.store.Begun(id)
-	x := toolbox.Session{ID: id, Computer: c.id, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != "" || !s.store.OfPerson(id)}
+	x, err := s.toolAsker(sum, l, s.store.Begun(id))
+	x.Led = x.Led || !s.store.OfPerson(id)
+	return x, err
+}
+
+// toolAsker is that for any session of a computer that is there, with the turn that goes on if there is one.
+func (s *Server) toolAsker(sum wire.Session, l *link, turn wire.Event) (toolbox.Session, error) {
+	x := toolbox.Session{ID: sum.ID, Computer: sum.Computer, Local: sum.Own, Sandbox: sum.Place == wire.Sandbox, Led: sum.Parent != "" || sum.Asker != ""}
 	account, model := sum.Account, sum.Model
 	if turn.Account != "" {
 		account, model = turn.Account, cmp.Or(turn.Model, sum.Model)

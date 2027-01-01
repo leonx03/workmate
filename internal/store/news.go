@@ -111,13 +111,11 @@ func (s *session) stoppedLead() bool { return s.sum.Role == wire.Lead && s.sum.H
 
 // toldNow names what Workmate itself wrote to a lead, or somebody pressed in its state, and no model read
 // yet. That goes with each Stop of the lead, or it would begin the next turn by itself. A note about what
-// an update ended is not told again.
+// an update ended is not told again. In any session it goes with what lets the work go on after a card.
 func (s *session) toldNow() (names []string) {
-	if s.sum.Role != wire.Lead {
-		return nil
-	}
+	lead := s.sum.Role == wire.Lead
 	for _, p := range s.pending {
-		if name := CommandID(p); p.Kind == wire.User && (p.ByWorkmate() || p.Cut != "" || p.OfState()) && !s.halts[name] {
+		if name := CommandID(p); p.Kind == wire.User && (p.Pressed == wire.PressedTool || lead && (p.ByWorkmate() || p.Cut != "" || p.OfState())) && !s.halts[name] {
 			names = append(names, name)
 		}
 	}

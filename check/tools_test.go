@@ -31,7 +31,7 @@ import (
 // TestTools lets the real Claude Code and the real Codex, and Claude Code with a local model, use
 // one made-up service out of the sandbox. A person adds that once, in the window. All three see the
 // same actions. They read after one yes, make something after a yes each time and nothing after a no,
-// and one that is off cannot be called. The sign-in is nowhere but locked at the server: once with
+// and one that is off cannot be called. Where the folder does not have it, they ask for it. The sign-in is nowhere but locked at the server: once with
 // that apart, and once with it inside the app. With a server apart another computer adds the tool, and
 // is off by the time that this one uses it. The sign-in renews itself for each of the three.
 func TestTools(t *testing.T) {
@@ -122,6 +122,7 @@ func TestTools(t *testing.T) {
 			if offered[0] != offered[1] || offered[1] != offered[2] || offered[0] != "search_notes make_note" {
 				t.Errorf("the three see %q", offered)
 			}
+			spent = append(spent, r.asksForTool(models)...)
 			for _, c := range m.Calls() {
 				if c.Name == "drop_note" {
 					t.Errorf("the service got %s, which is off", c.Name)
@@ -423,6 +424,61 @@ func (r *room) addsTool(m *made.Service, first *laptop) (models map[string]strin
 		t.Fatal(code, why)
 	}
 	return models
+}
+
+// asksForTool takes the tool away from the folder. Then an agent that needs it asks for it, and has it after
+// a yes for just that session: Claude Code in the same conversation, and Codex in a new one.
+func (r *room) asksForTool(models map[string]string) (spent []*talk) {
+	t := r.t
+	t.Helper()
+	var page toolPage
+	if code, why := r.inWindow("GET", "/app/tools", nil, &page); code != 200 {
+		t.Fatal(code, why)
+	}
+	v := page.Tools[0].View
+	rules := toolbox.Rules{Seen: v.Seq, Knows: toolbox.Version, Name: v.Name, Computers: v.Computers, Direct: v.Direct, Folders: []string{}, Who: v.Who, Actions: map[string]toolbox.Choice{}}
+	for _, a := range v.Actions {
+		rules.Actions[a.Sum] = a.Use
+	}
+	if code, why := r.inWindow("POST", "/app/tools/"+v.ID, rules, nil); code != 200 {
+		t.Fatal(code, why)
+	}
+	for _, a := range []string{"claude", "gpt"} {
+		s := r.begin(a, models[a], "apart-"+a)
+		s.wait(wire.Done)
+		if got := r.offered("apart-" + a); got != "" {
+			t.Errorf("%s has %q before anybody said yes", a, got)
+		}
+		yes := func(is, how string) {
+			t.Helper()
+			ask := s.wait(wire.Ask)
+			if ask.Card == nil || ask.Card.Is != is || ask.Card.Name != "Notes" {
+				t.Fatalf("%s asks %+v", a, ask)
+			}
+			var now wire.ToolCard
+			if code, why := r.inWindow("GET", "/app/tools/card?session="+s.id+"&id="+ask.ID, nil, &now); code != 200 {
+				t.Fatal(a, code, why)
+			}
+			if code, why := r.inWindow("POST", "/app/tools/card", map[string]string{"session": s.id, "id": ask.ID, "sum": now.Sum, "how": how}, nil); code != 200 {
+				t.Fatal(a, code, why)
+			}
+		}
+		s.say(`call: ask_for_tool {"service":"notes","why":"to look"}`)
+		if yes(wire.CardNeed, "session"); a == "gpt" {
+			yes(wire.CardCodex, "anew")
+		}
+		if ev := s.wait(wire.User); ev.Pressed != wire.PressedTool || ev.Anew != (a == "gpt") {
+			t.Errorf("%s goes on with %+v", a, ev)
+		}
+		s.wait(wire.Done)
+		s.wait(wire.Done)
+		if got := r.offered("apart-" + a); got != "search_notes make_note" {
+			t.Errorf("%s has %q after the yes", a, got)
+		}
+		t.Logf("✓ %s asks for a tool, and goes on with it after a yes for its session", a)
+		spent = append(spent, s)
+	}
+	return spent
 }
 
 // asked is all that the model got.

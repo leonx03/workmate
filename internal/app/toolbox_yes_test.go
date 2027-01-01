@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/toolbox"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -226,5 +227,62 @@ func TestAYesForAFolderIsNoneForOneThatIsNotHere(t *testing.T) {
 		if got := p.isHere(); got.Is != toolbox.IsMore || !slices.Equal(got.Folders, []string{"music"}) {
 			t.Errorf("chosen here %v: %+v", first, got)
 		}
+	}
+}
+
+// A folder that is unlinked and an account that is removed go out of the yes at once, also without a
+// server. Another one that gets that name later waits, though the tool still has a choice for it.
+func TestAYesEndsWithItsFolderAndAccount(t *testing.T) {
+	p := newPresses(t)
+	p.adds("Notes")
+	photos := newFolder(t, "photos")
+	ok(t, p.app.LinkFolder(photos))
+	ok(t, p.app.Change("me", true, false, wire.Change{Folder: photos, What: wire.Sandbox, To: wire.Yes}, wire.Change{Folder: photos, Account: "d", What: wire.Who, To: wire.Yes}))
+	sets := func(change func(*toolbox.Rules)) {
+		t.Helper()
+		v := p.page().Tools[0].View
+		r := shownAs(v)
+		change(&r)
+		p.says200("/app/tools/"+v.ID, r)
+	}
+	sets(func(r *toolbox.Rules) {
+		r.Folders = append(r.Folders, "photos")
+		r.Who = append(r.Who, toolbox.Who{Kind: wire.Claude, Name: "Second", Models: []string{"big-1"}})
+	})
+	here := func(account string) toolbox.Choice {
+		v := p.page().Tools[0].View
+		a := v.Actions[slices.IndexFunc(v.Actions, func(a toolbox.Rule) bool { return a.Name == readsNotes })]
+		return p.app.mayHere(work{Folder: photos, Account: account, Real: "big-1", Place: wire.Sandbox}, toolbox.Offer{Tool: v.ID, At: v.At, Round: v.Round, Since: v.Since, Folder: v.Folders, Use: a.Use, Action: a.Action})
+	}
+	if here("d") != toolbox.Once {
+		t.Fatal("it does not work there to begin with")
+	}
+	// The link of this moment is not known without a server.
+	p.app.comes.mu.Lock()
+	own := p.app.comes.own
+	p.app.comes.own = ""
+	p.app.comes.mu.Unlock()
+	ok(t, p.app.Change("me", true, false, wire.Change{Folder: photos, What: wire.Link, To: wire.No}))
+	p.app.comes.mu.Lock()
+	p.app.comes.own = own
+	p.app.comes.mu.Unlock()
+	ok(t, p.app.LinkFolder(photos))
+	ok(t, p.app.Change("me", true, false, wire.Change{Folder: photos, What: wire.Sandbox, To: wire.Yes}, wire.Change{Folder: photos, Account: "d", What: wire.Who, To: wire.Yes}))
+	if on := p.isHere(); here("d") != toolbox.Off || !slices.Equal(on.Folders, []string{"photos"}) {
+		t.Errorf("linked once more: %s, %+v", here("d"), on)
+	}
+	sets(func(r *toolbox.Rules) { r.Folders = []string{"work"} })
+	sets(func(r *toolbox.Rules) { r.Folders = []string{"work", "photos"} })
+	if here("d") != toolbox.Once {
+		t.Fatal("it does not work after a yes")
+	}
+	ok(t, p.app.RemoveAccount("d"))
+	p.app.keep(func(c *Config) {
+		c.Accounts = append(c.Accounts, agent.Account{ID: "e", Name: "Second", Kind: wire.Claude, Sandbox: true})
+	})
+	(&memoryTest{App: p.app}).names("e", "big", "big-1")
+	ok(t, p.app.Change("me", true, false, wire.Change{Folder: photos, Account: "e", What: wire.Who, To: wire.Yes}))
+	if on := p.isHere(); here("e") != toolbox.Off || len(on.Who) != 1 || on.Who[0].Name != "Second" {
+		t.Errorf("another account with that name: %s, %+v", here("e"), on)
 	}
 }

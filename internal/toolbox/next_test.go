@@ -65,6 +65,13 @@ func TestTheYesOfAComputer(t *testing.T) {
 		"a folder of a phone, taken away and back":      {said, chooses(func(r *Rules) { r.Folders = []string{"work"} }), func(*Half, *View) {}, Off},
 		"a folder of a phone, and back with the switch": {func(h *Half, v *View) { said(h, v); h.All = true }, chooses(func(r *Rules) { r.Folders = []string{"work"} }), func(*Half, *View) {}, Off},
 
+		"an account that goes, and another one comes": {nil, func(h Half, v View) Half { return h.Next(Act{Stays: true, Names: h.Names}) }, func(*Half, *View) {}, Off},
+		"a folder that goes, and another one comes":   {nil, func(h Half, v View) Half { return h.Next(Act{Stays: true, Accounts: h.Accounts}) }, func(*Half, *View) {}, Off},
+		"another folder that goes": {nil, func(h Half, v View) Half {
+			return h.Next(Act{Stays: true, Names: []string{"work", "work/shop"}, Accounts: h.Accounts})
+		}, nil, Once},
+		"a name that is on its way here": {func(h *Half, _ *View) { h.Names = []string{"home"} }, func(h Half, v View) Half { return h.Next(Act{Stays: true, Accounts: h.Accounts}) }, nil, Once},
+
 		"another name here":    {nil, func(h Half, v View) Half { return h.Next(Act{From: "work/shop", To: "work/store"}) }, nil, Once},
 		"a name that is off":   {nil, func(h Half, v View) Half { return h.Next(Act{From: "work/bank", To: "work/shop"}) }, nil, Off},
 		"a name from a phone":  {nil, func(h Half, v View) Half { return h.Next(Act{From: "work", To: "home", Phone: true}) }, func(_ *Half, v *View) { v.Folders = []string{"work"} }, Once},
@@ -128,7 +135,7 @@ func TestDirectIsNoYesToTheRest(t *testing.T) {
 // Nothing but Next makes or changes a yes, and one function of the app writes what it says. Another
 // place that does would not go by its rule.
 func TestOnlyNextMakesAYes(t *testing.T) {
-	writes := regexp.MustCompile(`(^|[^\]\w.])(toolbox\.)?Yes\{|\.Tools\[[^\]]*\] = |\.Made\[[^\]]*\] = |h\.Tools, h\.Made = |\bids\[[^\]]*\] = |esHere\.change\(|\bh\.change\(|\by\.(Uses|Not|Who|Direct|Folders|Round)(\[[^\]]*\])?(, [a-z.A-Z]+)? = |\bf\.Tools = |ByPhone = `)
+	writes := regexp.MustCompile(`(^|[^\]\w.])(toolbox\.)?(Yes|Only)\{|\.Tools\[[^\]]*\] = |\.Made\[[^\]]*\] = |h\.Tools, h\.Made, |\bh\.Sessions = |\.Sessions\[[^\]]*\](\[[^\]]*\])? = |\bids\[[^\]]*\] = |esHere\.change\(|\bh\.change\(|\by\.(Uses|Not|Who|Direct|Folders|Round)(\[[^\]]*\])?(, [a-z.A-Z]+)? = |\bf\.Tools = |ByPhone = `)
 	name := regexp.MustCompile(`^func (\([^)]*\) )?(\w+)`)
 	found := map[string]bool{}
 	for _, dir := range []string{"../toolbox", "../app"} {
@@ -137,7 +144,7 @@ func TestOnlyNextMakesAYes(t *testing.T) {
 				return err
 			}
 			b, err := os.ReadFile(path)
-			if text := string(b); err != nil || !strings.Contains(text, "Yes{") && !strings.Contains(text, "yesHere") && !strings.Contains(text, "ByPhone") {
+			if text := string(b); err != nil || !strings.Contains(text, "Yes{") && !strings.Contains(text, "Only{") && !strings.Contains(text, "yesHere") && !strings.Contains(text, "ByPhone") {
 				return err
 			}
 			in, lines := "", bufio.NewScanner(strings.NewReader(string(b)))
@@ -157,7 +164,7 @@ func TestOnlyNextMakesAYes(t *testing.T) {
 	}
 	got := slices.Sorted(maps.Keys(found))
 	want := []string{
-		"yes.go Next", "yes.go nextTool", "yes.go nextMade", "yes.go renamed", // the rule
+		"yes.go Next", "yes.go nextTool", "yes.go nextMade", "yes.go renamed", "yes.go stays", "yes.go nextOnly", "yes.go narrows", // the rule
 		"yes.go Upgraded", "toolbox_here.go read", // what a file says
 		"toolbox_here.go saysYes", "toolbox_here.go only", // the one that writes, and what forgets a tool that is gone
 		"toolbox_here.go toolHalf", "toolbox_here.go madeByPhone", "rebase.go rebaseConfig", // which folders are of a phone

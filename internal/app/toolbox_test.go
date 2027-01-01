@@ -37,7 +37,7 @@ type tooled struct {
 	pc   *http.Client
 }
 
-func newTooled(t *testing.T) *tooled {
+func newTooled(t *testing.T, change ...func(*App)) *tooled {
 	t.Helper()
 	m, err := outside.Start()
 	if err != nil {
@@ -65,6 +65,9 @@ func newTooled(t *testing.T) *tooled {
 			})
 			(&memoryTest{App: a}).names("c", "big", "big-1")
 			(&memoryTest{App: a}).names("d", "big", "big-1")
+			for _, f := range change {
+				f(a)
+			}
 		}
 	})
 	gitIn(t, x.work, "init", "-q", "-b", "main")
@@ -200,9 +203,11 @@ func (x *tooled) rests() {
 const seeks = "notes__search_notes"
 
 // uses is what the agent does, and gives what it gets.
-func (x *tooled) uses(tool, input string) chan agent.Reply {
+func (x *tooled) uses(tool, input string) chan agent.Reply { return x.useIn(x.id, tool, input) }
+
+func (x *tooled) useIn(session, tool, input string) chan agent.Reply {
 	out := make(chan agent.Reply, 1)
-	go func() { out <- x.app.call(x.id, "", tool, json.RawMessage(input)) }()
+	go func() { out <- x.app.call(session, "", tool, json.RawMessage(input)) }()
 	return out
 }
 

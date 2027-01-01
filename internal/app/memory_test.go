@@ -278,6 +278,7 @@ func answersAsCodex(file string) {
 				Input []struct{ Text string }
 				Items []struct{ Content []struct{ Text string } } // of thread/inject_items
 				Brief string                                      `json:"developerInstructions"`
+				Tools []struct{ Name string }                     `json:"dynamicTools"`
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
@@ -307,6 +308,13 @@ func answersAsCodex(file string) {
 		}
 		if m.Params.Brief != "" {
 			hears(file+".brief", m.Params.Brief)
+		}
+		if m.Method == "thread/start" {
+			names := []string{}
+			for _, t := range m.Params.Tools {
+				names = append(names, t.Name)
+			}
+			hears(file+".tools", strings.Join(names, " "))
 		}
 		result := `{}`
 		if strings.HasPrefix(m.Method, "thread/") {

@@ -80,6 +80,9 @@ func actsAsDocker(name, here string, args []string) int {
 			os.Setenv(actsAsAgent, "1")
 		}
 		answersAsAgent()
+	case strings.Contains(all, "/opt/box/enter login codex ") && there("agent"):
+		b, _ := os.ReadFile(filepath.Join(here, "agent"))
+		answersAsCodex(string(b))
 	case strings.Contains(all, " /opt/box/skills"):
 		for there("holds") {
 			time.Sleep(10 * time.Millisecond)

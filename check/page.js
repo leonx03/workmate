@@ -606,10 +606,14 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the context of the session fits the phone');
   must(await p.locator('#fill .mt').evaluate(m => { const w = m.clientWidth, [i, u] = [m.querySelector('i').clientWidth, m.querySelector('u').offsetLeft]; return i > w * .1 && i < w * .5 && u > w * .6 && u < w * .75 }), 'the bar shows how full it is, and where it is compacted');
   await shot(p, 'context');
-  await p.getByRole('slider').evaluate(s => { s.value = 40000; s.dispatchEvent(new Event('change')) });
-  await p.waitForFunction(() => state.rooms?.['own/own-model']?.limit === 40000);
+  // The slider begins at twice what the instructions and tools take, so a new tool moves that. This takes the lowest that it allows.
+  const [least, most, fixed] = await p.evaluate(() => { const s = document.querySelector('#fill input[type=range]'); return [+s.min, +s.max, state.sessions.find(x => x.id === ses.id).context.fixed] });
+  must(least >= fixed * 2 && least < most, `a person can set a limit from ${least} to ${most}, with ${fixed} of instructions and tools`);
+  const comes = (what, is) => p.waitForFunction(is, least).catch(async () => { throw new Error(`waited in vain for ${what} ${least}: the server has ${JSON.stringify(await p.evaluate(() => state.rooms))}`) });
+  await p.getByRole('slider').evaluate((s, to) => { s.value = to; s.dispatchEvent(new Event('change')) }, least);
+  await comes('the limit', to => state.rooms?.['own/own-model']?.limit === to);
   await p.getByRole('button', {name: /^Manual/}).click();
-  await p.waitForFunction(() => state.rooms['own/own-model'].manual && state.rooms['own/own-model'].limit === 40000);
+  await comes('compacting by hand, which keeps the limit', to => state.rooms['own/own-model'].manual && state.rooms['own/own-model'].limit === to);
   must(await p.getByRole('slider').count() === 0, 'a person chooses a limit for a model, or compacts by hand');
   await p.evaluate(() => { const s = structuredClone(state.sessions.find(x => x.id === ses.id)); s.context.used = 41000; ses.gauge.button.click(); on.session(s) });
   await p.getByText('Room for 3K more.').waitFor();
