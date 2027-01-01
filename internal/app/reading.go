@@ -138,6 +138,12 @@ func (a *App) closedIn(folder string) []string {
 // of. At its start it is told those in its own folder, and leaves them out of a
 // search. Elsewhere, or behind a link, a search would not.
 func (a *App) untold(w work, real string) bool {
+	list := a.rules(w)
+	if slices.ContainsFunc(a.twins(w, rulerOf(list), real), func(t twin) bool { // it heard only of its own copy
+		return t.other && (len(a.closedIn(t.at)) > 0 || slices.ContainsFunc(list, func(f wire.Folder) bool { return a.hidesTwin(w, list, t, &f) && len(in(t.at, f)) > 0 }))
+	}) {
+		return true
+	}
 	in := a.closedIn(real)
 	if len(in) == 0 {
 		return false
@@ -146,27 +152,29 @@ func (a *App) untold(w work, real string) bool {
 	return slices.ContainsFunc(in, func(c string) bool { return !slices.Contains(told, c) })
 }
 
-// twin is a place in what a session has a copy of: the same one as a place in the copy.
+// twin is a place in what a session has a copy of: the same one as a place in the copy. Other
+// says that it is the copy of another session than the one that asks.
 type twin struct {
 	clone string         // what that is a copy of
 	at    string         // the place there
-	rules []*wire.Folder // the linked folders in it that have a say about that place
+	rules []*wire.Folder // the linked folders that have a say about that place
+	other bool
 }
 
-// twins gives the places that a real path in the session's own copy also stands for. Rules
-// name the folder that was copied, so for reading they count in the copy as they do there.
-// Where a link leads there is one of them too. The rules of the folder that was copied
-// itself are not among these: by those the session has its copy.
+// twins gives the places that a real path in the copy of a session also stands for. Rules
+// name the folder that was copied, so who may read and work at a place counts in the copy as
+// it does there. Where a link leads there is one of them too. In the session's own copy the
+// rules of the folder that was copied itself are not among these: by those it has its copy.
 func (a *App) twins(w work, rules ruler, real string) (out []twin) {
 	from := w.Copies
 	if len(from) == 0 && !w.shared() {
 		from = []repoCopy{{Clone: w.Folder, Dir: w.Dir}}
 	}
-	if w.Place == wire.Sandbox || len(from) == 0 {
-		return nil
+	if w.Place == wire.Sandbox {
+		from = nil // it is not on this computer
 	}
-	names := with([]string{real}, allNames(real)...)
-	for _, x := range from {
+	names, own := with([]string{real}, allNames(real)...), len(from)
+	for i, x := range append(slices.Clone(from), a.othersAt(w, names)...) {
 		places := []string{}
 		add := func(p string) {
 			if !slices.Contains(places, p) {
@@ -189,12 +197,66 @@ func (a *App) twins(w work, rules ruler, real string) (out []twin) {
 		if len(places) == 0 {
 			continue
 		}
-		all := rules.around(x.Clone)
+		all := []*wire.Folder{rights.Around(rules.list, w.Folder)}
+		if i < own {
+			all = rules.around(x.Clone)
+		}
 		for _, at := range places {
-			out = append(out, twin{x.Clone, at, slices.DeleteFunc(rules.around(at), func(f *wire.Folder) bool { return slices.Contains(all, f) })})
+			out = append(out, twin{x.Clone, at, slices.DeleteFunc(rules.around(at), func(f *wire.Folder) bool { return slices.Contains(all, f) }), i >= own})
 		}
 	}
 	return out
+}
+
+// othersAt gives the copies of other sessions that a path, by one of its names, can be in.
+func (a *App) othersAt(w work, names []string) (out []repoCopy) {
+	parts := []string{}
+	for _, name := range names {
+		parts = append(parts, strings.Split(strings.ToLower(filepath.ToSlash(name)), "/")...)
+	}
+	if !slices.ContainsFunc(parts, isPlace) {
+		return nil
+	}
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, x := range a.works.all {
+		if x.Place == wire.Sandbox || x.Dir == w.Dir {
+			continue
+		}
+		list := x.Copies
+		if len(list) == 0 && !x.shared() {
+			list = []repoCopy{{Clone: x.Folder, Dir: x.Dir}}
+		}
+		for _, c := range list {
+			if slices.Contains(parts, strings.ToLower(filepath.Base(c.Dir))) { // the disk is only asked about those
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// hidesTwin is hides for a linked folder that has a say about a place in a copy, or is in it.
+func (a *App) hidesTwin(w work, list []wire.Folder, t twin, f *wire.Folder) bool {
+	own := a.own(w.Account)
+	return hides(list, w.Folder, own, f, w.Account, w.Real) && hides(list, t.clone, own, f, w.Account, w.Real) // a clone can be outside the folder
+}
+
+// inTwins says what counts for changing something in the copy of a session, or for a command
+// that names it, because of who may work in the folders that were copied: no, or ask, with
+// those folders. What else the rules there say is about that folder, and not about a copy.
+func (a *App) inTwins(w work, rules ruler, real string) (to string, folders []*wire.Folder) {
+	to = wire.Yes
+	for _, t := range a.twins(w, rules, real) {
+		for _, f := range t.rules {
+			if rights.Reach(f, w.Account, w.Real) == wire.No {
+				return wire.No, []*wire.Folder{f}
+			} else if a.hidesTwin(w, rules.list, t, f) && !a.letInto(w, f) && !slices.Contains(folders, f) {
+				to, folders = wire.Asks, append(folders, f)
+			}
+		}
+	}
+	return to, folders
 }
 
 // shutIn reports whether a real path is closed for every agent, also by its place in what
@@ -237,9 +299,7 @@ func (a *App) mayRead(w work, real string) bool {
 	own := a.own(w.Account)
 	hidden := func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) }
 	return !slices.ContainsFunc(rules.others(w, real), hidden) && !slices.ContainsFunc(twins, func(t twin) bool {
-		return !let(t.at) && slices.ContainsFunc(t.rules, func(f *wire.Folder) bool {
-			return hidden(f) && hides(list, t.clone, own, f, w.Account, w.Real) // a clone can be outside the folder
-		})
+		return !let(t.at) && slices.ContainsFunc(t.rules, func(f *wire.Folder) bool { return a.hidesTwin(w, list, t, f) })
 	})
 }
 
@@ -252,7 +312,11 @@ func (a *App) readsHome(w work, real string) bool {
 	if err != nil || w.Place != wire.Sandbox || !within(folder, real) || !a.hasAll(w) {
 		return false
 	}
-	rules := rulerOf(a.rules(w)).around(real)
+	all := rulerOf(a.rules(w))
+	rules := all.around(real)
+	for _, t := range a.twins(w, all, real) {
+		rules = append(rules, t.rules...)
+	}
 	return len(rules) > 0 && !slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) != wire.Yes })
 }
 

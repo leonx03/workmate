@@ -909,7 +909,8 @@ func (a *App) decide(session string, act agent.Action) string {
 			if err != nil && err != errUnopened {
 				real = filepath.Clean(p)
 			}
-			return shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) ||
+			in, _ := a.inTwins(w, rules, real)
+			return in == wire.No || a.shutIn(w, real) || rules.never(real, w.Account, w.Real) ||
 				slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return a.inFolder(w, f, false) == wire.No })
 		}) {
 			return wire.No
@@ -936,6 +937,8 @@ func (a *App) decide(session string, act agent.Action) string {
 				for _, f := range rules.others(w, real) {
 					rule.Write = rights.Least(rule.Write, a.inFolder(w, f, false))
 				}
+				in, _ := a.inTwins(w, rules, real)
+				rule.Write = rights.Least(rule.Write, in)
 			}
 		}
 		if rule.Write == wire.Asks && a.granted(w, a.kindsOf(session, act)) {

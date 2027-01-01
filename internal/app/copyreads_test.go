@@ -10,6 +10,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -65,7 +66,7 @@ func inACopy(t *testing.T, how string, all bool) (a *App, clone, own string) {
 	a.keep(func(c *Config) { // at once: each change of the setup looks at the disk again
 		c.Chosen = true
 		for p, r := range linked {
-			f := wire.Folder{Path: p, Direct: true, Who: map[string]wire.Rule{"c": r}}
+			f := wire.Folder{Path: p, Direct: true, Who: map[string]wire.Rule{"c": r}, Set: map[string][]string{"c": {wire.Who}}}
 			if all && p == dir {
 				f.Always = map[string][]string{"c": {kinds.Any, kinds.Auto}}
 			}
@@ -193,8 +194,136 @@ func TestSignInsInTheOwnCopy(t *testing.T) {
 		if got := readAnswers(a, filepath.Join(own, ".aws", "x.txt")); got != [4]string{wire.No, wire.No, wire.No, wire.No} {
 			t.Errorf("closed, all goes on %v: %q", all, got)
 		}
+		if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{filepath.Join(own, ".aws", "x.txt")}}); got != wire.No {
+			t.Errorf("changing what is closed, all goes on %v: %s", all, got)
+		}
 		if got := readAnswers(a, filepath.Join(own, "x.txt")); got[0] != wire.Yes || got[3] != wire.Yes {
 			t.Errorf("open, all goes on %v: %q", all, got)
+		}
+	}
+}
+
+// ofAnother makes the copy of session s that of another one, and gives s a copy of its own.
+func ofAnother(t *testing.T, a *App) {
+	was := a.works.get("s")
+	a.works.change("other", func(w *work) { *w = was })
+	mine := folder(t, was.Folder, ".workmate", "mine")
+	a.works.change("s", func(w *work) { w.Dir, w.Copies = mine, nil })
+}
+
+// TestReadingInTheCopyOfAnotherSession: it goes by the same rules. A search from above a closed
+// place is refused, because the agent did not hear of that one.
+func TestReadingInTheCopyOfAnotherSession(t *testing.T) {
+	yes, no := [4]string{wire.Yes, wire.Yes, wire.Yes, wire.Yes}, [4]string{wire.No, wire.No, wire.No, wire.No}
+	asks, above := [4]string{wire.No, wire.No, wire.No, wire.Asks}, [4]string{wire.Yes, wire.No, wire.No, wire.Yes}
+	for _, how := range []string{"the folder", "a clone"} {
+		for _, all := range []bool{false, true} {
+			a, _, other := inACopy(t, how, all)
+			ofAnother(t, a)
+			for at, want := range map[string][4]string{
+				"": above, "sub": above, "x.txt": yes, "new": yes, "neverland": yes, "never/open": yes,
+				"never": no, "never/x.txt": no, "sub/never/x.txt": no, "asks": asks, "sub/asks/x.txt": asks,
+			} {
+				if got := readAnswers(a, filepath.Join(other, filepath.FromSlash(at))); got != want {
+					t.Errorf("%s, all goes on %v, %q: %q, want %q", how, all, at, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestASearchFromAboveAClosedPlace: a yes for a folder that asks opens it for a search too, but
+// not if there is a closed place in it.
+func TestASearchFromAboveAClosedPlace(t *testing.T) {
+	a, clone, own := inACopy(t, "the folder", true)
+	a.keep(func(c *Config) {
+		f := *rights.Find(c.Folders, filepath.Join(clone, "never"))
+		f.Path = filepath.Join(clone, "asks", "never")
+		c.Folders = append(c.Folders, f)
+	})
+	a.works.change("s", func(w *work) {
+		w.Allow = []string{"c " + kinds.Folder + filepath.Join(clone, "asks"), "c " + kinds.Folder + filepath.Join(clone, "sub", "asks")}
+	})
+	for _, root := range []string{clone, own} {
+		made(t, root, "asks", "never", "x.txt")
+		for at, want := range map[string][4]string{
+			"asks": {wire.Yes, wire.No, wire.No, wire.Yes}, "asks/x.txt": {wire.Yes, wire.Yes, wire.Yes, wire.Yes},
+			"asks/never": {wire.No, wire.No, wire.No, wire.No}, "sub/asks": {wire.Yes, wire.Yes, wire.Yes, wire.Yes},
+		} {
+			if got := readAnswers(a, filepath.Join(root, filepath.FromSlash(at))); got != want {
+				t.Errorf("%s in %s: %q, want %q", at, root, got, want)
+			}
+		}
+	}
+}
+
+// TestChangesAndCommandsInACopy: who may work in a folder counts for its place in the copy, for
+// changing files and for a command that names it. Other rules of it are not about a copy.
+func TestChangesAndCommandsInACopy(t *testing.T) {
+	for _, how := range []string{"the folder", "a clone", "a clone around it"} {
+		for _, all := range []bool{false, true} {
+			for _, mine := range []bool{true, false} {
+				if !mine && how == "a clone around it" {
+					continue // the folder around it asks there
+				}
+				a, clone, dir := inACopy(t, how, all)
+				a.keep(func(c *Config) { // as files there are only read
+					f := rights.Find(c.Folders, filepath.Join(clone, "never", "open"))
+					r := f.Who["c"]
+					r.Write = wire.No
+					f.Who["c"] = r
+				})
+				if !mine {
+					ofAnother(t, a)
+				}
+				change := func(at string) string {
+					return a.decide("s", agent.Action{What: wire.Write, Paths: []string{filepath.Join(dir, filepath.FromSlash(at))}})
+				}
+				run := func(at string) agent.Action {
+					return agent.Action{What: wire.Run, Command: "cat '" + slash(dir, at) + "'"}
+				}
+				free, goes := wire.Asks, wire.Asks // what a place without rules gets
+				if all {
+					goes = wire.Yes
+				}
+				if all || mine {
+					free = wire.Yes
+				}
+				check := func(what string, want map[string][2]string) {
+					t.Helper()
+					for at, x := range want {
+						if got := [2]string{change(at), a.decide("s", run(at))}; got != x {
+							t.Errorf("%s, all goes on %v, its own %v, %s%s: %q, want %q", how, all, mine, at, what, got, x)
+						}
+					}
+				}
+				never, asks, open := [2]string{wire.No, wire.No}, [2]string{wire.Asks, wire.Asks}, [2]string{free, goes}
+				check("", map[string][2]string{
+					"never/x.txt": never, "never/new.txt": never, "sub/never/x.txt": never, "asks/x.txt": asks, "sub/asks/x.txt": asks,
+					"x.txt": open, "sub/x.txt": open, "new/x.txt": open, "neverland/x.txt": open, "never/open/x.txt": open,
+				})
+				if why := a.why("s", agent.Action{What: wire.Write, Paths: []string{filepath.Join(dir, "asks", "x.txt")}}); !strings.Contains(why, filepath.Join(clone, "asks")) {
+					t.Errorf("%s: the question says %q", how, why)
+				}
+				if got := a.decide("s", agent.Action{What: wire.Run, Command: "cd '" + slash(dir, "never") + "' && ls"}); got != wire.No {
+					t.Errorf("%s: a command that goes there: %s", how, got)
+				}
+				if all { // a yes for the folder, for the session
+					later := a.kindsOf("s", run("asks/x.txt"))
+					if !slices.Equal(later, []string{kinds.Folder + filepath.Join(clone, "asks")}) {
+						t.Errorf("%s: what can be approved is %q", how, later)
+					}
+					a.works.change("s", func(w *work) { w.Allow = []string{"c " + later[0]} })
+					check(", after a yes", map[string][2]string{"asks/x.txt": open, "sub/asks/x.txt": asks, "never/x.txt": never})
+				} else if mine { // a yes for the kind of command is not one for the folder
+					ks := a.kindsOf("s", run("x.txt"))
+					if len(ks) == 0 {
+						t.Fatal("this command has no kind")
+					}
+					a.works.change("s", func(w *work) { w.Allow = []string{"c " + ks[0], "c " + kinds.Write} })
+					check(", with a yes for the kind", map[string][2]string{"x.txt": {wire.Yes, wire.Yes}, "asks/x.txt": asks, "never/x.txt": never})
+				}
+			}
 		}
 	}
 }
