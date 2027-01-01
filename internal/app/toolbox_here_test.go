@@ -522,8 +522,7 @@ func TestAnotherChangeHereIsNoYesToTheRest(t *testing.T) {
 	}
 
 	// A folder that only the laptop has waits as soon as this computer gets it too.
-	music := filepath.Join(o.t.TempDir(), "music")
-	ok(t, os.MkdirAll(music, 0o700))
+	music := newFolder(o.t, "music")
 	ok(t, o.app.LinkFolder(music))
 	eventually(t, "the server knows that folder", func() bool {
 		return strings.Contains(string(p.page().Places), `"music"`)
@@ -533,8 +532,7 @@ func TestAnotherChangeHereIsNoYesToTheRest(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	renames("Notes")
-	own := filepath.Join(t.TempDir(), "music")
-	ok(t, os.MkdirAll(own, 0o700))
+	own := newFolder(t, "music")
 	ok(t, p.app.LinkFolder(own))
 	if got := p.isHere(); got.Is != toolbox.IsMore || !slices.Equal(got.Folders, []string{"music"}) {
 		t.Errorf("another name is a yes for a folder that was not here: %+v", got)
@@ -564,8 +562,7 @@ func TestAnotherChangeHereIsNoYesToTheRest(t *testing.T) {
 func TestAYesForAToolIsNoneForAFolderOfAPhone(t *testing.T) {
 	p := newPresses(t)
 	v, _ := p.adds("Notes")
-	own := filepath.Join(t.TempDir(), "music")
-	ok(t, os.MkdirAll(own, 0o700))
+	own := newFolder(t, "music")
 	ok(t, p.app.LinkFolder(own))
 	ok(t, p.app.keep(func(c *Config) { c.madeByPhone(own, true) }))
 	r := shownAs(v)

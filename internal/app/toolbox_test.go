@@ -85,6 +85,15 @@ func newTooled(t *testing.T) *tooled {
 	return x
 }
 
+// newFolder makes one under the path that Workmate keeps when it is linked. Windows can give a short
+// name of it.
+func newFolder(t *testing.T, name string) string {
+	t.Helper()
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	ok(t, err)
+	return folder(t, top, name)
+}
+
 func (x *tooled) leaks(where string, what any) {
 	b, _ := json.Marshal(what)
 	for _, v := range x.made.Values() {

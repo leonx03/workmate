@@ -2,8 +2,6 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -64,8 +62,7 @@ func parts(v toolbox.View, photos string) map[string]part {
 func TestWhatAYesCovers(t *testing.T) {
 	p := newPresses(t)
 	v, _ := p.adds("Notes")
-	photos := filepath.Join(t.TempDir(), "photos")
-	ok(t, os.MkdirAll(photos, 0o700))
+	photos := newFolder(t, "photos")
 	ok(t, p.app.LinkFolder(photos))
 	for _, f := range []string{p.work, photos} {
 		ok(t, p.app.Change("me", true, false, wire.Change{Folder: f, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: f, What: wire.Sandbox, To: wire.Yes}, wire.Change{Folder: f, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: f, Account: "d", What: wire.Who, To: wire.Yes}))
@@ -212,10 +209,7 @@ func TestAYesForAFolderIsNoneForOneThatIsNotHere(t *testing.T) {
 	for _, first := range []bool{false, true} { // also if it was the person here who chose it
 		p := newPresses(t)
 		v, _ := p.adds("Notes")
-		photos, music := filepath.Join(t.TempDir(), "photos"), filepath.Join(t.TempDir(), "music")
-		for _, f := range []string{photos, music} {
-			ok(t, os.MkdirAll(f, 0o700))
-		}
+		photos, music := newFolder(t, "photos"), newFolder(t, "music")
 		ok(t, p.app.LinkFolder(photos))
 		if !first {
 			p.laptop().sets(func(r *toolbox.Rules) { r.Folders = append(r.Folders, "music") })
