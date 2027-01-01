@@ -452,3 +452,54 @@ func TestAPhoneAndAPrivateThread(t *testing.T) {
 	ok(t, p.app.ends.book.Put(id, privateOver))
 	p.ends()
 }
+
+// Another computer gives the tool to a folder or a model that this computer said no yes for. That waits for a
+// person in the window here, and a phone does not get past it, also not for one session.
+func TestAPhoneAndWhatWaitsForThisComputer(t *testing.T) {
+	for name, x := range map[string]struct {
+		before     func(*toolbox.Rules)
+		off, waits toolbox.Reason
+	}{
+		"a folder": {noFolder, toolbox.NotFolder, toolbox.HereFolder},
+		"a model":  {func(r *toolbox.Rules) { r.Who = []toolbox.Who{} }, toolbox.NotWho, toolbox.HereWho},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newCards(t)
+			var all toolbox.Rules
+			v := p.offers("Notes", func(r *toolbox.Rules) { all = *r; x.before(r) })
+			p.starts("c", "think (waits)")
+			eventually(t, "a phone can turn it on", func() bool { return p.line().Phone })
+			if s := p.line().Stops; !slices.Equal(s, []toolbox.Reason{x.off}) {
+				t.Fatal(s)
+			}
+			got := p.wants("Notes", "")
+			ev := p.asked(1)
+			p.laptop().sets(func(r *toolbox.Rules) { r.Folders, r.Who = all.Folders, all.Who })
+			eventually(t, "it waits here", func() bool { return slices.Equal(p.line().Stops, []toolbox.Reason{x.waits}) })
+			if p.line().Phone {
+				t.Error("the line says that a phone can turn it on")
+			}
+			if code, text := p.phones(true); code != 403 || !strings.Contains(text, "window") {
+				t.Errorf("a phone turned it on: %d %s", code, text)
+			}
+			p.orders(wire.ToolWord{Do: wire.ToolOn, Tool: v.ID, Seen: p.line().Seq, Stops: []string{string(x.waits)}})
+			c := p.card(ev)
+			if c.Phone {
+				t.Errorf("the card: %+v", c)
+			}
+			if code, _ := p.answersThere(ev, c.Sum, cardJust); code < 400 {
+				t.Error("a phone said yes to the card:", code)
+			}
+			p.orders(wire.ToolWord{Do: wire.ToolYes, Ask: ev.ID, Sum: c.Sum, How: cardJust})
+			if now, is := p.only(v.ID); is || p.atHand(unchanged) != 0 {
+				t.Errorf("it is on: %+v", now)
+			}
+			if code, text := p.answers(ev, cardJust); code != 200 || p.atHand(unchanged) != 1 {
+				t.Error("a person in the window:", code, text)
+			}
+			if r := p.hears(got); !r.OK {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}

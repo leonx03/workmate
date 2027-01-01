@@ -15,7 +15,8 @@ var (
 )
 
 // ByPhone says whether a phone can take a reason away for one session. That the tool is off on a computer, has
-// no yes there or is only for the sandbox is none of those: that is for the window there.
+// no yes there or is only for the sandbox is none of those: that is for the window there. HereFolder and HereWho
+// are only for a phone where the server has that folder or model off too, see Half.PhoneMay.
 func (r Reason) ByPhone() bool {
 	return slices.Contains([]Reason{NotFolder, NotWho, NotGiven, NotNow, HereFolder, HereWho}, r)
 }
@@ -40,13 +41,19 @@ func (b *Box) SwitchForPhone(id string, by By, s Session, over []Reason) error {
 	return b.choose(id, by, s, true, over, true)
 }
 
-// PhoneMay is that for the half of a computer. It is also no for what waits for Use here, and with no action
-// that the yes of this computer has.
+// PhoneMay is that for the half of a computer. It is also no for what waits for a person in the window there:
+// a folder, or an account with a model, that the server has on and the yes of this computer does not. What is
+// off at the server too can go on for one session. And it is no with no action that the yes here has.
 func (h Half) PhoneMay(v View, s Session) bool {
 	h = Half{All: h.All, Tools: h.Tools, Made: h.Made, Names: h.Names, Accounts: h.Accounts} // without what was chosen for the session
 	place, on := Nearest(s.Folder, v.Folders, v.Not)
-	if _, waits := h.made(place, v.ID, v.Since); on && waits || slices.ContainsFunc(h.Stops(v, s), notByPhone) {
+	if _, waits := h.made(place, v.ID, v.Since); on && waits {
 		return false
+	}
+	for _, r := range h.Stops(v, s) {
+		if !r.ByPhone() || r == HereFolder && on || r == HereWho && Has(v.Who, s.Kind, s.Account, s.Model) {
+			return false
+		}
 	}
 	uses, all, _ := h.holds(v.ID, v.At, v.Since, v.Folders, v.Not, s)
 	return v.anyOf(uses, all)

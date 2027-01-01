@@ -3,6 +3,8 @@ package toolbox
 import (
 	"errors"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"testing"
 )
@@ -312,4 +314,103 @@ func cmpChoice(c Choice) Choice {
 		return Off
 	}
 	return c
+}
+
+// Every reason of a server and of a computer, and whether a phone takes it away for one session. What is off
+// at the server, and is no more than off here, it can. What is on there and not here waits for a person in
+// the window, and a phone never gets past that, neither in the line and the card nor with a yes.
+func TestEachReasonOnAPhone(t *testing.T) {
+	type is = func(h *Half, v *View, s *Session)
+	yes := func(h *Half, v *View, change func(*Yes)) {
+		y := h.Tools[v.ID]
+		change(&y)
+		h.Tools = map[string]Yes{v.ID: y}
+	}
+	both := func(all ...is) is {
+		return func(h *Half, v *View, s *Session) {
+			for _, f := range all {
+				f(h, v, s)
+			}
+		}
+	}
+	other := func(_ *Half, _ *View, s *Session) { s.Folder = "home" }
+	model := func(_ *Half, _ *View, s *Session) { s.Model = "small" }
+	direct := func(_ *Half, _ *View, s *Session) { s.Sandbox = false }
+	folderOn := func(_ *Half, v *View, _ *Session) { v.Folders = []string{"work", "home"} }
+	modelOn := func(_ *Half, v *View, _ *Session) { v.Who = []Who{{"claude", "Work", []string{"big", "small"}}} }
+	shut := func(h *Half, v *View, _ *Session) {
+		yes(h, v, func(y *Yes) { y.Not = []string{"work/bank", "work/shop"} })
+	}
+	off := func(h *Half, v *View, s *Session) {
+		h.Sessions = map[string]map[string]Only{s.ID: {v.ID: {Off: true}}}
+	}
+	seen := map[Reason]bool{}
+	for name, x := range map[string]struct {
+		is    is
+		stops []Reason
+		phone bool
+	}{
+		"the folder is off":                       {other, []Reason{HereFolder}, true},
+		"the folder waits":                        {both(other, folderOn), []Reason{HereFolder}, false},
+		"a folder in it waits":                    {both(func(_ *Half, _ *View, s *Session) { s.Folder = "home/deep" }, folderOn), []Reason{HereFolder}, false},
+		"a folder that is on there and shut here": {shut, []Reason{HereFolder}, false},
+		"the model is off":                        {model, []Reason{HereWho}, true},
+		"the model waits":                         {both(model, modelOn), []Reason{HereWho}, false},
+		"both are off":                            {both(other, model), []Reason{HereFolder, HereWho}, true},
+		"the folder is off and the model waits":   {both(other, model, modelOn), []Reason{HereFolder, HereWho}, false},
+		"the folder waits and the model is off":   {both(other, model, folderOn), []Reason{HereFolder, HereWho}, false},
+		"the folder waits, and it is off for it":  {both(other, folderOn, off), []Reason{NotNow}, false},
+		"the model waits, and it is off for it":   {both(model, modelOn, off), []Reason{NotNow}, false},
+		"only off for the session":                {off, []Reason{NotNow}, true},
+		"no yes":                                  {func(h *Half, _ *View, _ *Session) { h.Tools = nil }, []Reason{HereAll}, false},
+		"no yes, in a folder that is off":         {both(other, func(h *Half, _ *View, _ *Session) { h.Tools = nil }), []Reason{HereAll}, false},
+		"directly":                                {direct, []Reason{HerePlace}, false},
+		"directly, in a folder that is off":       {both(direct, other), []Reason{HereFolder, HerePlace}, false},
+		"directly, where the server has it on":    {both(direct, func(_ *Half, v *View, _ *Session) { v.Direct = []string{"pc"} }), []Reason{HerePlace}, false},
+		"no action that is on":                    {func(h *Half, v *View, _ *Session) { yes(h, v, func(y *Yes) { y.Uses = nil }) }, []Reason{HereOn}, false},
+		"no action, in a folder that is off":      {both(other, func(h *Half, v *View, _ *Session) { yes(h, v, func(y *Yes) { y.Uses = nil }) }), []Reason{HereFolder}, false},
+		"a name that had the tool": {func(h *Half, v *View, _ *Session) {
+			h.Made = map[string]map[string]int{"work/shop": {v.ID: -1, ByName: 1}}
+		}, []Reason{HereName}, false},
+		"the switch for all, in a folder that is on": {both(other, folderOn, func(h *Half, _ *View, _ *Session) { h.Tools, h.All = nil, true }), nil, true},
+	} {
+		h, v, _, s := halves()
+		h.Names, v.Actions = append(h.Names, "home"), slices.Clone(v.Actions)
+		x.is(&h, &v, &s)
+		why := h.Stops(v, s)
+		if !slices.Equal(why, x.stops) {
+			t.Errorf("%s: it is stopped by %v", name, why)
+		}
+		for _, r := range why {
+			seen[r] = true
+		}
+		if may := h.PhoneMay(v, s); may != x.phone {
+			t.Errorf("%s: the line and the card say %v", name, may)
+		}
+		now := h.Next(Act{Tool: v, Asker: &s, Only: OnHere, Phone: true}).Sessions[s.ID][v.ID]
+		if on := now.Uses["f"].known() && now.Uses["f"] != Off; on != x.phone {
+			t.Errorf("%s: a yes of a phone gives %+v", name, now)
+		}
+	}
+	for _, r := range []Reason{HereAll, HereFolder, HereWho, HerePlace, HereOn, HereName, NotNow} {
+		if !seen[r] {
+			t.Errorf("nothing here is stopped by %q", r)
+		}
+	}
+	// And those of the server, one by one. A new one is not for a phone until somebody chose that here.
+	can := []Reason{NotFolder, NotWho, NotGiven, NotNow, HereFolder, HereWho}
+	b, err := os.ReadFile("may.go")
+	c, err2 := os.ReadFile("switch.go")
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	all := regexp.MustCompile(`(?m)^\t\w+ +Reason = "([^"]+)"`).FindAllStringSubmatch(string(b)+string(c), -1)
+	if len(all) < 21 {
+		t.Fatalf("only %d reasons", len(all))
+	}
+	for _, m := range all {
+		if r := Reason(m[1]); r.ByPhone() != slices.Contains(can, r) {
+			t.Errorf("%q: a phone takes it away: %v", r, r.ByPhone())
+		}
+	}
 }
