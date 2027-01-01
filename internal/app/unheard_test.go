@@ -132,6 +132,8 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 				list := takes[:1]
 				if all {
 					list = takes
+				} else {
+					shiftTurn = 2 * inTime // what waits has to go on here, and a message gives up after this
 				}
 				x := newRenaming(t)
 				x.less = true
@@ -240,7 +242,21 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 				// Now it comes through.
 				over.Store(true)
 				l.set(false, false, false)
-				eventually(t, "it is over", func() bool { x.approveAll(); return x.app.moves.heldAt(top) == nil })
+				cut := func() (n int64) {
+					if c := x.app.Config().Cut; c != nil {
+						n = *c
+					}
+					return n
+				}
+				// Each right that comes in is written down before the next one, so the time counts anew
+				// with each: on a slow disk all of them take longer than one of these waits.
+				for end, knew := time.Now().Add(inTime), cut(); x.app.moves.heldAt(top) != nil; time.Sleep(10 * time.Millisecond) {
+					if x.approveAll(); cut() > knew {
+						end, knew = time.Now().Add(inTime), cut()
+					} else if time.Now().After(end) {
+						t.Fatalf("waited in vain: it is over, and the last that came in is %d: %v", knew, x.app.moves.heldAt(top))
+					}
+				}
 				r := rights.Find(x.app.Config().Folders, top)
 				for _, k := range list {
 					if r == nil || !k.counts(*r) {
