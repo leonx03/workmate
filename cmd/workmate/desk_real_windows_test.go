@@ -26,19 +26,16 @@ func TestRealDesk(t *testing.T) {
 		t.Skip("it uses the real mouse and keyboard, which it only does with WORKMATE_TEST_INSTALL=1 on a computer that is thrown away")
 	}
 	c := newComputer(t)
+	c.given(t)
 	// A name of its own, beside the installs of the other test.
-	program, editor, model := filepath.Join(c.user, "app", programFile), filepath.Join(c.user, "Check Editor.exe"), filepath.Join(c.user, "fake-model.exe")
+	program, editor := filepath.Join(c.user, "app", programFile), filepath.Join(c.user, "Check Editor.exe")
 	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	copies(t, program, filepath.Join(c.built, programFile))
-	for to, from := range map[string]string{editor: "./testdata/editor", model: "../fake-model"} {
-		if out, err := exec.Command("go", "build", "-ldflags=-H windowsgui", "-o", to, from).CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v %s", from, err, out)
-		}
-	}
+	compiles(t, editor, "./testdata/editor")
 	work := filepath.Join(c.user, "work")
-	at := freeAddr(t)
+	at := c.model(t, work)
 	set, err := json.Marshal(map[string]any{"home": "here", "name": "check", "mode": "auto", "chosen": true, "direct": true, "asking": true, "desk": true,
 		"accounts": []any{map[string]any{"id": "own", "name": "Made up", "kind": "own", "dir": filepath.Join(c.user, "agent"), "url": "http://" + at,
 			"sees": []string{"own-model"}, "aims": []any{map[string]any{"model": "own-model", "way": "scale", "hits": 24, "of": 24}}}},
@@ -46,39 +43,15 @@ func TestRealDesk(t *testing.T) {
 	if err := errors.Join(err, os.MkdirAll(work, 0o700), os.MkdirAll(c.data, 0o700), os.WriteFile(filepath.Join(c.data, "config.json"), set, 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	c.env = append(c.env, "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-	c.start(t, model, "-addr", at, "-dir", work, "-keep", "60")
-	c.until(t, "the made-up model answers", func() bool {
-		x, err := net.Dial("tcp", at)
-		if err == nil {
-			x.Close()
-		}
-		return err == nil
-	})
 	c.start(t, editor)
 	c.until(t, "the editor is open", func() bool { return c.typed() == "Text:" })
 	c.start(t, program)
 
-	// has and hasNo go by the window. The field for a message is near the end of each page here, so
-	// with it the page is there as a whole.
-	has := func(name string) func([]string) bool {
-		return func(now []string) bool { return slices.Contains(now, name) }
-	}
+	// The field for a message is near the end of each page here, so with it the page is there as a whole.
 	hasNo := func(name string) func([]string) bool {
 		return func(now []string) bool { return slices.Contains(now, "Message") && !slices.Contains(now, name) }
 	}
-	c.leads(t, "the form of a new session", has("Choose a model ▾"), func([]string) string { return "New session" })
-	c.leads(t, "the model is chosen", has("own-model ▾"), func(now []string) string {
-		switch {
-		case slices.Contains(now, "own-model"):
-			return "own-model"
-		case slices.Contains(now, "Choose a model ▾"):
-			return "Choose a model ▾"
-		case slices.Contains(now, "Choose a model"): // the list itself, open from before the model answered
-			return "Close"
-		}
-		return ""
-	})
+	c.newSession(t)
 	steps := []any{map[string]any{"do": "type", "text": "one"}, map[string]any{"do": "key", "keys": []string{"enter"}}, map[string]any{"do": "type", "text": "two"}}
 	for range 4 { // so that there is time to look at the memory
 		steps = append(steps, map[string]any{"do": "wait", "seconds": 5})
@@ -102,6 +75,52 @@ func TestRealDesk(t *testing.T) {
 	}
 	c.memory(t, "after it")
 	t.Log("✓ Enter waits for a yes in the window of Workmate, and happens once after it")
+}
+
+// has goes by the window.
+func has(name string) func([]string) bool {
+	return func(now []string) bool { return slices.Contains(now, name) }
+}
+
+func compiles(t *testing.T, to, from string) {
+	t.Helper()
+	if out, err := exec.Command("go", "build", "-ldflags=-H windowsgui", "-o", to, from).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v %s", from, err, out)
+	}
+}
+
+// model starts a made-up model for the work in this folder, and gives its address.
+func (c *computer) model(t *testing.T, work string) string {
+	t.Helper()
+	program, at := filepath.Join(c.user, "fake-model.exe"), freeAddr(t)
+	compiles(t, program, "../fake-model")
+	c.env = append(c.env, "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	c.start(t, program, "-addr", at, "-dir", work, "-keep", "60")
+	c.until(t, "the made-up model answers", func() bool {
+		x, err := net.Dial("tcp", at)
+		if err == nil {
+			x.Close()
+		}
+		return err == nil
+	})
+	return at
+}
+
+// newSession opens the form and chooses the made-up model in it.
+func (c *computer) newSession(t *testing.T) {
+	t.Helper()
+	c.leads(t, "the form of a new session", has("Choose a model ▾"), func([]string) string { return "New session" })
+	c.leads(t, "the model is chosen", has("own-model ▾"), func(now []string) string {
+		switch {
+		case slices.Contains(now, "own-model"):
+			return "own-model"
+		case slices.Contains(now, "Choose a model ▾"):
+			return "Choose a model ▾"
+		case slices.Contains(now, "Choose a model"): // the list itself, open from before the model answered
+			return "Close"
+		}
+		return ""
+	})
 }
 
 func freeAddr(t *testing.T) string {

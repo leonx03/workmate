@@ -38,6 +38,7 @@ func TestRealInstall(t *testing.T) {
 		t.Skip("it installs Workmate for real, which it only does with WORKMATE_TEST_INSTALL=1 on a computer that is thrown away")
 	}
 	c := newComputer(t)
+	c.given(t)
 	download := filepath.Join(c.user, "Downloads", "workmate (1).exe") // as a second download is called
 	copies(t, download, filepath.Join(c.built, programFile))
 	// Even the real helper does not come along from there: nobody chose to open it.
@@ -399,10 +400,6 @@ func newComputer(t *testing.T) *computer {
 	if real.Open() || real.Has(uninstallKey) || real.Has(appPathsKey) {
 		t.Fatal("this computer has a Workmate already, so nothing is tried here")
 	}
-	built, next := os.Getenv("WORKMATE_TEST_BUILT"), os.Getenv("WORKMATE_TEST_NEXT")
-	if built == "" || next == "" {
-		t.Fatal("WORKMATE_TEST_BUILT and WORKMATE_TEST_NEXT have to say where the programs are")
-	}
 	user, err := os.MkdirTemp("", "user")
 	if err != nil {
 		t.Fatal(err)
@@ -412,14 +409,17 @@ func newComputer(t *testing.T) *computer {
 	}
 	local, roaming := filepath.Join(user, "AppData", "Local"), filepath.Join(user, "AppData", "Roaming")
 	c := &computer{user: user, data: filepath.Join(roaming, "workmate"), program: filepath.Join(local, "Programs", "Workmate", programFile),
-		menu: filepath.Join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Workmate.lnk"), built: built, next: next}
+		menu: filepath.Join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Workmate.lnk")}
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); !strings.HasPrefix(name, "WORKMATE_") {
 			c.env = append(c.env, kv)
 		}
 	}
 	// The last one of a name counts.
-	c.env = append(c.env, "USERPROFILE="+user, "LOCALAPPDATA="+local, "APPDATA="+roaming, "TEMP="+filepath.Join(local, "Temp"), "TMP="+filepath.Join(local, "Temp"))
+	c.env = append(c.env, "USERPROFILE="+user, "LOCALAPPDATA="+local, "APPDATA="+roaming, "TEMP="+filepath.Join(local, "Temp"), "TMP="+filepath.Join(local, "Temp"),
+		// A program that people get looks for releases at GitHub, some minutes after its start. Not
+		// from a test: what goes beyond this computer ends here.
+		"HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
 	for _, dir := range []string{filepath.Join(local, "Temp"), roaming, filepath.Join(user, "Downloads")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -438,6 +438,14 @@ func newComputer(t *testing.T) *computer {
 	t.Cleanup(func() { c.person.Close() })
 	c.startReader(t)
 	return c
+}
+
+// given takes the programs that were built before the test.
+func (c *computer) given(t *testing.T) {
+	t.Helper()
+	if c.built, c.next = os.Getenv("WORKMATE_TEST_BUILT"), os.Getenv("WORKMATE_TEST_NEXT"); c.built == "" || c.next == "" {
+		t.Fatal("WORKMATE_TEST_BUILT and WORKMATE_TEST_NEXT have to say where the programs are")
+	}
 }
 
 // person gives the rights of somebody who opens a program: those of an administrator are
