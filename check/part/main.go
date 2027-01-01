@@ -35,6 +35,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/leonx03/workmate/internal/filetest"
 )
 
 // test is one test of one package.
@@ -65,11 +67,11 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "part")
+	dir, done, err := filetest.Folder()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer done()
 	programs, err := build(dir)
 	if err != nil {
 		return err
