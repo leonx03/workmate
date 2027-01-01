@@ -6157,6 +6157,15 @@ const states = {
   'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
+  // A press before the page listens would do nothing, without a word. So until then these two cannot be pressed.
+  'buttons-wait-for-the-page': {act: async p => {
+    const early = await p.context().newPage(); await early.setContent(page.slice(0, page.lastIndexOf('<script>')));
+    for (const [id, name] of [['new', 'New session'], ['set', 'Settings']]) {
+      if (!await early.locator('#' + id).isDisabled()) throw new Error(`${name} can be pressed before the page listens`);
+      if (await p.locator('#' + id).isDisabled()) throw new Error(`${name} cannot be pressed when the page is there`);
+    }
+    await early.close(); await p.locator('#set').click(); await p.getByRole('heading', {name: 'Settings', exact: true}).waitFor();
+  }},
   // Only these models: the card, the block, and how a choice went. The card goes by the rights
   // that the computer tells, so a choice that was only sent never makes a folder look closed.
   'only-models-every': {at: 'settings', both: true, data: forModels(), act: async p => { await openCard(p); await hasText(shopCard(p).locator('.which'), ['Every model', 'Of the accounts below']); if (await shopCard(p).getByRole('button', {name: 'Every model', exact: true}).count()) throw new Error('it can go back to what it has'); await showCard(p) }},
