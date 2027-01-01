@@ -629,24 +629,34 @@ func (c *computer) press(t *testing.T, button string) {
 
 // leads presses its way to what the window has to show. A press can be lost: the page draws a form
 // again for each piece of news until somebody is in it, and then the button that the reader saw is not
-// there any more. So it looks each time, and presses the first one of the buttons that is there for
-// as long as the window does not show it. names are all that it has, never a part.
-func (c *computer) leads(t *testing.T, to string, there func(names []string) bool, buttons ...string) {
+// there any more. So it looks each time, and presses what next gives for as long as the window does
+// not show it. Both get all names that the window has, never a part. It gives what it pressed.
+func (c *computer) leads(t *testing.T, to string, there func(names []string) bool, next func(names []string) string) []string {
 	t.Helper()
 	var did []string
 	c.until(t, to, func() bool {
-		if now := c.reads(""); !partly(now) && there(now) {
+		now := c.reads("")
+		if partly(now) {
+			return false
+		}
+		if there(now) {
 			return true
 		}
-		for _, b := range buttons {
-			if slices.Contains(c.reads(b), pressed) {
-				did = append(did, b)
-				break
-			}
+		if b := next(now); b != "" && slices.Contains(c.reads(b), pressed) {
+			did = append(did, b)
 		}
 		return false
 	})
 	t.Logf("%s, after the presses %q", to, did)
+	return did
+}
+
+// once is leads for a button that has to work at the first press.
+func (c *computer) once(t *testing.T, to string, there func(names []string) bool, button string) {
+	t.Helper()
+	if did := c.leads(t, to, there, func([]string) string { return button }); len(did) != 1 {
+		t.Fatalf("%s: %q was pressed %d times, and not once", to, button, len(did))
+	}
 }
 
 func (c *computer) fills(t *testing.T, field, text string) {

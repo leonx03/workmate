@@ -67,9 +67,18 @@ func TestRealDesk(t *testing.T) {
 	hasNo := func(name string) func([]string) bool {
 		return func(now []string) bool { return slices.Contains(now, "Message") && !slices.Contains(now, name) }
 	}
-	c.leads(t, "the form of a new session", has("Choose a model ▾"), "New session")
-	// The list can be open from before the model answered. Then it is closed, and opened again.
-	c.leads(t, "the model is chosen", has("own-model ▾"), "own-model", "Choose a model ▾", "Close")
+	c.leads(t, "the form of a new session", has("Choose a model ▾"), func([]string) string { return "New session" })
+	c.leads(t, "the model is chosen", has("own-model ▾"), func(now []string) string {
+		switch {
+		case slices.Contains(now, "own-model"):
+			return "own-model"
+		case slices.Contains(now, "Choose a model ▾"):
+			return "Choose a model ▾"
+		case slices.Contains(now, "Choose a model"): // the list itself, open from before the model answered
+			return "Close"
+		}
+		return ""
+	})
 	steps := []any{map[string]any{"do": "type", "text": "one"}, map[string]any{"do": "key", "keys": []string{"enter"}}, map[string]any{"do": "type", "text": "two"}}
 	for range 4 { // so that there is time to look at the memory
 		steps = append(steps, map[string]any{"do": "wait", "seconds": 5})
@@ -77,17 +86,17 @@ func TestRealDesk(t *testing.T) {
 	act, _ := json.Marshal(map[string]any{"do": "act", "steps": steps})
 	c.fills(t, "Message", `first: call: use_desktop {"do":"start","program":"Check Editor","task":"write two lines"} then: call: use_desktop `+string(act))
 	c.memory(t, "before a session")
-	c.leads(t, "the question for the desktop", has("Approve for 10 minutes"), "Start")
-	c.leads(t, "the card for Enter", has("Press Enter in Check Editor?"), "Approve for 10 minutes")
+	// From here on each press counts for something, so each has to work at once.
+	c.once(t, "the question for the desktop", has("Approve for 10 minutes"), "Start")
+	c.once(t, "the card for Enter", has("Press Enter in Check Editor?"), "Approve for 10 minutes")
 	c.memory(t, "while a step waits for a yes")
 	if now := c.typed(); now != "Text:one" {
 		t.Fatalf("before the yes the editor has %q", now)
 	}
-	// Once the card is gone nothing presses again, so a yes that did nothing shows.
-	c.leads(t, "the card is gone after the yes", hasNo("Approve this step"), "Approve this step")
+	c.once(t, "the card is gone after the yes", hasNo("Approve this step"), "Approve this step")
 	c.until(t, "the step and the one after it are done", func() bool { return c.typed() == "Text:one\r\ntwo" })
 	c.memory(t, "while it works on the desktop")
-	c.leads(t, "the task is over", hasNo("Stop using the desktop"))
+	c.leads(t, "the task is over", hasNo("Stop using the desktop"), func([]string) string { return "" })
 	if now := c.typed(); now != "Text:one\r\ntwo" {
 		t.Errorf("at the end the editor has %q", now)
 	}
