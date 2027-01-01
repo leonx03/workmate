@@ -18,6 +18,7 @@ import (
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
 )
 
 // Where the sessions, notes and shared files of this app are: Config.Home.
@@ -372,12 +373,35 @@ func (a *App) toServer(name string) error {
 const (
 	whyTaken = "Another Workmate uses the same data on this computer. Close that one. This one goes on by itself."
 	whyFull  = "The disk with the data of Workmate is full. Make room. Work that waits goes on by itself."
+
+	// Of a server elsewhere, and of the one in this app.
+	whyReadOnly     = "The disk of the server can only be read now." + restartThere
+	whyFails        = "The disk of the server gives errors." + restartThere
+	whyReadOnlyHere = "The disk with the data of Workmate can only be read now." + restartHere
+	whyFailsHere    = "The disk with the data of Workmate gives errors." + restartHere
+
+	restartThere = " Check whether the drive of its computer is full, and then start the system of the server again. Work that waits goes on by itself."
+	restartHere  = " Check whether the drive of this computer is full, and then start this computer again. Work that waits goes on by itself."
 )
 
-// full reports whether the server could not store something because its disk is full.
-func full(err error) bool {
+// ofDisk says what is wrong with the disk if the server could not store something because of
+// that, or nothing. The server says it with a status, also if it cannot write anything.
+func ofDisk(err error, here bool) string {
 	var status badStatus
-	return store.Full(err) || errors.As(err, &status) && status == http.StatusInsufficientStorage
+	errors.As(err, &status)
+	readOnly, fails := whyReadOnly, whyFails
+	if here {
+		readOnly, fails = whyReadOnlyHere, whyFailsHere
+	}
+	switch {
+	case store.ReadOnly(err), status == wire.StatusReadOnly:
+		return readOnly
+	case store.Full(err), status == http.StatusInsufficientStorage:
+		return whyFull
+	case store.Fails(err), status == wire.StatusDiskFails:
+		return fails
+	}
+	return ""
 }
 
 // causeHere is cause for the server inside this app.
@@ -385,12 +409,12 @@ func causeHere(err error) string {
 	var bad *server.Unreadable
 	var path *os.PathError
 	var status badStatus
-	name := ""
+	name, disk := "", ofDisk(err, true)
 	switch {
 	case errors.Is(err, store.ErrTaken):
 		return whyTaken
-	case full(err):
-		return whyFull
+	case disk != "":
+		return disk
 	case errors.As(err, &bad):
 		name = bad.Name
 	case errors.As(err, &path):

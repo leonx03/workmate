@@ -1403,7 +1403,7 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	if len(out) == 0 {
 		return nil, nil
 	}
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := OpenToWrite(s.path, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -2167,6 +2167,9 @@ func (s *Store) List() []wire.Session {
 
 // WriteFile replaces a file in one step, so a crash leaves the old or the new.
 func WriteFile(path string, data []byte) error {
+	if err := stands(path); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
 	if err != nil {
 		return err

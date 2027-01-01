@@ -363,6 +363,7 @@ func (s *Server) privateOf(raw string, c caller) (id store.PrivateID, st *store.
 
 // refusePrivate answers in fixed words. Nothing about it goes in the log.
 func refusePrivate(w http.ResponseWriter, err error) {
+	disk, code := ofDisk(err)
 	switch {
 	case errors.Is(err, errNoPrivate), errors.Is(err, errPrivateLost), errors.Is(err, errPrivateAway):
 		http.Error(w, errNoPrivate.Error(), http.StatusNotFound)
@@ -370,8 +371,8 @@ func refusePrivate(w http.ResponseWriter, err error) {
 		http.Error(w, errPrivateGone.Error(), http.StatusGone)
 	case errors.Is(err, store.ErrPrivateLarge):
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-	case store.Full(err):
-		http.Error(w, "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage)
+	case disk != "":
+		http.Error(w, disk, code)
 	default:
 		http.Error(w, errPrivateWait.Error(), http.StatusServiceUnavailable)
 	}

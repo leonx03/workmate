@@ -165,7 +165,7 @@ func (f *files) move(from, to string, stay *had) error {
 // write puts what is in a file on disk, or nothing of it.
 func (f *files) write(id string, from io.Reader) (int64, error) {
 	path := filepath.Join(f.dir, id)
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := store.OpenToWrite(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return 0, err
 	}

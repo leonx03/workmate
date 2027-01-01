@@ -716,7 +716,7 @@ func (s *Server) readNotice(w http.ResponseWriter, _ *http.Request, c caller) {
 	}
 	key, err := s.notices.public()
 	if err != nil {
-		fail(w, errStorage)
+		fail(w, err)
 		return
 	}
 	out := map[string]any{"key": base64.RawURLEncoding.EncodeToString(key)}
@@ -769,8 +769,7 @@ func (s *Server) askNotices(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.keys.mu.Unlock()
 	if err := s.notices.put(c.id, to, now); err != nil {
-		log.Printf("storage: %v", err)
-		fail(w, errStorage)
+		fail(w, err)
 		return
 	}
 	s.siftNotices() // it could have been removed just now
@@ -779,8 +778,7 @@ func (s *Server) askNotices(w http.ResponseWriter, r *http.Request, c caller) {
 
 func (s *Server) endNotices(w http.ResponseWriter, _ *http.Request, c caller) {
 	if err := s.notices.forget(c.id, ""); err != nil {
-		log.Printf("storage: %v", err)
-		fail(w, errStorage)
+		fail(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
