@@ -1,8 +1,9 @@
-// Make makes what goes in a draft of a release, for .github/workflows/release.yml:
+// Make makes what goes in a release, for .github/workflows/release.yml:
 //
-//	last TAGS          the newest release in a file with tags, or an empty line
+//	key                whether this version trusts the key of the workflow
 //	start ...          the list without its files, and the page at GitHub
-//	list ...           packs the programs and puts them in the list
+//	list ...           packs the programs, and makes the message that is signed
+//	prove ...          whether a signed list and the files beside it are right
 //	name NAME          whether that is the name of a release
 //	holds NAME FILE... whether these programs know that they are that release
 //
@@ -30,8 +31,8 @@ import (
 	"github.com/leonx03/workmate/internal/release"
 )
 
-// listFile is the list before the owner signed it. It is only in a draft: release.signed
-// takes its place.
+// listFile is the list without its files, from start to list. It is in no release:
+// release.signed has all of it.
 const listFile = "release.json"
 
 const (
@@ -65,12 +66,15 @@ func run(args []string, out io.Writer, now time.Time) error {
 		return errors.New("what to make?")
 	}
 	switch what, args := args[0], args[1:]; {
-	case what == "last" && len(args) == 1:
-		return last(args[0], out)
+	case what == "key" && len(args) == 0:
+		_, err := ours()
+		return err
 	case what == "start":
 		return start(args, out, now)
 	case what == "list":
 		return list(args)
+	case what == "prove":
+		return prove(args)
 	case what == "name" && len(args) == 1:
 		_, err := release.Number(args[0])
 		return err
@@ -85,30 +89,31 @@ func run(args []string, out io.Writer, now time.Time) error {
 	return fmt.Errorf("%q is not something to make", args)
 }
 
-func last(file string, out io.Writer) error {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return err
+// trusted are the keys of this version.
+var trusted = release.Trusted
+
+// ours are those keys, if the one of the workflow is among them.
+func ours() (release.Keys, error) {
+	const where = "internal/release/keys.go"
+	keys, err := trusted()
+	if err != nil && !errors.Is(err, release.ErrNoKey) {
+		return nil, fmt.Errorf("%s: %w", where, err)
 	}
-	newest, high := "", int64(0)
-	for _, tag := range strings.Fields(string(b)) {
-		if n, err := release.Number(tag); err == nil && n > high {
-			newest, high = tag, n
-		}
+	if keys[release.Workflow] == nil {
+		return nil, fmt.Errorf("there is no key %q in %s, so no app would take this release; workmate-release-key makes one", release.Workflow, where)
 	}
-	fmt.Fprintln(out, newest)
-	return nil
+	return keys, nil
 }
 
-// next is the name for a release of today, higher than the last one.
-func next(last string, now time.Time) (string, error) {
-	day := now.UTC().Format("2006.01.02")
-	if last == "" {
-		return day, nil
-	}
-	before, err := release.Number(last)
-	if err != nil {
-		return "", err
+// next is the name for a release of today, higher than the last one, and not one of the
+// tags: a release on a tag that is there already would be of the commit of that tag.
+func next(last string, tags []string, now time.Time) (string, error) {
+	day, before := now.UTC().Format("2006.01.02"), int64(0)
+	if last != "" {
+		var err error
+		if before, err = release.Number(last); err != nil {
+			return "", err
+		}
 	}
 	for nth := 1; nth < 100; nth++ {
 		name := day
@@ -117,7 +122,7 @@ func next(last string, now time.Time) (string, error) {
 		}
 		if n, err := release.Number(name); err != nil {
 			return "", err
-		} else if n > before {
+		} else if n > before && !slices.Contains(tags, name) {
 			return name, nil
 		}
 	}
@@ -183,10 +188,8 @@ func cut(s string) string {
 	return s
 }
 
-// trusted are the keys that a list of before has to be signed with.
-var trusted = release.Trusted
-
-// start says the version to GitHub, or nothing if nothing changed for people.
+// start says the version to GitHub, or nothing if nothing changed for people and no person
+// asked for a release.
 func start(args []string, out io.Writer, now time.Time) error {
 	f := flag.NewFlagSet("start", flag.ContinueOnError)
 	pullsFile := f.String("pulls", "", "the merged pull requests, from gh pr list")
@@ -195,6 +198,8 @@ func start(args []string, out io.Writer, now time.Time) error {
 	when := f.String("time", "", "the time of that commit")
 	before := f.String("last", "", "the last release, or empty")
 	signed := f.String("before", "", "release.signed of that one, if there is one")
+	tagsFile := f.String("tags", "", "all tags, which are names that are taken")
+	asked := f.Bool("asked", false, "a person asked for it, so also if nothing changed for people")
 	dir := f.String("out", "", "the folder for the list and the page")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -205,7 +210,11 @@ func start(args []string, out io.Writer, now time.Time) error {
 		return err
 	}
 	l.Time = at.UTC()
-	if l.Version, err = next(*before, now); err != nil {
+	tags, err := os.ReadFile(*tagsFile)
+	if err != nil {
+		return err
+	}
+	if l.Version, err = next(*before, strings.Fields(string(tags)), now); err != nil {
 		return err
 	}
 	if l.Number, err = release.Number(l.Version); err != nil {
@@ -224,7 +233,7 @@ func start(args []string, out io.Writer, now time.Time) error {
 		return err
 	}
 	n := news(l.Version, pulls, strings.Fields(string(commits)))
-	if len(n.New)+len(n.Fixed) == 0 {
+	if len(n.New)+len(n.Fixed) == 0 && !*asked {
 		fmt.Fprintln(os.Stderr, "nothing changed for people since the last release")
 		return nil
 	}
@@ -279,12 +288,13 @@ func content(b []byte) release.Content {
 	return release.Content{Size: int64(len(b)), Sum: hex.EncodeToString(sum[:])}
 }
 
-// list makes the files of a release, and the list with them in it.
+// list makes the files of a release, and the message to sign with the list of them in it.
 func list(args []string) error {
 	f := flag.NewFlagSet("list", flag.ContinueOnError)
 	from := f.String("start", "", "the folder that start made")
 	built := f.String("built", "", "the folder with the programs that were built")
 	dir := f.String("out", "", "the folder for the files of the release")
+	unsigned := f.String("unsigned", "", "the file for what has to be signed")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -328,7 +338,65 @@ func list(args []string) error {
 	if err := fit(&l); err != nil {
 		return err
 	}
-	return save(*dir, l)
+	if b, err = release.Unsigned(l); err != nil {
+		return err
+	}
+	return os.WriteFile(*unsigned, b, 0o644)
+}
+
+// prove looks at a signed list as an app does, with the keys of this version, and at each
+// file of it. There may be no other file beside them.
+func prove(args []string) error {
+	f := flag.NewFlagSet("prove", flag.ContinueOnError)
+	signed := f.String("signed", "", "release.signed")
+	dir := f.String("files", "", "the folder with the files of the release")
+	version := f.String("version", "", "the version that it has to be")
+	commit := f.String("commit", "", "the commit that it has to be of")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	keys, err := ours()
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(*signed)
+	if err != nil {
+		return err
+	}
+	// Only the key of the workflow: another one that apps trust did not sign here.
+	l, err := release.Open(b, release.Keys{release.Workflow: keys[release.Workflow]})
+	if err != nil {
+		return fmt.Errorf("the secret key at GitHub does not belong to the key %q in internal/release/keys.go, or the list is not right: %w", release.Workflow, err)
+	}
+	if l.Version != *version || l.Commit != *commit {
+		return fmt.Errorf("the list is of %s from %s, and has to be of %s from %s", l.Version, l.Commit, *version, *commit)
+	}
+	for _, x := range l.Files {
+		b, err := os.ReadFile(filepath.Join(*dir, x.Name))
+		if err != nil {
+			return err
+		}
+		if content(b) != x.Content {
+			return fmt.Errorf("%s is not what the list says", x.Name)
+		}
+		if x.Unpacked == nil {
+			continue
+		}
+		if b, err = packed.OpenTo(b, x.Unpacked.Size); err != nil {
+			return fmt.Errorf("%s does not open: %w", x.Name, err)
+		}
+		if content(b) != *x.Unpacked {
+			return fmt.Errorf("%s holds something else than the list says", x.Name)
+		}
+	}
+	all, err := os.ReadDir(*dir)
+	if err != nil {
+		return err
+	}
+	if len(all) != len(l.Files) { // no name is twice in a list
+		return fmt.Errorf("there are %d files, and %d in the list", len(all), len(l.Files))
+	}
+	return nil
 }
 
 // fit leaves out the oldest news until the list can be signed. The first line of the

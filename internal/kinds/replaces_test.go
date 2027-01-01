@@ -34,8 +34,8 @@ func TestReplacing(t *testing.T) {
 	}
 }
 
-// Only the owner starts the program that signs a release. It needs no words, so a command
-// that names it asks.
+// Only the owner starts the program that signs a release, and the one that makes the key for
+// the workflow. They need no words, so a command that names one asks.
 func TestReleasing(t *testing.T) {
 	both, unix, windows := []bool{false, true}, []bool{false}, []bool{true}
 	for _, x := range []struct {
@@ -47,12 +47,14 @@ func TestReleasing(t *testing.T) {
 			"workmate-release", "./bin/workmate-release", "workmate-release.exe", "ls; workmate-release", `"workmate-release"`, "Workmate-Release", "workmate-release -x",
 			"go run ./cmd/workmate-release", "go run -race ./cmd/workmate-release", "cmd/workmate-release/workmate-release", "cd cmd/workmate-release; ./workmate-release",
 			"go build ./cmd/workmate-release; ./workmate-release", "workmate-server update status; workmate-release",
+			"workmate-release-key", "./bin/workmate-release-key -replace", "workmate-release-key.exe", "Workmate-Release-Key", "go run ./cmd/workmate-release-key", "go run ./cmd/workmate-release-key -replace",
+			"cd cmd/workmate-release-key; ./workmate-release-key", "go build ./cmd/workmate-release-key; ./workmate-release-key",
 		}},
 		{true, unix, []string{
 			`bash -c "workmate-release"`, "sudo workmate-release", "nohup workmate-release &", "echo x | workmate-release", "git commit -m x && workmate-release",
 			`"/opt/my apps/workmate-release"`, "x=workmate-release; $x", "workmate-release\n",
 		}},
-		{true, windows, []string{`& "C:\My Apps\workmate-release.exe"`, `.\workmate-release.exe`}},
+		{true, windows, []string{`& "C:\My Apps\workmate-release.exe"`, `.\workmate-release.exe`, `go run .\cmd\workmate-release-key`}},
 		{false, both, []string{"ssh box workmate-release", `cmd\workmate-release.exe`, "ls bin/workmate-release", "cp bin/workmate-release x"}},
 		{false, unix, []string{"cat ~/.config/workmate-release/main.key", "ln -s bin/workmate-release x && ./x"}},
 		{false, windows, []string{"Start-Process workmate-release", `Get-Content $env:APPDATA\workmate-release\main.key`, `explorer "C:\My Apps\workmate-release.exe"`}},
@@ -71,6 +73,7 @@ func TestReleasing(t *testing.T) {
 	for _, c := range []string{
 		"go build ./cmd/workmate-release", "go test ./cmd/workmate-release -run TestX -v", "go vet ./cmd/workmate-release", "cat cmd/workmate-release/main.go", "git log -- cmd/workmate-release",
 		`git commit -m "workmate-release: fix"`, "my-workmate-release", "cat workmate-release-notes.md", "cat docs/workmate-release.md", "go run ./internal/release/make name 2026.12.28",
+		"go build ./cmd/workmate-release-key", "go test ./cmd/workmate-release-key", "cat cmd/workmate-release-key/main.go", "my-workmate-release-key", "cat workmate-release-keys.md",
 	} {
 		for _, power := range both {
 			if Serves(c, power) || Release(c, inShop(power)) != "" {
