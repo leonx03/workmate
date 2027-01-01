@@ -741,10 +741,19 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 		level := rights.Level(f, w.Account, w.Real)
 		return level != wire.Yes && !(level == wire.Asks && a.letInto(w, f))
 	}
-	if slices.ContainsFunc(rulerOf(list).around(real), no) {
+	rules := rulerOf(list)
+	if slices.ContainsFunc(rules.around(real), no) {
 		return false
 	}
-	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return no(&f) && len(in(real, f)) > 0 })
+	holds := func(at string) bool {
+		return slices.ContainsFunc(list, func(f wire.Folder) bool { return no(&f) && len(in(at, f)) > 0 })
+	}
+	if slices.ContainsFunc(a.twins(w, rules, real), func(t twin) bool {
+		return shuts(a.closed(), t.at) || slices.ContainsFunc(t.rules, no) || below && (len(a.closedIn(t.at)) > 0 || holds(t.at))
+	}) {
+		return false
+	}
+	return !below || !holds(real)
 }
 
 // refused says why a command directly on the computer may never go on, or nothing

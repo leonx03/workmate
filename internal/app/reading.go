@@ -146,15 +146,88 @@ func (a *App) untold(w work, real string) bool {
 	return slices.ContainsFunc(in, func(c string) bool { return !slices.Contains(told, c) })
 }
 
+// twin is a place in what a session has a copy of: the same one as a place in the copy.
+type twin struct {
+	clone string         // what that is a copy of
+	at    string         // the place there
+	rules []*wire.Folder // the linked folders in it that have a say about that place
+}
+
+// twins gives the places that a real path in the session's own copy also stands for. Rules
+// name the folder that was copied, so for reading they count in the copy as they do there.
+// Where a link leads there is one of them too. The rules of the folder that was copied
+// itself are not among these: by those the session has its copy.
+func (a *App) twins(w work, rules ruler, real string) (out []twin) {
+	from := w.Copies
+	if len(from) == 0 && !w.shared() {
+		from = []repoCopy{{Clone: w.Folder, Dir: w.Dir}}
+	}
+	if w.Place == wire.Sandbox || len(from) == 0 {
+		return nil
+	}
+	names := with([]string{real}, allNames(real)...)
+	for _, x := range from {
+		places := []string{}
+		add := func(p string) {
+			if !slices.Contains(places, p) {
+				places = append(places, p)
+			}
+		}
+		for _, dir := range with([]string{x.Dir}, ownNames(x.Dir)...) {
+			for _, name := range names {
+				rel, err := filepath.Rel(dir, name)
+				if err != nil || !filepath.IsLocal(rel) {
+					continue
+				}
+				at := filepath.Join(x.Clone, rel)
+				add(at)
+				if to, err := a.realOf(w, at); err == nil || err == errUnopened {
+					add(to)
+				}
+			}
+		}
+		if len(places) == 0 {
+			continue
+		}
+		all := rules.around(x.Clone)
+		for _, at := range places {
+			out = append(out, twin{x.Clone, at, slices.DeleteFunc(rules.around(at), func(f *wire.Folder) bool { return slices.Contains(all, f) })})
+		}
+	}
+	return out
+}
+
+// shutIn reports whether a real path is closed for every agent, also by its place in what
+// the session has a copy of.
+func (a *App) shutIn(w work, real string) bool {
+	closed := a.closed()
+	return shuts(closed, real) || slices.ContainsFunc(a.twins(w, rulerOf(a.rules(w)), real), func(t twin) bool { return shuts(closed, t.at) })
+}
+
+// neverReads is never for reading, also by the place in what the session has a copy of.
+func (a *App) neverReads(w work, real string) bool {
+	rules := rulerOf(a.rules(w))
+	return rules.never(real, w.Account, w.Real) || slices.ContainsFunc(a.twins(w, rules, real), func(t twin) bool { return t.never(w) })
+}
+
+func (t twin) never(w work) bool {
+	return slices.ContainsFunc(t.rules, func(f *wire.Folder) bool { return rights.Reach(f, w.Account, w.Real) == wire.No })
+}
+
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
 	list := a.rules(w)
 	rules := rulerOf(list)
-	if shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) {
+	closed, twins := a.closed(), a.twins(w, rules, real)
+	if shuts(closed, real) || rules.never(real, w.Account, w.Real) ||
+		slices.ContainsFunc(twins, func(t twin) bool { return shuts(closed, t.at) || t.never(w) }) {
 		return false
 	}
-	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
+	let := func(at string) bool {
+		return slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, at) })
+	}
+	if let(real) {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
@@ -162,7 +235,12 @@ func (a *App) mayRead(w work, real string) bool {
 		return false
 	}
 	own := a.own(w.Account)
-	return !slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) })
+	hidden := func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) }
+	return !slices.ContainsFunc(rules.others(w, real), hidden) && !slices.ContainsFunc(twins, func(t twin) bool {
+		return !let(t.at) && slices.ContainsFunc(t.rules, func(f *wire.Folder) bool {
+			return hidden(f) && hides(list, t.clone, own, f, w.Account, w.Real) // a clone can be outside the folder
+		})
+	})
 }
 
 // readsHome reports whether a session in the sandbox may read a real path of the
@@ -193,10 +271,10 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if err != nil && !held {
 		real = filepath.Clean(q.Path)
 	}
-	if shuts(a.closed(), real) {
+	if a.shutIn(w, real) {
 		return "this holds sign-ins or keys, and stays closed", false
 	}
-	if never(a.rules(w), real, w.Account, w.Real) {
+	if a.neverReads(w, real) {
 		return "the user decided that this model may never read here", false
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
@@ -209,7 +287,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		if held && err == nil && sameName(now, real) {
 			real = now // as it is written there
 		}
-		return err == nil && now == real && !shuts(a.closed(), now)
+		return err == nil && now == real && !a.shutIn(w, now)
 	}
 	const changed = "this is not there, or it is not what the user was asked about"
 	// Where commands go on nothing is kept either, so that it ends with that.
@@ -227,7 +305,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		switch free = a.freeRead(w.outside(), real, false); {
 		case (free || !held) && !still():
 			return changed, false
-		case never(a.rules(w), real, w.Account, w.Real):
+		case a.neverReads(w, real):
 			return "the user decided that this model may never read here", false
 		case free:
 			if err := a.wentOn(session, "read", "read: "+real, ""); err != nil {
@@ -245,7 +323,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		}
 		if !still() {
 			now, err := a.opened(w, q.Path)
-			if !again || err != nil || shuts(a.closed(), now) || never(a.rules(w), now, w.Account, w.Real) {
+			if !again || err != nil || a.shutIn(w, now) || a.neverReads(w, now) {
 				return changed, false
 			}
 			real = now // it leads to another place than the one of the question

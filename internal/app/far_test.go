@@ -1051,3 +1051,43 @@ func TestTheRulesOfFoldersHoldOutside(t *testing.T) {
 		t.Errorf("a right that asks: %+v %q", r, asked)
 	}
 }
+
+// TestAQuestionAboutTheOwnCopy: a person is asked with the rules of the folder that was
+// copied, by both tools of Workmate that read. What is never, is not asked.
+func TestAQuestionAboutTheOwnCopy(t *testing.T) {
+	n, phone := newNetwork(t)
+	here := n.computer("here")
+	dir := project(t, "me/shop", filepath.Dir(here.opt.Dir), "work")
+	own := filepath.Join(dir, ".workmate", "one")
+	linkDirect(t, here, dir)
+	if err := here.SetMode(wire.ModeAuto, seen(here, wire.ModeAuto)); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"asks": wire.Asks, "never": wire.No} { // before its turn, which a change ends
+		made(t, own, name, "x.txt")
+		in := folder(t, dir, name)
+		linkDirect(t, here, in)
+		let(t, here, wire.Change{Folder: in, Account: "c", What: wire.Who, To: to})
+	}
+	s := n.session(phone, here, dir, "c")
+	here.works.change(s, func(w *work) { w.Dir = own })
+	eventually(t, "it can be used", func() bool {
+		return strings.Contains(get(t, use(here, s, "use_computer", map[string]any{"do": "list"})).text, "here (")
+	})
+	rule := whyRule(filepath.Join(dir, "asks"))
+	for _, x := range []struct {
+		tool, folder string
+		want         []string
+	}{
+		{"read_outside", "never", nil},
+		{"read_outside", "asks", []string{"Read outside the folder: " + rule}},
+		{"read_outside", "asks", nil}, // after the yes
+		{"use_computer", "never", nil},
+		{"use_computer", "asks", []string{"Read: " + rule}},
+	} {
+		in := map[string]any{"do": "look", "computer": "here", "path": filepath.Join(own, x.folder, "x.txt")}
+		if r, asked := n.told(phone, s, true, use(here, s, x.tool, in)); r.ok != (x.folder == "asks") || !slices.Equal(asked, x.want) {
+			t.Errorf("%s, %s: %+v, it asked %q", x.tool, x.folder, r, asked)
+		}
+	}
+}
