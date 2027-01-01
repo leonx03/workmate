@@ -3927,7 +3927,7 @@ func TestAReportOnlyTellsWhatIsCertain(t *testing.T) {
 			reply(q, id)
 			q.takes(id)
 			speaks(q, id, "all of it")
-		}, []string{"ITISREADY", wroteThere, "all of it"}, []string{"left out", "half way"}},
+		}, []string{wroteThere, "all of it"}, []string{"left out", "half way", "ITISREADY"}},
 		{"by itself, after typed work that left something running", "", func(q *tide, id string) {
 			behind(q, id)
 			text(q, id, "SECRETBYITSELF")
@@ -3935,7 +3935,7 @@ func TestAReportOnlyTellsWhatIsCertain(t *testing.T) {
 			reply(q, id)
 			q.takes(id)
 			speaks(q, id, "all of it")
-		}, []string{left, wroteThere, "all of it"}, nil},
+		}, []string{wroteThere, "all of it"}, []string{left}},
 		{"by itself, in a lead that waits for a thread", wire.Lead, func(q *tide, id string) {
 			kid := starts(q, id)
 			behind(q, id)
@@ -4049,6 +4049,13 @@ func TestAReportOnlyTellsWhatIsCertain(t *testing.T) {
 				x.do(q, id)
 				list := q.reports(boss, id)
 				last := list[len(list)-1]
+				if own, is := map[string][]string{ // the turn that it began by itself has a report of its own
+					"by itself after a report, and nobody else wrote there":   {"ITISREADY"},
+					"by itself, after typed work that left something running": {left},
+				}[x.what]; is {
+					inOrder(t, "the report before it", list[len(list)-2], own...)
+					lacks(t, "the report before it", list[len(list)-2], "half way", "all of it")
+				}
 				inOrder(t, "the last report", last, x.has...)
 				lacks(t, "the last report", last, x.lacks...)
 				lacks(t, "all reports", strings.Join(list, "\n"), "SECRET")

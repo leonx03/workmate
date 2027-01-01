@@ -739,7 +739,7 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 		}
 		out["History"] = p.srv.store.History(p.id, me.Last+1, store.MaxHistory)
 		out["recall"] = p.srv.recall(p.srv.linkOf("pc"), me, wire.Event{Seq: me.Last + 1, Kind: wire.User, Account: "d", Model: "big"}).text
-		out["what it said"] = p.srv.said(p.id, 4000)
+		out["what it said"] = p.srv.said(p.id, 4000, 0)
 		return out
 	}
 	with, without := tells(true), tells(false)

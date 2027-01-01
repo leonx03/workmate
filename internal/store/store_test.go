@@ -476,7 +476,7 @@ func TestADamagedNoteOfReports(t *testing.T) {
 		if err != nil || string(aside) != bad {
 			t.Errorf("%q %v", aside, err)
 		}
-		if b, _ := os.ReadFile(path); string(b) != "{}" {
+		if b, _ := os.ReadFile(path); string(b) != `{"itself:":0}` {
 			t.Errorf("%q", b)
 		}
 	}

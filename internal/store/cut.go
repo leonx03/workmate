@@ -35,6 +35,7 @@ type begun struct {
 	stop  string // of what the agent does by itself: the Stop for it that the app did not confirm yet
 	ends  bool   // of that too: there was a Stop for it, also if the app confirmed it
 	main  bool   // of that too: the agent itself did something, and not only a subagent that still ran
+	was   int64  // of that too: session.itself before it
 	// unsure: a person stopped it before it began, and its older app does not say whether it still did.
 	unsure bool
 	desk   bool   // it used the desktop
@@ -200,7 +201,7 @@ func (s *session) follow(ev wire.Event) {
 			own := *s.last
 			own.said, own.did, own.halt, own.desk, own.idle, own.note, own.told = true, false, false, false, false, "", nil
 			own.turns, own.prior, own.words, own.open, own.held, own.joined = nil, nil, words{}, map[string]string{}, false, nil
-			own.from = s.itselfFrom()
+			own.from, own.was = s.itselfFrom(), s.itself
 			s.alone = &own
 		}
 		if b = s.alone; b == nil {

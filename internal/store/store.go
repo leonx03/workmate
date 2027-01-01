@@ -78,6 +78,8 @@ type session struct {
 	ended  int64            // place of the last end of a turn
 	said   []string         // the names of the last messages
 	asked  int64            // place of the last message
+	itself int64            // place of the last thing that the agent said in a turn that it began by itself; see Itself
+	whole  int64            // place of the message since which all that is said here is for the same one; see turnsTo
 	heard  map[string]int64 // which message the last report was about, by the session that it came from
 	upto   map[string]int64 // the last step that can be in it, if it says so
 	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
@@ -154,7 +156,9 @@ type Store struct {
 	passed  passedOn
 	halfway string // where a test ends a takeover
 
-	old map[string]int64 // where the work had ended when reports were not kept yet
+	// Where the work had ended when reports were not kept yet. With oldItself before the name of a session it is
+	// where that had ended when nobody was told yet of a turn that an agent began by itself.
+	old map[string]int64
 
 	// Deleted sessions that their computer did not hear about yet, with that
 	// computer. On disk each is a file that holds only its name.
@@ -236,20 +240,30 @@ func (s *Store) sinceWhen() error {
 	path := filepath.Join(s.dir, "reports.json")
 	b, err := os.ReadFile(path)
 	if err == nil {
-		if err = json.Unmarshal(b, &s.old); err == nil {
-			return nil
-		}
-		log.Printf("%s is damaged and was put aside: %v", path, err)
-		if err := Replace(path, path+".damaged"); err != nil {
-			return err
+		if err := json.Unmarshal(b, &s.old); err != nil {
+			s.old = nil
+			log.Printf("%s is damaged and was put aside: %v", path, err)
+			if err := Replace(path, path+".damaged"); err != nil {
+				return err
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	s.old = map[string]int64{}
+	if _, is := s.old[oldItself]; is {
+		return nil
+	}
+	first := s.old == nil // else it is from before the turns that an agent begins by itself
+	if first {
+		s.old = map[string]int64{}
+	}
+	s.old[oldItself] = 0 // those are in it from now on, also if there is none
 	for id, ses := range s.all {
-		if ses.sum.Asker != "" && ses.ended > 0 {
+		if first && ses.sum.Asker != "" && ses.ended > 0 {
 			s.old[id] = ses.ended
+		}
+		if ses.itself > 0 {
+			s.old[oldItself+id] = ses.itself
 		}
 	}
 	if b, err = json.Marshal(s.old); err != nil {
@@ -451,6 +465,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Text, wire.Tool:
 		s.follow(ev)
+		if ev.Kind == wire.Text && ev.Tool == "" && ev.Parent == "" {
+			s.saysItself(ev.Seq)
+		}
 		if ev.Tool == wire.Self && !s.atWork() {
 			break // Workmate tidies up after a turn, and nothing follows that ends it
 		}
@@ -666,6 +683,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.ID != "" && s.alone != nil {
 			s.alone.stop, s.alone.ends = ev.ID, s.alone.main // what it does once its subagent ends is not stopped yet
 		}
+		if s.alone != nil { // what it said in the turn that is stopped now is told to nobody
+			s.itself = s.alone.was
+		}
 		if ev.Alone {
 			break
 		}
@@ -696,6 +716,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		halted := s.now != nil && s.now.halt
 		ends := s.endsReplies(ev)
 		beside, own := s.isBeside(ev)
+		if ev.Text != "" && !beside {
+			s.saysItself(ev.Seq)
+		}
 		undone := s.withoutPresses(s.undoes(ev))
 		if s.now != nil && s.now.unsure { // now it is certain
 			s.reopens(s.now.msg.Seq, ev.Seq)
@@ -996,14 +1019,15 @@ func (s *Store) Press(id string, ev wire.Event, words func(Missed, *wire.Event) 
 }
 
 // Unheard returns the place of the last message of a session, if the session
-// that it came from did not hear yet how that ended. Else it returns 0.
+// that it came from did not hear yet how that ended, or what the agent said by
+// itself after that. Else it returns 0.
 func (s *Store) Unheard(id string) int64 {
 	ses, err := s.get(id)
 	if err != nil {
 		return 0
 	}
 	ses.mu.Lock()
-	asker, asked := s.LeadNow(ses.sum.Asker), ses.asked
+	asker, asked, itself := s.LeadNow(ses.sum.Asker), ses.asked, s.itselfOf(ses)
 	ses.mu.Unlock()
 	supervisor, err := s.get(asker)
 	if err != nil {
@@ -1011,7 +1035,7 @@ func (s *Store) Unheard(id string) int64 {
 	}
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
-	if supervisor.heard[id] >= asked {
+	if supervisor.heard[id] >= asked && supervisor.upto[id] >= itself {
 		return 0
 	}
 	return asked
