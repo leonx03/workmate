@@ -1417,7 +1417,7 @@ function jobRow(s, supervisor, piece) {
     reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : waiting ? sign('off', 'waits') : s.halted ? sign('off', 'stopped') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
     was && !off ? line(was) : '', hid ? line(waits(s) && 'Waits for you') : short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', hid ? '' : leftOut(s),
-    own || short ? '' : about(''));
+    own || short ? '' : about(''), ...[givenTo(s)].filter(Boolean).map(whole));
 }
 // subRow is one subagent. It opens its steps.
 function subRow(s, x, word) {
@@ -1803,11 +1803,27 @@ function drawUp(s) {
   if (b.innerHTML !== now.map(e => e.outerHTML).join('')) b.replaceChildren(...now);
 }
 const withCard = d => d.card ? [d, d.card] : [d];
-// threadCard stands in the conversation of a coordinator where a thread was started.
-function threadCard(id) {
+// givenTo says which tools a session got along from the one that started it. A row has only their IDs, so the names are
+// fetched once, and again after a change of the tools.
+const givenNames = {seq: 0, of: null};
+function givenTo(s) {
+  if (!s.parent || !state.tools || secret(s)) return '';
+  if (givenNames.seq !== state.tools) {
+    const seq = givenNames.seq = state.tools;
+    call('GET', APP ? '/app/tools' : '/api/tools').then(x => { if (givenNames.seq === seq) { givenNames.of = new Map(x.tools.map(t => [t.id, honestly(t.name)])); draw() } }).catch(() => setTimeout(() => { if (givenNames.seq === seq) givenNames.seq = 0 }, 15000));
+  }
+  if (!s.along?.length) return 'no tools given';
+  if (!givenNames.of) return '';
+  const has = s.along.filter(a => givenNames.of.has(a.tool));
+  return has.length ? 'with ' + andAll(has.map(a => givenNames.of.get(a.tool) + (a.reads ? ' (only reading)' : ''))) : 'no tools given'; // or they were removed since
+}
+// notGiven finds in the answer of start_session what the agent wanted to give and could not.
+const notGiven = text => /(?:^|\n)Not given along: (.+?)\. You can only give what you have yourself/.exec(text || '')?.[1] || '';
+// threadCard stands in the conversation of a coordinator where a thread was started. left is what it could not give.
+function threadCard(id, left) {
   const b = el('button', {class: 'th', 'data-to': id, onclick: () => go('s/' + id)}), d = el('div', {class: 'by'}, b);
   // The list of sessions may come in later than the conversation.
-  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s && secret(s) ? [el('b', {}, PRIVATE), status(s, true)] : s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
+  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s && secret(s) ? [el('b', {}, PRIVATE), status(s, true)] : s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s), givenTo(s)].filter(Boolean).join(' · ')), left ? el('small', {}, ...honest('Not given along: ' + left)) : '', el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
   d.name();
   return d;
 }
@@ -2254,7 +2270,7 @@ function step(e) {
     d.classList.toggle('raw', keepsList(e));
     d.done = r => { d.ok = !!r.ok; d.till = r.seq; if (!r.ok) d.classList.remove('raw'); res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
       const made = r.ok && /^(mcp__workmate__)?start_session$/.test(e.tool) && /^Started as (\w+)\./.exec(r.text || '');
-      if (made) d.made = made[1]; if (made && rowOf(ses.id)?.role !== LEAD) { d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
+      if (made) d.made = made[1]; if (made && rowOf(ses.id)?.role !== LEAD) { d.card = threadCard(made[1], notGiven(r.text)); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
     ses.tools.set(e.id, d);
     // Older steps are read backwards, so the result can be there first.
     const early = ses.results.get(e.id); if (early) d.done(early);
@@ -8104,7 +8120,7 @@ function toolHere(t) {
     on.is !== 'waits' && !wider ? '' : el('p', {}, on.is === 'waits' ? 'It was switched on for this computer on another one. Without your yes no session here can use it.' : `New: ${wider}. Without your yes ${on.only ? 'that counts only in the sandbox here' : 'it stays here as it was'}.`),
     el('p', {class: 'dim sm'}, 'Your yes is for the folders, models and actions as they stand on this page now. “Not here” takes the tick of this computer away.'), el('div', {class: 'ops'}, toolKey('Use here', use, 'here/yes', true), toolKey('Not here', not, 'here/no')), toolWrong('here/'));
 }
-const toolNotes = ['A conversation of Codex that already runs does not get the tool, until it goes on in a new one.', 'A session that got its work from another session does not get it, unless you turn it on for just that session.'];
+const toolNotes = ['A conversation of Codex that already runs does not get the tool, until it goes on in a new one.', 'A session that got its work from another session has it only if that one gave it along, and has it too. You can also turn it on for just that session.'];
 // toolSteps are the last two steps of a new tool. Nothing counts before the end of it.
 function toolSteps(t) {
   const f = toolForm, of = JSON.stringify([t.seq, t.round, t.actions.map(a => a.sum)]), again = !!f.of && f.of !== of; if (f.of !== of) Object.assign(f, {of, draft: toolRules(t), step: 2, again});
@@ -8165,7 +8181,7 @@ function showTools(changed) {
 const toolAt = id => APP && id === me.id ? 'this computer, ' + computer(id).name : computer(id).name;
 const TOOLSTOPS = {
   computer: c => `it is off on ${c.at}`, folder: c => `it is off in the folder ${base(c.folder)}`, who: c => `it is off for ${c.model}, with ${c.account}`, place: () => 'it only works in the sandbox, and this session works directly on the computer',
-  given: () => 'this session got its work from another session, and then it gets no tools', session: () => 'you turned it off in this session', here: c => `there is no yes for it yet on ${c.at}`, 'here-name': c => `it is set for the name of this folder already, and works here only after you press Use here in Workmate on ${c.at}`, 'here-folder': c => `there is no yes for the folder ${base(c.folder)} yet on ${c.at}`,
+  given: () => 'this session got its work from another session, and that one did not give it, or does not have it itself', session: () => 'you turned it off in this session', here: c => `there is no yes for it yet on ${c.at}`, 'here-name': c => `it is set for the name of this folder already, and works here only after you press Use here in Workmate on ${c.at}`, 'here-folder': c => `there is no yes for the folder ${base(c.folder)} yet on ${c.at}`,
   'here-who': c => `there is no yes for ${c.model}, with ${c.account}, yet on ${c.at}`, 'here-place': c => `there is no yes for work outside the sandbox yet on ${c.at}`, look: () => 'nobody chose yet what it may do', 'signed-out': () => 'it is signed out', same: () => 'somebody signed in again, and did not say yet whether that is the same account',
   old: c => `Workmate is too old for it on ${c.at}`, rights: () => 'this account may not work in this folder', changed: () => 'its actions changed, and nobody looked at that yet', off: () => 'none of its actions is on', 'here-actions': c => `there is no yes for what it may do yet on ${c.at}`,
 };
@@ -8217,10 +8233,10 @@ async function toolReturns() { const x = toolFrom; toolFrom = null; try { await 
 // computer that is not there it cannot, and then a tool can still be turned off.
 function toolLine(s) {
   if (s.apart || ses.of) return null;
-  const want = JSON.stringify([state.tools, s.account, s.model, s.place, s.folder, computer(s.computer).online, isBusy(s)]), mine = ses;
+  const want = JSON.stringify([state.tools, s.account, s.model, s.place, s.folder, computer(s.computer).online, isBusy(s), s.parent, (up => up && [up.account, up.model, up.archived])(rowOf(s.parent))]), mine = ses;
   if (ses.toolsFor !== want) { ses.toolsFor = want; if (state.tools) call('GET', `/api/sessions/${s.id}/tools`).then(x => { if (ses !== mine || mine.toolsFor !== want) return; mine.tls = x; drawHead(); toolsHere.fill?.() }).catch(() => {}) }
   const all = ses.tls, on = all?.tools.filter(t => t.on) || []; if (!all?.tools.length || all.away && !(me.tools >= 5)) return null;
-  return el('button', {class: 'tln', 'data-k': 'tools', 'aria-haspopup': 'dialog', onclick: () => toolsHere(s.id)}, el('span', {class: 'dim'}, 'Tools'), el('span', {class: 'o'}, ...honest(all.away ? 'not known now' : on.map(t => t.name + (t.just ? ' (only this session)' : '')).join(' · ') || 'none on')), el('span', {class: 'go1', 'aria-hidden': 'true'}, 'Look'));
+  return el('button', {class: 'tln', 'data-k': 'tools', 'aria-haspopup': 'dialog', onclick: () => toolsHere(s.id)}, el('span', {class: 'dim'}, 'Tools'), el('span', {class: 'o'}, ...honest(all.away ? 'not known now' : on.map(t => t.name + (t.just ? ' (only this session)' : t.reads ? ' (only reading)' : '')).join(' · ') || 'none on')), el('span', {class: 'go1', 'aria-hidden': 'true'}, 'Look'));
 }
 // toolsHere is the dialog of that line: a tool on or off for just this session. Off is for everybody, and on for the
 // window of its computer, and for a phone where the server says so.
@@ -8238,7 +8254,7 @@ function toolsHere(id) {
     const own = isHere(), held = own && deskHeld(), may = own && !held, far = !own && me.tools >= 5, a = accountOf(s), c = {at: toolAt(s.computer), folder: s.folder, model: chosen(s)?.split(' · ')[0] || 'this model', account: a?.name || 'this account'}, focus = holdFocus(box);
     const settings = t => el('button', {class: 'b', 'data-k': 'set/' + t.id, 'aria-label': 'Settings of ' + honestly(t.name), onclick: () => { box.close(); go('tool/' + t.id) }}, 'Settings'), row = t => {
       const stops = t.stops || [], here = t.sure && stops.every(r => /^(computer|folder|who|place|given|session|here|here-folder|here-who|here-place)$/.test(r)), can = own ? here : far && !APP && me.mayApprove && t.phone, off = t.on || all.away && !stops.includes('session'), last = open === t.id && !t.on && can;
-      return el('div', {class: 'it', 'data-k': 'row/' + t.id}, el('div', {}, el('b', {}, theirs(t.name)), t.on ? el('div', {class: 'sm'}, t.just ? 'On, only in this session' : 'On') : el('div', {class: 'sm'}, ...honest(t.sure || stops.length ? 'Off: ' + andSo(stops.map(r => toolStop(r, c))) + '.' : all.away ? `${computer(s.computer).name} is not there, so Workmate cannot tell whether it is on.` : `Off, or ${computer(s.computer).name} did not say yet whether it is on.`)),
+      return el('div', {class: 'it', 'data-k': 'row/' + t.id}, el('div', {}, el('b', {}, theirs(t.name)), t.on ? el('div', {class: 'sm'}, t.just ? 'On, only in this session' : (t.reads ? 'On, only reading' : 'On') + (t.along ? '. Given along by the session that started it, for as long as that one has it.' : '')) : el('div', {class: 'sm'}, ...honest(t.sure || stops.length ? 'Off: ' + andSo(stops.map(r => toolStop(r, c))) + '.' : all.away ? `${computer(s.computer).name} is not there, so Workmate cannot tell whether it is on.` : `Off, or ${computer(s.computer).name} did not say yet whether it is on.`)),
           far && !off && !can && here ? el('p', {class: 'dim sm'}, `Turning it on is only possible in Workmate on ${c.at}.`) : '',
           last ? el('p', {class: 'sm'}, s.place === 'sandbox' ? 'For this session only. What its actions ask stays as it is.' : 'For this session only. It works directly on the computer, and there is no wall there.') : '', wrong.id === t.id ? el('p', {class: 'bad', role: 'alert'}, wrong.text) : ''),
         !may && !far ? '' : off ? el('button', {class: 'b', 'data-k': 'off/' + t.id, 'aria-label': `${honestly(t.name)}: off in this session`, disabled: !!busy, onclick: set(t, false)}, busy === t.id ? 'One moment…' : 'Off in this session')
