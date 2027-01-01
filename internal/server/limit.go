@@ -37,6 +37,7 @@ type limits struct {
 	mu   sync.Mutex // taken last
 	on   bool       // somebody looks
 	held bool       // a message of Workmate did not go to an account that is used up
+	late bool       // a report on what an agent did by itself waits; see lull
 }
 
 func (s *Server) now() time.Time {
@@ -66,8 +67,8 @@ func (s *Server) watchLimits(held bool) {
 func (s *Server) minute() bool {
 	w := &s.limits
 	w.mu.Lock()
-	held := w.held
-	w.held = false
+	held, late := w.held, w.late
+	w.held, w.late = false, false
 	w.mu.Unlock()
 	s.lookLimits("")
 	if held {
@@ -81,10 +82,13 @@ func (s *Server) minute() bool {
 			s.tellHeld(id)
 		}
 	}
+	if late {
+		s.tellLate()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Looked up with the lock, so that what begins to wait now begins a new look.
-	w.on = w.held || slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.Limit.MayGo() })
+	w.on = w.held || w.late || slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.Limit.MayGo() })
 	return w.on
 }
 

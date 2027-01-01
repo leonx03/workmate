@@ -476,8 +476,23 @@ func TestADamagedNoteOfReports(t *testing.T) {
 		if err != nil || string(aside) != bad {
 			t.Errorf("%q %v", aside, err)
 		}
-		if b, _ := os.ReadFile(path); string(b) != "{}" {
+		if b, _ := os.ReadFile(path); string(b) != `{"itself:":0}` {
 			t.Errorf("%q", b)
+		}
+	}
+}
+
+// An app that leaves the server inside it only takes this file away if it names no session.
+func TestWhenTheNoteOfReportsIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	open(t, dir)
+	now, err := os.ReadFile(filepath.Join(dir, "reports.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]bool{string(now): true, "{}": true, " {} \n": true, `{"abcdefghij":3}`: false, `{"itself:":0,"itself:abcdefghij":3}`: false, "": false, "null": false, `{"a":1`: false} {
+		if NoneOld([]byte(text)) != want {
+			t.Errorf("%q: not %v", text, want)
 		}
 	}
 }

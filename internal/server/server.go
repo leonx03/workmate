@@ -107,6 +107,7 @@ type Server struct {
 	choosing    sync.Mutex        // held from the choice of an account until the store has the message; taken after supervising and reports, never before
 	marking     sync.Mutex        // held while a coordinator is told what waits under it; taken after all of these
 	held        []ending          // that wait until an account has room; needs reports
+	late        map[string]*lull  // by session; needs reports
 	stalled     map[string]*stall // the supervisors for which something waits like that; needs mu
 	again       []string          // sessions whose row goes to the pages once more; needs reports
 }

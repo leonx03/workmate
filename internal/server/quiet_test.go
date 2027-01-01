@@ -1016,7 +1016,7 @@ func TestTheModelNeverHearsThatATurnIsHidden(t *testing.T) {
 			got, err := c.s.supervised(me, c.l, q)
 			out = append(out, fmt.Sprintf("%+v %v", got, err))
 		}
-		out = append(out, c.s.store.History(c.boss, me.Last+1, store.MaxHistory), c.s.said(c.boss, 4000), c.s.ending(c.boss, 0),
+		out = append(out, c.s.store.History(c.boss, me.Last+1, store.MaxHistory), c.s.said(c.boss, 4000, 0), c.s.ending(c.boss, 0, 0),
 			c.s.recall(c.l, me, wire.Event{Seq: me.Last + 1, Kind: wire.User, Account: "d", Model: "m"}).text)
 		c.write(c.boss, "go on")
 		for _, x := range c.got() {

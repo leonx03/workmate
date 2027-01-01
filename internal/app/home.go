@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -339,7 +338,7 @@ func (a *App) leaveHere() error {
 	// This folder tells an app without a choice that there is work here. It only goes
 	// if there is nothing in it: Remove takes no folder that is not empty.
 	sessions := filepath.Join(a.dataDir(), "sessions")
-	if b, err := os.ReadFile(filepath.Join(sessions, "reports.json")); err == nil && string(bytes.TrimSpace(b)) == "{}" {
+	if b, err := os.ReadFile(filepath.Join(sessions, "reports.json")); err == nil && store.NoneOld(b) {
 		if list, err := os.ReadDir(sessions); err == nil && len(list) == 1 {
 			os.Remove(filepath.Join(sessions, "reports.json"))
 		}

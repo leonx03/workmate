@@ -49,10 +49,11 @@ func (n *net) strike(peer, key, id, what string, off bool) (int, string) {
 	return resp.StatusCode, strings.TrimSpace(string(b))
 }
 
+// The word to look for has a 1, because a random name never has one, and can have any word of letters in it.
 func TestStateIsOnlyOfItsLead(t *testing.T) {
 	m := newWithLead(t)
 	kid, other, own := m.kid(), m.begin(m.pc, "/w/a", "c", "big", wire.Lead), m.begin(m.pc, "/w/a", "c", "big", "")
-	if says, ok := m.keeps(m.man, decided("the plum door stays"), avoid("sand the plum wall"), after("ask about the plum roof")); !ok || says != "Kept. The new lines are k1, k2, k3." {
+	if says, ok := m.keeps(m.man, decided("the p1um door stays"), avoid("sand the p1um wall"), after("ask about the p1um roof")); !ok || says != "Kept. The new lines are k1, k2, k3." {
 		t.Fatal(says)
 	}
 	// Nobody else writes one, and a list that comes with it is not kept either.
@@ -72,16 +73,16 @@ func TestStateIsOnlyOfItsLead(t *testing.T) {
 	sees := func(when string) {
 		t.Helper()
 		for _, id := range []string{m.boss, other, kid, own} {
-			for _, q := range []wire.SupervisorAsk{{Do: "look"}, {Do: "archived"}, {Do: "read", To: m.man}, {Do: "back", Find: "plum"}, {Do: "back"}, {Do: "waiting"}} {
+			for _, q := range []wire.SupervisorAsk{{Do: "look"}, {Do: "archived"}, {Do: "read", To: m.man}, {Do: "back", Find: "p1um"}, {Do: "back"}, {Do: "waiting"}} {
 				q.Session = id
-				if got, why := m.ask(q); strings.Contains(got.Text+why, "plum") {
+				if got, why := m.ask(q); strings.Contains(got.Text+why, "p1um") {
 					t.Errorf("%s, %s: %s %s", when, q.Do, got.Text, why)
 				}
 			}
 		}
 		for _, id := range []string{m.boss, other, kid, own} {
 			evs, _ := m.srv.store.Events(id, 0, 0, 1000)
-			if b, _ := json.Marshal(evs); strings.Contains(string(b), "plum") {
+			if b, _ := json.Marshal(evs); strings.Contains(string(b), "p1um") {
 				t.Errorf("%s: it stands in the conversation of another one: %s", when, b)
 			}
 		}
@@ -90,7 +91,7 @@ func TestStateIsOnlyOfItsLead(t *testing.T) {
 	if code, _ := m.strike("phone", "", m.man, "k2", true); code != 204 {
 		t.Fatal(code)
 	}
-	m.happen(m.man, wire.Event{Kind: wire.GaveBack, OK: true, Text: "Your state, the plum door"})
+	m.happen(m.man, wire.Event{Kind: wire.GaveBack, OK: true, Text: "Your state, the p1um door"})
 	sees("at work")
 	m.finish(kid, "done")
 	m.finish(m.man, "The hall is done.")
@@ -99,12 +100,12 @@ func TestStateIsOnlyOfItsLead(t *testing.T) {
 		t.Errorf("%s %s", got.Text, why)
 	}
 	b, _ := json.Marshal(m.session(m.man))
-	if strings.Contains(string(b), "plum") {
+	if strings.Contains(string(b), "p1um") {
 		t.Errorf("the row has words of it: %s", b)
 	}
 	// The lead reads it, and so does a page.
 	m.happen(m.man, wire.Event{Kind: wire.Text, Text: "at work"})
-	if got, _ := m.ask(wire.SupervisorAsk{Session: m.man, Do: "look"}); !strings.Contains(got.Text, "the plum door stays") || strings.Contains(got.Text, "plum wall") {
+	if got, _ := m.ask(wire.SupervisorAsk{Session: m.man, Do: "look"}); !strings.Contains(got.Text, "the p1um door stays") || strings.Contains(got.Text, "p1um wall") {
 		t.Error(got.Text)
 	}
 	if x := m.stateOf(m.man); len(x.Lines) != 3 || x.Lines[0].ID != "k3" || x.Lines[1].Off != "phone" || len(x.Asked) != 1 || !x.Asked[0].Led {

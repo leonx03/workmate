@@ -48,7 +48,7 @@ type addressed struct {
 	auto, own    bool
 	context      *wire.Context
 
-	looked, anew int64
+	looked, anew, whole int64
 }
 
 // sign is a step that says whether a person is there: a message, or their answer to a question.
@@ -83,7 +83,12 @@ func (s *session) inARow() {
 
 // turnsTo takes from a message whose work this is now, and which model does it.
 func (s *session) turnsTo(ev wire.Event) {
-	x := &s.sum
+	x, was := &s.sum, s.sum
+	defer func() {
+		if x.Asker != was.Asker || was.Aside && !x.Aside || was.Own && !x.Own {
+			s.whole = ev.Seq
+		}
+	}()
 	if ev.Pressed == wire.PressedTool { // the same work, by who did it
 		s.asked = ev.Seq
 		return
@@ -95,7 +100,9 @@ func (s *session) turnsTo(ev wire.Event) {
 		x.Wrote = !ev.Reply() && (ev.From == "" || x.Wrote && !s.givesWork(ev))
 	}
 	if !x.Aside { // else the end of the work before it still has to be told
-		s.asked = ev.Seq
+		if s.asked = ev.Seq; ev.Cut == "" {
+			s.texts = nil
+		}
 	}
 	if (ev.Cut == "" || ev.Cut == wire.CutLimit) && ev.Account != x.Account {
 		x.Context = nil // the other one starts anew
@@ -130,7 +137,7 @@ func (s *session) keepsWhose(ev wire.Event) {
 		s.whose = nil
 	}
 	x := s.sum
-	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew})
+	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context, s.looked, s.anew, s.whole})
 }
 
 // asIfNever puts the row back as it was before a message that no model gets, with what the
@@ -144,7 +151,7 @@ func (s *session) asIfNever(seq int64) {
 	s.uncounts(seq)
 	a, x, after, measured := s.whose[i], &s.sum, s.whose[i+1:], s.sum.Context
 	s.whose = slices.Clone(s.whose[:i])
-	x.Aside, x.Wrote, x.Asker, s.asked = a.aside, a.wrote, a.asker, a.asked
+	x.Aside, x.Wrote, x.Asker, s.asked, s.whole = a.aside, a.wrote, a.asker, a.asked, a.whole
 	x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context = a.account, a.model, a.effort, a.auto, a.own, a.context
 	for _, b := range after {
 		s.keepsWhose(b.msg)
