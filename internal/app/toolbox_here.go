@@ -37,6 +37,8 @@ type toolFile struct {
 	Tools map[string]toolbox.Yes `json:"tools"`           // by ID
 	All   bool                   `json:"all,omitempty"`   // what is added or changed on another computer may work here too
 	Asked bool                   `json:"asked,omitempty"` // the window asked about that
+
+	Sessions map[string]map[string]toolbox.Only `json:"sessions,omitempty"` // by session and tool
 }
 
 // toolLink is what the file has to be of. Without a name it is not known, and nothing counts.
@@ -103,7 +105,7 @@ func (h *toolsHere) only(l toolLink, ids []string) {
 	err := h.change(l, func(f *toolFile) bool {
 		n := len(f.Tools)
 		maps.DeleteFunc(f.Tools, func(id string, _ toolbox.Yes) bool { return !slices.Contains(ids, id) })
-		return len(f.Tools) != n
+		return onlyTools(f.Sessions, ids) || len(f.Tools) != n
 	})
 	if err != nil {
 		log.Printf("storage: %v", err)
@@ -127,7 +129,7 @@ func (a *App) toolLink() toolLink {
 // toolHalf is what this computer allows now.
 func (a *App) toolHalf() toolbox.Half {
 	cfg, f := a.Config(), a.yesHere.of(a.toolLink())
-	h := toolbox.Half{All: f.All, Tools: f.Tools, Made: map[string]map[string]int{}}
+	h := toolbox.Half{All: f.All, Tools: f.Tools, Sessions: f.Sessions, Made: map[string]map[string]int{}}
 	h.Names, h.Accounts = toolNames(cfg.Folders), toolWho(cfg.Accounts)
 	for path, ids := range cfg.ByPhone {
 		name := rights.Name(cfg.Folders, path)
@@ -174,9 +176,12 @@ func (a *App) saysYes(l toolLink, x toolbox.Act) error {
 	h := a.toolHalf()
 	was := h.Made
 	if err := a.yesHere.change(l, func(f *toolFile) bool {
-		h.All, h.Tools = f.All, f.Tools
+		h.All, h.Tools, h.Sessions = f.All, f.Tools, f.Sessions
 		h = h.Next(x)
-		now := toolFile{Link: f.Link, Since: f.Since, Tools: h.Tools, All: h.All, Asked: f.Asked || x.Switch != nil}
+		now := toolFile{Link: f.Link, Since: f.Since, Tools: h.Tools, All: h.All, Asked: f.Asked || x.Switch != nil, Sessions: h.Sessions}
+		if len(now.Sessions) == 0 {
+			now.Sessions = nil
+		}
 		same := reflect.DeepEqual(now, *f)
 		*f = now
 		return !same
@@ -212,7 +217,7 @@ func (a *App) anyHere(w work) bool {
 		return false
 	}
 	h := a.toolHalf()
-	if h.All && s.Sandbox {
+	if h.All && s.Sandbox || slices.ContainsFunc(slices.Collect(maps.Values(h.Sessions[s.ID])), func(x toolbox.Only) bool { return !x.Off }) {
 		return true
 	}
 	for _, y := range h.Tools {
@@ -234,7 +239,7 @@ func (a *App) toolAsker(w work) (s toolbox.Session, ok bool) {
 		return s, false
 	}
 	x := cfg.Accounts[i]
-	return toolbox.Session{Folder: rights.Name(cfg.Folders, w.Folder), Kind: x.Kind, Account: x.Name, Model: w.Real, Sandbox: w.Place == wire.Sandbox}, true
+	return toolbox.Session{ID: w.id, Folder: rights.Name(cfg.Folders, w.Folder), Kind: x.Kind, Account: x.Name, Model: w.Real, Sandbox: w.Place == wire.Sandbox}, true
 }
 
 // tellTools tells the server the half of this computer, for the pages. An app that starts or links

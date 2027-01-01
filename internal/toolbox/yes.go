@@ -130,6 +130,7 @@ func (h Half) Next(a Act) Half {
 		}
 	default:
 		h.narrows(a)
+		h.again(a)
 		h.nextTool(a)
 	}
 	return h
@@ -258,6 +259,13 @@ func (h Half) nextTool(a Act) {
 		}
 	}
 	h.Tools[v.ID] = x
+}
+
+// again ends what a person chose for one session, because its folder or this computer has it now.
+func (h Half) again(a Act) {
+	if a.Asker != nil {
+		delete(h.Sessions[a.Asker.ID], a.Tool.ID)
+	}
 }
 
 // nextFolders goes by each folder that has a choice somewhere: between those nothing differs. A name

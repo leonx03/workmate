@@ -23,8 +23,8 @@ type presses struct {
 	w     http.Handler
 }
 
-func newPresses(t *testing.T) *presses {
-	p := &presses{tooled: newTooled(t), pages: make(chan string, 9)}
+func newPresses(t *testing.T, change ...func(*App)) *presses {
+	p := &presses{tooled: newTooled(t, change...), pages: make(chan string, 9)}
 	p.w = p.app.Window(Desktop{LoginURL: func() string { return "" }, Open: func(page string) { p.pages <- page }})
 	return p
 }

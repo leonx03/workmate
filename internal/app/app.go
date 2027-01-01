@@ -152,6 +152,7 @@ type App struct {
 	tellingTools sync.Mutex
 	toolsTold    string // the half that the server has, under that lock
 	toolLists    toolLists
+	toolCards    toolCards
 	yesHere      toolsHere
 	toolSigns    toolSigning
 	aims         aims
@@ -867,7 +868,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins, Anew: c.Anew, Tooled: c.Tooled}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

@@ -236,6 +236,9 @@ type Found struct {
 	Led   bool     `json:"led,omitempty"`   // the work of this turn came from another session
 }
 
+// Sum is of anything that was shown to a person, so that a yes is for exactly that.
+func Sum(v any) string { return sumOf(written(v)) }
+
 // Together gives the reasons of both halves. Of one thing that both stop only that of the server is there.
 func Together(server, here []Reason) []Reason {
 	out := slices.Clone(server)

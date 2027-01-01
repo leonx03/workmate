@@ -1128,6 +1128,8 @@ func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply
 		return said(a.push(session, w, input))
 	case deskTool.Name:
 		return a.useDesk(session, w, input)
+	case askTool.Name:
+		return said(a.askForTool(session, w, input))
 	case "read_note":
 		return said(a.readNote(session, w, input))
 	case "propose_note":
