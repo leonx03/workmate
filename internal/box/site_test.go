@@ -272,15 +272,18 @@ func TestASiteThatIsOverIsCutOff(t *testing.T) {
 		if x.clock {
 			open.Store(false)
 			io.WriteString(inside, "more") // the next piece is the one that does not go through
+			close(more)
 		} else {
-			close(over)
+			close(over) // that alone ends it, also while nothing comes
 		}
-		close(more)
 		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		got, err := io.ReadAll(inside)
 		var slow net.Error
 		if errors.As(err, &slow) && slow.Timeout() || strings.Contains(string(got), "xxx") {
 			t.Errorf("%s: it goes on, with %d bytes, %v", x.what, len(got), err)
+		}
+		if !x.clock {
+			close(more)
 		}
 		select {
 		case n := <-ended:
