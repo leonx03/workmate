@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,18 +38,27 @@ type Hands struct {
 	on   system
 	who  Watcher
 	may  May
-	from time.Time     // a touch after this is of a person who came
+	from time.Time     // a touch from here on is of a person who came
 	free func()        // lets another one start
 	stop chan struct{} // closed once it may do nothing more
 	once sync.Once
 
 	busy sync.Mutex // held during a step or a picture. Close waits for that
 	held string     // the button of the mouse that is down
+	drag *grab      // what it drags, until all is well at the end
 
 	bounds Rect    // of the last picture of a whole screen
 	last   Picture // that one
 	base   Picture // what it was before the steps that changed nothing so far
 	idle   int     // how many those are
+}
+
+// grab is where a drag began. A drag that goes wrong ends there, so that nothing is dropped in a
+// window that came under the mouse.
+type grab struct {
+	x, y int
+	in   Window
+	went [][2]int // where it came after that
 }
 
 // system is what Hands needs of Windows. A test has one of its own.
@@ -59,6 +69,7 @@ type system interface {
 	At(x, y int) (Window, error)
 	Screen(x, y int, known bool) (Rect, error)         // the one with a place, or the first one
 	Shot(part Rect, width, height int) ([]byte, error) // what is there, without the windows that are kept out of pictures
+	Raw(part Rect, each func([]byte) error) error      // the same with each pixel as it is, four bytes for each; only there until each is back
 	Key(name string) (codes []uint16, ok bool)         // what goes down for a key, the last one of itself
 	Down() bool                                        // somebody holds a button of the mouse down, or a key that changes others
 	Send(list []input) (took int, err error)           // all in one go
@@ -139,8 +150,9 @@ func (h *Hands) over() bool {
 	}
 }
 
-// came reports whether a person used the mouse or keyboard since it started.
-func (h *Hands) came() bool { return h.who.Last().After(h.from) }
+// came reports whether a person used the mouse or keyboard since it started. The clock of Windows
+// goes in steps, so a touch at the same moment counts too.
+func (h *Hands) came() bool { return !h.who.Last().Before(h.from) }
 
 // Kill is Close.
 func (h *Hands) Kill() { h.Close() }
@@ -250,6 +262,24 @@ func (h *Hands) Closer(ctx context.Context, x, y int) (Picture, error) {
 	}
 	part := around(b, x, y)
 	return h.shot(part, part)
+}
+
+const stripSize = 1 << 20 // pixels; a window can be as large as a screen, so it never is in memory at once
+
+// Pixels is for a Still, see Reader.
+func (h *Hands) Pixels(ctx context.Context, part Rect, each func(strip []byte) error) error {
+	h.busy.Lock()
+	defer h.busy.Unlock()
+	lines := max(stripSize/max(part.Width, 1), 1)
+	for y := 0; y < part.Height; y += lines {
+		if err := h.going(ctx); err != nil {
+			return err
+		}
+		if err := h.on.Raw(Rect{part.X, part.Y + y, part.Width, min(lines, part.Height-y)}, each); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Hands) shot(part, shows Rect) (Picture, error) {
@@ -379,13 +409,42 @@ func (h *Hands) send(list []input) error {
 }
 
 // lets lets go of the button of the mouse. It runs at the end of each step, however that comes.
+// A drag that went wrong is called off first, all in one go: back to where it began. If another
+// window is there by now, Escape comes before that, as long as the window that is dragged in still
+// gets the keys. Else it ends at the first place on the way that is still of that window. Only if
+// there is none it ends at its start all the same.
 func (h *Hands) lets() {
 	if h.held == "" {
 		return
 	}
-	name := h.held
-	h.held = ""
-	h.on.Send([]input{{kind: clicks, name: name, up: true}})
+	name, from := h.held, h.drag
+	h.held, h.drag = "", nil
+	var list []input
+	if from != nil {
+		in := func(w Window, err error) bool { return err == nil && w.ID == from.in.ID }
+		x, y := from.x, from.y
+		if !in(h.on.At(x, y)) {
+			if in(h.on.Front()) {
+				list = append(list, input{kind: strikes, code: escapeCode}, input{kind: strikes, code: escapeCode, up: true})
+			} else if i := slices.IndexFunc(from.went, func(p [2]int) bool { return in(h.on.At(p[0], p[1])) }); i >= 0 {
+				x, y = from.went[i][0], from.went[i][1]
+			}
+		}
+		list = append(list, input{kind: moves, x: x, y: y})
+	}
+	h.on.Send(append(list, input{kind: clicks, name: name, up: true}))
+}
+
+// side is the button that has to go down for a click. Windows counts what is sent as the button on
+// that side of the mouse, and a person can have swapped what the two do.
+func side(name string, swapped bool) string {
+	switch {
+	case swapped && name == "left":
+		return "right"
+	case swapped && name == "right":
+		return "left"
+	}
+	return name
 }
 
 type sender func(to func() (Window, error), list ...input) error
@@ -395,10 +454,14 @@ func (h *Hands) drags(ctx context.Context, s Step, send sender, at func(x, y int
 		return err
 	}
 	h.rests(ctx, settle)
+	in, err := h.on.At(s.X, s.Y)
+	if err != nil {
+		return err
+	}
 	if err := h.clear(ctx, at(s.X, s.Y)); err != nil {
 		return err
 	}
-	h.held = "left" // before it goes down, so that it always comes up
+	h.held, h.drag = "left", &grab{x: s.X, y: s.Y, in: in} // before it goes down, so that it always comes up
 	if err := h.send([]input{{kind: moves, x: s.X, y: s.Y}, {kind: clicks, name: "left"}}); err != nil {
 		return err
 	}
@@ -409,10 +472,15 @@ func (h *Hands) drags(ctx context.Context, s Step, send sender, at func(x, y int
 		if err := send(h.on.Front, input{kind: moves, x: x, y: y}); err != nil {
 			return err
 		}
+		h.drag.went = append(h.drag.went, [2]int{x, y})
 		h.rests(ctx, dragRest)
 	}
 	h.rests(ctx, settle)
-	return h.clear(ctx, at(s.ToX, s.ToY)) // the button comes up in lets
+	if err := h.clear(ctx, at(s.ToX, s.ToY)); err != nil {
+		return err
+	}
+	h.drag = nil // the button comes up here, in lets
+	return nil
 }
 
 // chord is keys that go down together and up again, the last one first.
@@ -457,8 +525,9 @@ func (h *Hands) chord(keys []string) ([]input, error) {
 }
 
 const (
-	enterKey = 0x0d
-	tabKey   = 0x09
+	enterKey   = 0x0d
+	tabKey     = 0x09
+	escapeCode = 0x1b
 )
 
 // types sends a text in pieces. Before each it looks whether the text may still go on.
