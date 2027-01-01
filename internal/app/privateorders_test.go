@@ -283,14 +283,19 @@ func TestAMessageThatTheAppNeverGot(t *testing.T) {
 	p.until("the person hears that", told(1))
 
 	last := lost()
-	ok(t, p.ends.book.Put(x, privateWorks)) // as with a step that still has to be told
+	rests, err := p.enters(x) // as with a message on its way in. Without work the app calls it at rest again, at its next look
+	ok(t, err)
+	ok(t, p.ends.book.Put(x, privateWorks))
 	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateLook, Thread: id, Last: last - 1})
 	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateLook, Thread: id, Last: last})
-	time.Sleep(50 * time.Millisecond)
+	if p.lookPrivates(p.ends.now()); p.word(x) != privateWorks { // it does that each second, so also now
+		t.Error("the app calls it at rest while a message is on its way in")
+	}
+	time.Sleep(300 * time.Millisecond) // longer than the app takes between two looks at a thread that is asked after
 	if told(2)() {
 		t.Error("it is told while the app is at work")
 	}
-	ok(t, p.ends.book.Put(x, privateRests))
+	rests()
 	p.until("the person hears that too", told(2))
 }
 
