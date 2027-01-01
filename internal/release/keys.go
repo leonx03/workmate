@@ -11,9 +11,13 @@ import (
 	"strings"
 )
 
+// Workflow is the name of the key with which .github/workflows/release.yml signs. Its private
+// half is only a secret of the environment release at GitHub.
+const Workflow = "github"
+
 // keys are the public keys that may sign a release, each as name:base64, with a comma
-// between them. The private ones are with the owner, and never on GitHub. A test build
-// gets others: -ldflags "-X github.com/leonx03/workmate/internal/release.keys=..."
+// between them. The private ones are never in the repository. A test build gets others:
+// -ldflags "-X github.com/leonx03/workmate/internal/release.keys=..."
 //
 // There is none yet, so every release is refused with ErrNoKey.
 var keys = ""
