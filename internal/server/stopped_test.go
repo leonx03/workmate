@@ -21,6 +21,29 @@ func (p *tide) everyKind() [][2]string {
 	return [][2]string{{"a coordinator", boss}, {"a lead", lead}, {"a thread under a lead", p.gives(lead, "", "d")}, {"an ordinary session", p.gives("", "", "d")}}
 }
 
+// shows holds the row of a session to whether it says that somebody stopped it: as a page gets it in the
+// list, and by itself when it changes, and as the one that leads it reads it.
+func (p *tide) shows(what, id string, stopped bool) {
+	p.t.Helper()
+	w := &watcher{out: make(chan []byte, 64), stop: make(chan struct{})}
+	p.s.mu.Lock()
+	p.s.watchers[w] = true
+	p.s.mu.Unlock()
+	p.s.pushRow(id)
+	p.s.mu.Lock()
+	delete(p.s.watchers, w)
+	p.s.mu.Unlock()
+	pushed := (&quiet{page: w}).rows(id)
+	if len(pushed) != 1 {
+		p.t.Fatalf("%s: %d rows", what, len(pushed))
+	}
+	me := p.session(id)
+	line := p.s.row(me, me)
+	if list := p.row(id).Halted; list != stopped || pushed[0].Halted != stopped || strings.Contains(line, "stopped before it was finished") != stopped {
+		p.t.Errorf("%s: stopped is %v in the list and %v in its row, want %v, and who leads it reads %q", what, list, pushed[0].Halted, stopped, line)
+	}
+}
+
 func (p *tide) stop(id string) {
 	p.t.Helper()
 	p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
@@ -33,8 +56,11 @@ func TestNoStoppedSessionGoesOnByItself(t *testing.T) {
 	p.l.hello.Presses = true
 	all := p.everyKind()
 	for _, x := range all {
+		p.shows(x[0]+" at work", x[1], false)
 		p.stop(x[1])
+		p.shows(x[0]+" that still stops", x[1], false)
 		p.halted(x[1])
+		p.shows(x[0], x[1], true) // also while those that it leads are still at work
 	}
 	for _, x := range all {
 		what, id := x[0], x[1]
@@ -55,14 +81,17 @@ func TestNoStoppedSessionGoesOnByItself(t *testing.T) {
 			if x := p.session(id); x.State != wire.Idle || x.Halter != "phone" {
 				t.Errorf("%s, %s: %s, stopped by %q", what, when, x.State, x.Halter)
 			}
+			p.shows(what+", "+when, id, true)
 		}
 	}
 	slices.Reverse(all) // so that no report comes in between
 	for _, x := range all {
 		what, id := x[0], x[1]
 		p.write(id, "go on")
+		p.shows(what+" with a message", id, false)
 		p.ends(id)
 		p.ends(id)
+		p.shows(what+" after a message", id, false)
 		drain(p.l)
 		p.happen(id, ownTurn)
 		if list := p.ownStops(); len(list) != 0 {
@@ -139,6 +168,7 @@ func TestWhoWasNotStoppedGoesOnByItself(t *testing.T) {
 		for _, x := range p.everyKind() {
 			what, id := x[0], x[1]
 			ends(p, id)
+			p.shows(how+", "+what, id, false)
 			for _, when := range []string{"at once", "after a new start"} {
 				if when == "after a new start" {
 					p.pier.again()
@@ -149,6 +179,7 @@ func TestWhoWasNotStoppedGoesOnByItself(t *testing.T) {
 					t.Errorf("%s, %s, %s: %s, stopped by %q, the app got %+v", how, what, when, x.State, x.Halter, list)
 				}
 				p.happen(id, wire.Event{Kind: wire.Done})
+				p.shows(how+", "+what+", "+when, id, false)
 			}
 		}
 		for _, role := range []string{wire.Lead, wire.Coordinator} {
@@ -379,6 +410,7 @@ func TestAMessageTakenBackLeavesASessionStopped(t *testing.T) {
 	if x := p.session(boss); x.Halter != "" || len(p.reports(boss, kid)) != 1 {
 		t.Fatalf("with a message: stopped by %q, %d reports", x.Halter, len(p.reports(boss, kid)))
 	}
+	p.shows("with a message", boss, false)
 	if code, text := p.press("phone", boss, "back", name); code != http.StatusAccepted {
 		t.Fatal(code, text)
 	}
@@ -401,6 +433,7 @@ func TestAMessageTakenBackLeavesASessionStopped(t *testing.T) {
 	if x := p.session(boss); busy(x) {
 		t.Errorf("it goes on with the report: %s", x.State)
 	}
+	p.shows("taken back", boss, true)
 	drain(p.l)
 	p.happen(boss, ownTurn)
 	if list := p.ownStops(); len(list) != 1 {

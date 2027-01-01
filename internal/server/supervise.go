@@ -479,7 +479,7 @@ func (s *Server) row(me, x wire.Session) string {
 	if x.Limit != nil {
 		return rowAs(me, x, s.limitSays(x.Limit))
 	}
-	if !busy(x) && s.waitsForWork(x) {
+	if !busy(x) && !halted(x) && s.waitsForWork(x) { // one that was stopped does not hear of that work
 		x.State = waiting
 	}
 	return row(me, s.timed(x))
@@ -528,7 +528,7 @@ func rowAs(me, x wire.Session, says string) string {
 	}
 	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error",
 		waiting: "waits for its own sessions"}[x.State]
-	if x.State == wire.Idle && x.Halter != "" { // the end of its turn does not say so
+	if halted(x) { // the end of its turn does not say so
 		state = "stopped before it was finished"
 	}
 	if x.State == waiting && len(x.Landings) > 0 {
