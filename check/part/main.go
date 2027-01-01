@@ -83,8 +83,7 @@ func run(args []string) error {
 		return errors.New("there are no tests in this part")
 	}
 	todo := rounds(mine, took)
-	// As many at the same time as go test has packages at work.
-	beside := runtime.GOMAXPROCS(0)
+	beside := atOnce(runtime.GOOS, runtime.GOMAXPROCS(0))
 	fmt.Printf("part %d of %d: %d rounds of tests, %d beside each other, %.0f seconds of tests by %s\n", part, of, len(todo), beside, took.of(mine), timesFile)
 	began := time.Now()
 	out := &oneByOne{w: os.Stdout}
@@ -110,6 +109,16 @@ func run(args []string) error {
 	whole.tell(os.Stdout)
 	fmt.Printf("part %d of %d ran %d of the %d tests, in %.0f seconds\n", part, of, len(whole.ran), len(all), time.Since(began).Seconds())
 	return errors.Join(errors.Join(errs...), errors.Join(whole.held...), same(mine, whole.ran))
+}
+
+// atOnce is how many rounds run beside each other. It is never more than go test has packages at
+// work. On Windows it is one less: there a test starts many programs, and that takes the processor. With
+// one for each processor the same test took almost twice as long, and some have a clock of their own.
+func atOnce(system string, processors int) int {
+	if system == "windows" {
+		processors--
+	}
+	return max(1, processors)
 }
 
 // program is the test program of a package. It runs in the folder of that package.
