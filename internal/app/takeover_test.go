@@ -69,3 +69,15 @@ func TestStartALeadThatTakesOver(t *testing.T) {
 		}
 	}
 }
+
+// The text for a lead says when it builds itself and when it divides, and where a decision goes.
+func TestLeadHearsWhenItBuildsItself(t *testing.T) {
+	for _, x := range []string{"at most three tasks that touch the same part of the code", "build it yourself", "give each task to a session of its own, with start_session", "and not again in the plan"} {
+		if !strings.Contains(leadNote, x) {
+			t.Errorf("a lead does not hear %q", x)
+		}
+	}
+	if strings.Contains(leadNote, "other sessions do the work") || strings.Contains(coordinatorNote, "build it yourself") {
+		t.Error("the texts say two things, or a coordinator builds too")
+	}
+}
