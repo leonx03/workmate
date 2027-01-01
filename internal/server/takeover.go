@@ -227,8 +227,8 @@ func (s *Server) superviseTakeover(me wire.Session, l *link, q *wire.SupervisorA
 	}
 	list := s.reached(me, l)
 	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == q.To })
-	if i < 0 {
-		return nil, errNoSuch
+	if i < 0 { // not errNoSuch: by that an app knows an older server
+		return nil, errors.New("there is no lead with that name under you; show_sessions gives the names. Nothing started")
 	}
 	x := list[i]
 	switch {

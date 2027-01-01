@@ -65,6 +65,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 #leadin .kept small{margin-top:2px;overflow-wrap:anywhere}#leadin button.kept:focus-visible{outline-offset:-2px}#leadin button.kept:hover .said{text-decoration:underline;text-underline-offset:3px}.kept .own{font-weight:650}#leadin .kept.off .said{text-decoration:line-through;color:var(--dim)}.kept.new{box-shadow:inset 3px 0 var(--z);padding-left:12px}.four{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
 .kept.older{font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.kept.older:hover{color:var(--ink)}.sa{padding:0 0 12px}.sa .ops{margin-top:4px}.sa .bad{margin-top:8px;overflow-wrap:anywhere}#leadin ul{margin:0;padding:0;list-style:none}
 .sbox{padding:10px 14px;border-left:3px solid var(--hott);background:var(--side);margin:4px 0 8px;overflow-wrap:anywhere}.sbox p{margin-top:4px}#leadin .sbox ul{margin-top:6px;padding-left:20px;list-style:disc}
+.sbox.calm{border-left-color:var(--dim)}.whose{display:grid;justify-items:start;gap:4px;margin:12px 0}.passed{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:var(--dim)}.passed span{min-width:0;overflow-wrap:anywhere}
 #log>.hit{outline:2px solid var(--ink);outline-offset:-2px}.struck{font-size:13px;color:var(--dim)}
 /* What stays of it above the message that came after it: one line. */
 .old{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.old::before{content:"▸"}.old[aria-expanded=true]::before{content:"▾"}.old::after{content:"";flex:1;border-top:1px solid var(--line)}.old:hover{color:var(--ink)}
@@ -1425,7 +1426,7 @@ function subRow(s, x, word) {
 const sumOf = s => { const n = k => subsOf(s).filter(x => k.includes(x.state)).length; return [[n(['running', 'asking']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done'], [s.now?.more, 'more']].filter(([n]) => n).map(x => x.join(' ')).join(', ') };
 const moreSubs = s => s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
 function threadList(supervisor) {
-  if (!threadsOf(supervisor).length && !subsOf(supervisor).length) return [el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, startedBy(supervisor).length ? 'No open threads. The finished ones are archived.' : `No threads yet. Say what has to be done, and the ${ROLES[supervisor.role]} starts a thread for it.`)];
+  if (!threadsOf(supervisor).length && !subsOf(supervisor).length) return [el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, supervisor.next ? 'Another lead took over from this one, with its threads.' : startedBy(supervisor).length ? 'No open threads. The finished ones are archived.' : `No threads yet. Say what has to be done, and the ${ROLES[supervisor.role]} starts a thread for it.`)];
   if (supervisor.role === 'coordinator') return pieceList(supervisor);
   // What is at work stays in its place, however many steps come in.
   const mine = threadsOf(supervisor).sort((a, b) => jobOf(a) === 'busy' && jobOf(b) === 'busy' ? (b.now?.since || 0) - (a.now?.since || 0) : b.updated - a.updated), subs = subsOf(supervisor);
@@ -1580,7 +1581,7 @@ function drawState(s = ses && rowOf(ses.id)) {
   const last = Math.max(0, ...(got?.lines || []).map(numberOf)); if (got) { st.mark ??= last; const now = [got.n || 0, last]; if (now.join() !== seen?.join()) keep('states', {...load('states', {}), [s.id]: now}) }
   // What somebody reads in it stays in its place too, when something above that comes or goes.
   const inn = st.inn, y = e => e.getBoundingClientRect().top - inn.getBoundingClientRect().top, on = inn.scrollTop > 0 && [...inn.children].find(e => y(e) + e.offsetHeight > 0), was = on && y(on), held = inn.contains(document.activeElement);
-  mend(inn, [stateNote(s, is), st.fail ? el('div', {class: 'sbox', role: 'alert', 'data-k': 'fail'}, el('b', {}, got ? 'This can be older' : 'The state cannot be read now'), el('p', {}, sentence(st.fail)), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'again', onclick: () => { st.key = st.fail = ''; redoState() }}, 'Try again')))
+  mend(inn, [stateOver(s), stateNote(s, is), st.fail ? el('div', {class: 'sbox', role: 'alert', 'data-k': 'fail'}, el('b', {}, got ? 'This can be older' : 'The state cannot be read now'), el('p', {}, sentence(st.fail)), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'again', onclick: () => { st.key = st.fail = ''; redoState() }}, 'Try again')))
     : got ? '' : el('p', {class: 'dim', 'data-k': 'wait', role: 'status'}, 'Loading…'), got ? stateParts(s, got) : '']);
   if (on?.isConnected) inn.scrollTop += y(on) - was;
   if (held) inState();
@@ -1615,10 +1616,17 @@ function stateNote(s, is) {
   return is && el('div', {class: 'sbox', role: 'status', 'data-k': 'note'}, el('b', {}, 'The state is out of date'), el('p', {}, 'The lead worked on for ', clock(k.since), ' without writing anything down. Your words are right. The steps can be behind, and decisions can be missing.'),
     wrongOf('keep'), key('keep', asked ? 'Asked, for after its step of now' : 'Ask it to bring this up to date', asked || st.busy));
 }
+// stateOver says which lead this state comes from, and which one goes on with it.
+function stateOver(s) {
+  const t = s.took, box = (k, head, text, id) => el('div', {class: 'sbox calm', 'data-k': k}, el('b', {}, head), el('p', {}, ...honest(text)), rowOf(id) ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open/' + k, onclick: () => go('s/' + id)}, 'Open that lead')) : '');
+  return [s.next ? box('next', 'Another lead took over', `${leadName(s.next)} leads this goal now, with the sessions of this one and a copy of this state. Nothing changes here any more.`, s.next) : '',
+    t ? box('from', 'From the lead before', `All that is older than ${dayTime(t.at)} comes from ${leadName(t.from, t.title)}. That session does no more for this goal.`, t.from) : ''];
+}
+const leadName = (id, title) => { const s = rowOf(id); return s ? `“${called(s)}”` : title ? `“${title}”, which is deleted` : 'a lead that is deleted' };
 const stateHead = (name, by) => el('div', {class: 'sh', 'data-k': 'h/' + name}, el('h3', {}, name), el('span', {class: 'dim sm'}, by));
 function stateParts(s, got) {
   const st = ses.st, {asked, lines} = got, counts = asked.filter(x => !x.off), led = asked.some(x => x.led), list = s.role === LEAD && s.tasks || [], at = stepsAt(s);
-  const ask = x => stateItem(x, true, [dayTime(x.at), x.led && 'from the session that leads it', x.files?.length && x.text && 'with ' + x.files.join(', '), x.cut && 'there is more in the message', counts.length > 1 && x === counts.at(-1) && 'the newest counts'].filter(Boolean).join(' · '));
+  const ask = x => stateItem(x, true, [dayTime(x.at), x.before ? 'asked of the lead before' : x.led && 'from the session that leads it', x.files?.length && x.text && 'with ' + x.files.join(', '), x.cut && 'there is more in the message', counts.length > 1 && x === counts.at(-1) && 'the newest counts'].filter(Boolean).join(' · '));
   const all = asked.length < 5 || st.shown.has('asked') ? asked.map(ask) : [ask(asked[0]), olderKey('asked', `Show ${many(asked.length - 3, 'more message')}`, asked[1]), ...asked.slice(-2).map(ask)];
   const done = `${list.filter(t => t.state === 'done').length} of ${list.length} done`, cut = wasCut(s), turns = !cut && inTurn(s);
   const steps = !list.length ? '' : at ? [stateHead('Steps', ''), el('button', {class: 'kept', 'data-k': 'steps', onclick: () => { if (PHONE.matches) openState(false); stepsAt(rowOf(ses.id))?.() }}, el('span', {class: 'said'}, `${done}. See them ${at === toSteps ? 'under' : 'in'} the conversation ↓`))]
@@ -1636,11 +1644,11 @@ function stateItem(x, own, says) {
   const st = ses.st, on = st.acted === x.id, text = x.text + (x.cut ? ' …' : '') || (x.files || []).join(', '), long = text.length > 260 || text.split('\n').length > 4;
   const kids = [el('span', {class: 'said' + (own ? ' own' : '') + (long && !on ? ' four' : '')}, ...honest(text)), el('small', {}, ...honest(x.off ? `Struck out by ${x.off}. ${x.over ? 'Another line took its place.' : 'It does not get this back.'}` : says))];
   const how = {class: 'kept' + (x.off ? ' off' : '') + (!own && numberOf(x) > st.mark ? ' new' : ''), 'data-k': 'i/' + x.id};
-  if (x.over) return el('div', how, ...kids);
+  if (x.over || rowOf(ses.id)?.next) return el('div', how, ...kids); // nothing can change it
   const strike = () => stateDoes(x.id, 'strike', {id: x.id, off: !x.off}, () => { // the row and a step say it too, a moment later
     const now = [...st.got.asked, ...st.got.lines].find(y => y.id === x.id); if (now) now.off = x.off ? '' : me.name || 'you'; $('told').textContent = x.off ? 'It counts again' : 'Struck out' });
   return [el('button', {...how, 'aria-expanded': String(on), onclick: () => { st.acted = st.acted === x.id ? null : x.id; st.wrong = null; redoState(); const e = st.inn.querySelector('.sa'), low = e && e.getBoundingClientRect().bottom - st.inn.getBoundingClientRect().bottom; if (low > 0) st.inn.scrollTop += low }}, ...kids),
-    on ? el('div', {class: 'sa', 'data-k': 'a/' + x.id}, el('div', {class: 'ops'}, own ? el('button', {class: 'b', 'data-k': 'to/' + x.id, onclick: () => toSaid(x.seq)}, 'Go to the message') : '',
+    on ? el('div', {class: 'sa', 'data-k': 'a/' + x.id}, el('div', {class: 'ops'}, own && !x.before ? el('button', {class: 'b', 'data-k': 'to/' + x.id, onclick: () => toSaid(x.seq)}, 'Go to the message') : '',
       el('button', {class: 'b', 'data-k': 'strike/' + x.id, onclick: strike}, x.off ? 'Counts after all' : own ? 'Does not count any more' : 'Not right')), wrongOf(x.id)) : ''];
 }
 // toSaid goes to a message, and reads back to it if it is further up than what is loaded.
@@ -1653,6 +1661,9 @@ async function toSaid(seq) {
 }
 // struckLine is what somebody did in the state, in the conversation: struck something out, took that back, or asked for more.
 const struckLine = (e, says) => el('div', {class: 'struck'}, ...honest(says + (e.by && e.by !== me.name ? ' · ' + e.by : '')));
+// passLine is where one lead took over from another, in the conversation of both.
+const passLine = (id, title, says) => { const text = el('span'), open = el('button', {class: 'b', onclick: () => go('s/' + id)}, 'Open that lead'); return named(el('div', {class: 'passed by'}, text, open), () => { text.replaceChildren(...honest(says(leadName(id, title)))); open.hidden = !rowOf(id) }) };
+const BEGINS = 'The new lead goes on from the state of the one before it.'; // for the words of Workmate itself in its first message
 const ofState = e => e?.kind === 'user' && /^(struck|keep)$/.test(e.pressed);
 function drawThreads(supervisor) {
   const box = $('threads'), spine = $('spinec'); box.hidden = !supervisor;
@@ -2138,13 +2149,17 @@ function step(e) {
   case 'told': ses.cut = after; return toldMark(e);
   case 'showed': ses.cut = after; return showedMark(e);
   case 'choice': ses.cut = after; return choiceMark(e);
+  case 'took': ses.cut = after; return e.took && passLine(e.took.from, e.took.title, lead => `Took over at ${dayTime(e.at)} from ${lead}.`);
+  case 'passed': ses.cut = after; return passLine(e.from, e.text, lead => `At ${dayTime(e.at)} ${lead} took over from this one. This lead leads nothing any more.`);
   case 'struck': ses.cut = after; return struckLine(e, `${e.ok ? 'You struck out' : 'Counts again'}: ${e.text || ''}`);
   case 'user': {
     // What was pressed in the state of a lead is no message of a person, and begins nothing. What was struck out has its own line.
     if (ofState(e)) { ses.cut = after; ses.said.set(e.id, e); if (e.pressed === 'struck') return null; if (ses.st) ses.st.asked = Math.max(ses.st.asked, e.at); return struckLine(e, 'You asked it to bring its state up to date') }
+    if (e.pressed === 'take') e = {...e, text: BEGINS};
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.next.push(e); ses.flow.push({seq: e.seq, user: e});
     ses.said.set(e.id, e); ses.arrived();
+    if (e.pressed === 'take' && !e.cut) return puts(e, el('div', {class: 'struck'}, BEGINS));
     if (!e.cut && (e.answers || !e.from)) return puts(e, e.answers ? answerMark(e) : el('div', {class: 'u'}, el('div', {}, e.text ? el('div', {}, e.text) : '', ...added(e.files || []))));
     if (e.cut === 'limit') return wentOn(e);
     if (e.cut) { // the same turn, after it was cut off
@@ -4421,7 +4436,7 @@ function cutLine(e) {
 }
 // gaveLine says that the agent got again what was asked, and shows exactly the text that it got.
 function gaveLine(e) {
-  const id = ses.id, what = el('span'), rest = e.ok ? ' was given back' + (e.more ? ` · with ${many(e.more, 'later message')}` : '') : ' was not given back yet' + (e.why ? ': ' + e.why : '');
+  const id = ses.id, along = /^.{0,80}You take over from an earlier lead/.test(e.text || ''), what = el('span'), rest = e.ok ? along ? ' of the lead before was given along' : ' was given back' + (e.more ? ` · with ${many(e.more, 'later message')}` : '') : ' was not given back yet' + (e.why ? ': ' + e.why : '');
   const [b, box] = folded('', '', '', ...honest(e.text || '')); b.children[2].remove(); b.children[1].append(what, rest); box.tabIndex = 0;
   return named(el('div', {class: 'ln went by gave'}, ...(e.ok ? [b, box] : [el('div', {class: 'sm dim'}, what, rest)])), () => { what.textContent = rowOf(id)?.role === 'coordinator' ? 'What it keeps' : rowOf(id)?.role === LEAD && /^Your state, /m.test(e.text || '') ? 'The state' : e.from ? 'The task' : 'Your question' });
 }
@@ -4490,9 +4505,61 @@ function putAway(id) {
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), wideKey(s, () => box.close()), ...quietKey(() => box.close(), id), busy ? el('p', {}, asks ? 'This thread is still at work. Archive asks whether to stop it. To delete it, stop it first.' : s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
     stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
+    ...nextKey(s, () => box.close()),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (mayWipe() ? files : alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
+}
+// ---- A new lead takes over ----
+// notPassed says why no other lead can take over from this one now. The server holds it to the same.
+function notPassed(s) {
+  const c = computer(s.computer);
+  if (s.next) return rowOf(s.next) ? `${leadName(s.next)} took over from this lead already.` : 'Another lead took over from this one already.';
+  if (!me.mayApprove && !APP) return 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of that computer.';
+  if (!c.online) return `${nameUp(c)} is ${notThere(c)}.`;
+  if (astray(s)) return looseSays(s);
+  if (s.limit) return 'It waits for a usage limit, and then goes on. Stop it first.';
+  if (isBusy(s) || s.parked || s.compacting) return 'This lead is still at work. Stop it first, or wait until it is at rest.';
+  return s.unread?.length ? 'A message still waits for this lead. Take it back first, or wait until it is done.' : '';
+}
+// nextKey is the way to that behind the three dots of a lead, or why it is shut.
+function nextKey(s, shut) {
+  if (s.role !== LEAD) return [];
+  const why = notPassed(s), next = s.next && rowOf(s.next);
+  return [el('div', {class: 'ops'}, el('button', {class: 'b', disabled: !!why, onclick: () => { shut(); askNext(s.id) }}, 'Let a new lead take over'), next ? el('button', {class: 'b', onclick: () => { shut(); go('s/' + next.id) }}, 'Open that lead') : ''),
+    why ? el('p', {class: 'dim sm'}, ...honest(why)) : ''];
+}
+// askNext asks with which model, and does it. The name of the new lead is made once, so a press that is sent
+// again counts once, and the row of this one says it too if the answer got lost.
+function askNext(id) {
+  const name = newName(), s = rowOf(id), c = computer(s.computer); let busy = false, opened = false; // the row can tell it before the answer does
+  const who = picker(mayGoOn(c, s), s, () => {}, (kind, model) => seatFor(computer(s.computer), s.folder, s.place, kind, model), {held: true});
+  const why = el('p', {role: 'status'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), lands = el('p', {class: 'dim sm'}), head = el('h2', {id: 'nexthead', tabindex: '-1', style: 'outline:none'}, 'Let a new lead take over?');
+  const model = el('div', {class: 'whose'}, el('span', {}, 'Model of the new lead'), who), act = el('button', {class: 'b main', onclick: () => press()}), shut = el('button', {class: 'b shut', onclick: () => box.close()}), opens = el('button', {class: 'b', onclick: () => there(rowOf(id)?.next)}, 'Open that lead');
+  const box = belowBox = el('dialog', {class: 'put', 'aria-labelledby': 'nexthead', onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); if (belowBox === box) belowBox = null }}, head,
+    el('p', {}, 'It begins an empty conversation with a copy of the state: what was asked, the steps and what was decided. The sessions of this lead, with their pull requests, are under the new one from then on.'),
+    el('p', {}, 'This lead stays here to read, and leads nothing any more. That cannot be undone.'), lands, model, why, wrong, el('div', {class: 'ops'}, act, opens), shut);
+  const there = to => { opened = true; box.close(); if (to) go('s/' + to) };
+  box.fill = () => {
+    const s = rowOf(id); if (!s) return box.close(); // it was deleted
+    if (s.next === name && rowOf(name)) return box.isConnected && there(name);
+    const no = busy ? '' : notPassed(s), waits = (s.landings || []).map(x => `${x.repo}#${x.number}`);
+    why.textContent = no; why.hidden = !no; model.hidden = !!s.next; lands.hidden = !waits.length || !!s.next; lands.textContent = `What waits for its checks does not merge any more: ${waits.join(', ')}. The new lead hears that, and can ask for it again.`;
+    act.disabled = busy || !!no; act.hidden = !!s.next; act.textContent = busy ? 'Starting…' : 'Let it take over'; opens.hidden = busy || !s.next || !rowOf(s.next); shut.textContent = busy || s.next ? 'Close' : 'Cancel';
+  };
+  const press = async () => {
+    wrong.hidden = true; let to;
+    try { to = pick(who) } catch (e) { wrong.textContent = e.message; wrong.hidden = false; return }
+    const now = rowOf(id), share = !!now.own && accountOf({...now, ...to})?.kind !== 'own';
+    if (share && !confirm('This lead was on a local model until now. May its whole state go to an outside model?')) return;
+    busy = true; box.fill();
+    try { const r = await call('POST', `/api/sessions/${id}/takeover`, {id: name, ...to, share}); if (box.isConnected) there(r.id); else if (!opened) note('The new lead took over.') }
+    catch (e) {
+      const says = e.status === 404 && /page not found/.test(e.message) ? 'The server is older than this page and cannot do this yet. Nothing changed.' : isLost(e) ? 'The server gave no answer, so it is not known whether this happened. Press once more: it happens only once.' : 'Nothing changed: ' + e.message;
+      busy = false; wrong.textContent = says; wrong.hidden = false; if (box.isConnected) box.fill(); else note(says);
+    }
+  };
+  document.body.append(box); box.fill(); box.showModal(); head.focus();
 }
 // ---- Stop and Archive with the sessions below ----
 // A lead can take the sessions below it along, at every depth. The server does for each what it does when

@@ -293,6 +293,16 @@ const cases = {
       }
       await press('i/k2'); await is('its buttons go'); await shuts(t); await is('it closes');
     },
+    // A new lead took over: a line comes in the conversation, and a notice in the state.
+    'passed': async (t, is) => {
+      for (const open of [false, true]) {
+        if (open) { await opens(t); await is('it opens') }
+        await t.do(async () => { W.others = [{id: 's2', title: 'Look at the order button (2)', state: 'running', role: 'manager', took: {from: 's1', title: 'Look at the order button', at: Date.now()}, computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: 1, last: 1}]; on.session(W.others[0]); W.steps(['passed', {from: 's2', by: 'phone', text: 'Look at the order button (2)', at: Date.now()}]); W.row({next: 's2'}); await W.frames(4) });
+        if (open) await t.p.locator('#leadin .sbox.calm').waitFor(); await t.settle(); await is(`another lead took over, ${open ? 'open' : 'closed'}`, true);
+        await t.do(async () => { W.row({next: undefined}); await W.frames(4) }); await t.settle(); await is('as before');
+      }
+      await shuts(t); await is('it closes');
+    },
     // Each notice comes and goes, while it is closed and while it is open.
     ...Object.fromEntries([['held', {held: 1}, {held: 0}, 'not saved'], ['late', {since: 1}, {since: 0}, 'out of date']].map(([name, on, off, says]) => [name, async (t, is) => {
       const bad = t.p.locator('.sl .bad', {hasText: says}), box = t.p.locator('#leadin .sbox');

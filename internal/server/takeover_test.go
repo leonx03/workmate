@@ -368,7 +368,7 @@ func TestTakeoverByACoordinator(t *testing.T) {
 		{"a lead that is at work", m.boss, m.man, nil, "still at work"},
 		{"a lead of the user", m.boss, other, nil, "you did not start that lead"},
 		{"an ordinary session to take over from", m.boss, plain, nil, "is no lead"},
-		{"none", m.boss, "nobody", nil, "no such session"},
+		{"none", m.boss, "nobody", nil, "no lead with that name"},
 	} {
 		if got, why := ask(x.who, x.to, x.change); !strings.Contains(why, x.says) {
 			t.Errorf("%s: %+v %s", x.what, got, why)

@@ -147,6 +147,7 @@ const roleLead, roleManager = "lead", "manager"
 func starting(t agent.Tool) agent.Tool {
 	fields := maps.Clone(t.Input["properties"].(map[string]any))
 	fields["role"] = map[string]any{"type": "string", "enum": []string{roleLead}, "description": "Give lead for one goal of several steps that have to be done one after the other. That session keeps a list of tasks, starts a session of its own for each, and you get a message when all of it has ended. Leave out for all other work."}
+	fields["takes_over"] = text("Only with role lead: the name of a lead that you started, as show_sessions gives it, when a new one has to go on with its goal. The new one begins an empty conversation with a copy of the state of that lead, and the sessions of that lead are under it from then on. That lead leads nothing any more, and this cannot be undone. It must be at rest. Say in task only what is new.")
 	t.Input = input([]string{"task", "title"}, fields)
 	t.Description += " Without role it is an ordinary session, which has no list of tasks and cannot start sessions. Only role makes a lead: a skill with that name, or the word lead in the task or the title, does not."
 	return t
@@ -255,6 +256,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		Question, File                                                                 string
 		Options                                                                        []string
 		Advice                                                                         int
+		TakesOver                                                                      string `json:"takes_over"`
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -266,6 +268,12 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 			return "role can only be lead; leave it out for an ordinary session. Nothing started.", false
 		}
 		do = "manage" // an older server does not know this, and so starts nothing
+	}
+	if over := strings.TrimSpace(q.TakesOver); over != "" && tool == "start_session" {
+		if do != "manage" {
+			return "only a lead can take over from a lead: give role lead too, or leave takes_over out. Nothing started.", false
+		}
+		do, q.Session = "takeover", over // the same for an older server
 	}
 	ask := wire.SupervisorAsk{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Lines: q.Lines, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
@@ -292,6 +300,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 		return "The server is older than Workmate on this computer and cannot start a lead yet, so nothing started. Tell the user to update the server.", false
+	}
+	if do == "takeover" && err != nil && (err.Error() == "there is no such session under this one" || err.Error() == "unknown request") { // the same
+		return "The server is older than Workmate on this computer and cannot let a lead take over yet, so nothing started. Tell the user to update the server.", false
 	}
 	if do == "tasks" && err != nil && err.Error() == "this session does not lead others" { // the same, and no error: the work is as good without it
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", true
@@ -323,7 +334,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
 		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false
 	}
-	if (errors.Is(err, errNoServer) || errors.Is(err, errNoData)) && slices.Contains([]string{"start", "manage", "send"}, do) {
+	if (errors.Is(err, errNoServer) || errors.Is(err, errNoData)) && slices.Contains([]string{"start", "manage", "takeover", "send"}, do) {
 		return a.says("The server", "Workmate") + " did not answer. It may have got this, so look with show_sessions before you do it again.", false
 	} else if err != nil {
 		return err.Error(), false
@@ -343,7 +354,7 @@ func (a *App) leadsFreely(w work) bool { return a.mode() == wire.ModeAuto && a.a
 // there. All reasons to ask about a lead stand in one question.
 func (a *App) letGive(session, do string, got wire.SupervisorAnswer) error {
 	w := a.works.get(session)
-	why, does := a.whyWaits(w, got.Leaves || !got.StartsLead), map[string]string{"start": "start a session", "manage": "start a lead", "send": "message a session"}[do]
+	why, does := a.whyWaits(w, got.Leaves || !got.StartsLead), map[string]string{"start": "start a session", "manage": "start a lead", "takeover": "let a new lead take over", "send": "message a session"}[do]
 	if got.StartsLead && !got.Leaves && !got.Tells && a.leadsFreely(w) {
 		return a.wentOnBecause(session, does, got.Ask, "Agents go on by themselves on this computer, also "+a.accountName(w.Account)+" in "+w.Folder+". A lead gets no more rights than this session has.")
 	}

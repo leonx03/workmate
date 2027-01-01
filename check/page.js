@@ -873,6 +873,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('#leadin').getByText('1 of 3 done').count() === 1 && await p.locator('.s .t', {hasText: 'Sweep the hall'}).count() === 1, 'its state opens above that, with what it decided, and no step stands there twice');
   await p.locator('.sl').click(); await p.locator('#leadin').waitFor({state: 'detached'});
   await shot(p, 'lead');
+  await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click();
+  must(await p.locator('dialog.put').getByRole('button', {name: 'Let a new lead take over', exact: true}).count() === 1, 'behind the three dots of a lead stands the way to a new one');
+  await p.locator('dialog.put').getByRole('button', {name: 'Close', exact: true}).click(); await p.locator('dialog.put').waitFor({state: 'detached'});
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
   await p.locator('#in .boss').click();
