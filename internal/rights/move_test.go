@@ -2056,8 +2056,7 @@ func places(r *rand.Rand) ([]wire.Folder, Setting) {
 var ways = [][2]string{{"/w/a", "/x/a"}, {"/w/a/b", "/w/d/b"}, {"/w/a/b", "/x/b"}, {"/w/d", "/w/a/d"}, {"/w/a/new", "/x/new"}, {"/x", "/w/x"}, {"/w", "/x/w"}}
 
 // Over many of those lists, moved with one of the buttons. It takes long, so it is two tests. The checks
-// of a pull request deal tests out over jobs by their names, in turn; see check/part. So two names that
-// follow each other are never in the same job.
+// of a pull request deal the slowest tests out first, each to another job; see check/part.
 func TestMoveByChance(t *testing.T)     { moveByChance(t, 0) }
 func TestMoveByChanceMore(t *testing.T) { moveByChance(t, 4) }
 
