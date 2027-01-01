@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -4219,5 +4220,60 @@ func TestWhatALockedSupervisorMissed(t *testing.T) {
 				t.Errorf("%s: it went away from its coordinator", what)
 			}
 		}
+	}
+}
+
+// A lead that waits for a message after an answer lifted its lock does not hear how a key change or a
+// private task ended either. It comes later, once the coordinator wrote to it.
+func TestCountedLeadHearsOfOtherThingsLater(t *testing.T) {
+	lifts := func(n *net, boss, lead string) {
+		t.Helper()
+		for range maxAlone {
+			if _, err := n.srv.store.Append(lead, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "x", From: boss, By: wire.Coordinator, Account: "c", Model: "big"}, wire.Event{Kind: wire.Done}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.finish(lead, "I wait")
+		if _, err := n.srv.store.Append(boss, wire.Event{Kind: wire.LeftChoice, Choice: &wire.Choice{ID: "c1", Question: "Which?", Options: []string{"a", "b"}, Session: lead}}); err != nil {
+			t.Fatal(err)
+		}
+		_, mark, _ := n.srv.store.Lock(lead)
+		if code := n.do("phone", "", "POST", "/api/sessions/"+boss+"/messages", map[string]string{"answers": "c1", "text": "a", "lets": mark}); code != http.StatusNoContent {
+			t.Fatal(code)
+		}
+		if x := n.session(lead); !x.Awaits || x.Alone != 0 {
+			t.Fatalf("%+v", x)
+		}
+	}
+	writes := func(n *net, boss, lead string) {
+		t.Helper()
+		if _, err := n.srv.store.Append(lead, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "go on", From: boss, By: wire.Coordinator, Account: "c", Model: "big"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	k := newKeyNet(t, true)
+	lead := k.thread(k.pc, k.boss, wire.Lead, "c", "big")
+	lifts(k.net, k.boss, lead)
+	end, was := wire.KeyTell{ID: "one", Session: lead, End: laid.StillWorks}, k.session(lead).Last
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != http.StatusConflict || k.session(lead).Last != was {
+		t.Errorf("a key change: %d %s", code, text)
+	}
+	writes(k.net, k.boss, lead)
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != http.StatusNoContent {
+		t.Errorf("a key change, after a message: %d %s", code, text)
+	}
+
+	a := newAskNet(t)
+	boss := a.begin(a.pc, "/w", "c", "big", wire.Coordinator)
+	lead = a.thread(a.pc, boss, wire.Lead, "c", "big")
+	lifts(a.net, boss, lead)
+	ask := privateAsk{ID: "one", Session: lead, Computer: a.pc}
+	if was := a.session(lead).Last; a.srv.tellAsker(ask, "it is done") || !a.srv.asker(ask) || a.session(lead).Last != was {
+		t.Error("a private task: it hears it, or never will")
+	}
+	writes(a.net, boss, lead)
+	if !a.srv.tellAsker(ask, "it is done") {
+		t.Error("a private task: it does not hear it after a message")
 	}
 }
