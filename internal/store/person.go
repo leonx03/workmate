@@ -41,7 +41,7 @@ func (s *session) isPure(msg wire.Event) bool {
 	case msg.Cut != "": // and it finishes what ended on a limit before that too
 		return s.cut.pure && !slices.ContainsFunc(s.cut.prior, func(p *begun) bool { return !p.pure })
 	}
-	return fromPerson(msg)
+	return fromPerson(msg) && msg.Pressed != wire.PressedTake // the new lead gets what the one before it kept
 }
 
 // OfPerson reports whether only persons began the turn that goes on, for its whole length. Before a

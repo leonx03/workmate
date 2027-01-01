@@ -299,6 +299,8 @@ const (
 const (
 	PressedStruck = "struck" // they struck something out, or took that back
 	PressedKeep   = "keep"   // bring your state up to date
+
+	PressedTake = "take" // the first message of a Lead that they let take over from another one
 )
 
 // What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
@@ -332,6 +334,55 @@ const (
 	KeptLine = "line"   // Line. It never changes: a later one can take its place
 	Struck   = "struck" // By struck out what ID names, or with OK unset took that back; Text is the begin of it, for the page
 )
+
+// A Lead can take over from an earlier one. Only the server makes these steps. The first write of the new
+// one has all that it got, with Took behind that. From that write on it leads the sessions of the earlier
+// one, which leads nothing any more: that follows from Took alone, and Passed only says so there.
+const (
+	WasAsked = "wasasked" // in the new one: what was asked of an earlier one, at its own time. From, if the session that leads it wrote it; Files has only names; Why is set if a person stopped the work on it, with OK if that had not begun
+	Took     = "took"     // in the new one: Took, and By let it
+	Passed   = "passed"   // in the earlier one: From took over, with the title Text, and By let it
+)
+
+// Takeover says from which Lead a new one took over.
+type Takeover struct {
+	From  string   `json:"from"`
+	Title string   `json:"title,omitempty"` // as it was then
+	At    int64    `json:"at,omitempty"`
+	Older []string `json:"older,omitempty"` // those that led before that one, the last one first
+
+	// The rest is only in the step, and no page gets it. Kept is when the state was last brought up to
+	// date, Heard, Faults and Checks are what the earlier one was told, and Lands what waited for it.
+	Kept   int64     `json:"kept,omitempty"`
+	Heard  []HeardOf `json:"heard,omitempty"`
+	Faults []Fault   `json:"faults,omitempty"`
+	Checks []Checked `json:"checks,omitempty"`
+	Lands  []Land    `json:"lands,omitempty"`
+}
+
+// ForPage is that without the rest.
+func (x Takeover) ForPage() *Takeover {
+	return &Takeover{From: x.From, Title: x.Title, At: x.At, Older: x.Older}
+}
+
+// HeardOf is how far a supervisor was told of a session: see About, Upto, Waits and Under.
+type HeardOf struct {
+	Session string `json:"session"`
+	About   int64  `json:"about,omitempty"`
+	Upto    int64  `json:"upto,omitempty"`
+	Waits   int64  `json:"waits,omitempty"`
+	Under   int64  `json:"under,omitempty"`
+}
+
+// TakeOver is what a page sends to let a new Lead take over. ID is the name of the new one, so that the
+// same press counts once.
+type TakeOver struct {
+	ID      string `json:"id"`
+	Account string `json:"account"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+	Share   bool   `json:"share"` // what a local model saw may go to an outside one
+}
 
 // The parts of the state of a Lead, for Line.Part.
 const (
@@ -389,6 +440,8 @@ type AskedLine struct {
 	Files []string `json:"files,omitempty"`
 	Led   bool     `json:"led,omitempty"` // the session that leads this one wrote it
 	Off   string   `json:"off,omitempty"` // the device that struck it out
+
+	Before bool `json:"before,omitempty"` // an earlier lead was asked this, so it is not in this conversation
 }
 
 // StateLine is a Line as it is now.
@@ -569,6 +622,7 @@ type Event struct {
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
 	Quiet    *QuietTurn `json:"quiet,omitempty"`
+	Took     *Takeover  `json:"took,omitempty"`
 
 	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
 	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
@@ -706,6 +760,12 @@ type Session struct {
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
 	// then, so an older page shows it as stopped. Never changed, only replaced.
 	Limit *AtLimit `json:"limit,omitempty"`
+
+	// Took is of a Lead that took over from an earlier one; never changed. Next is of that earlier one:
+	// the Lead that leads in its place now. The store finds it each time, and so Parent too: of a session
+	// that a Lead started, it is the one that leads it now.
+	Took *Takeover `json:"took,omitempty"`
+	Next string    `json:"next,omitempty"`
 
 	// Undone are the last messages of a person that no agent carried out, the oldest
 	// first. Never changed, only replaced.
@@ -886,7 +946,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), waiting (the user sees what waits for them), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), takeover (start a Lead that takes over from To), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), waiting (the user sees what waits for them), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`

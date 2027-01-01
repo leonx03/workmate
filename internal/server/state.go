@@ -108,6 +108,9 @@ const notHeld = "this is not kept yet, because the server could not store it. It
 func (s *Server) keepLead(me wire.Session, tasks []wire.Task, lines []wire.Line) (wire.SupervisorAnswer, error) {
 	s.states.writing.Lock()
 	defer s.states.writing.Unlock()
+	if err := s.leadsNot(me.ID); err != nil { // that can have happened while this waited
+		return wire.SupervisorAnswer{}, err
+	}
 	state := s.store.LeadState(me.ID)
 	x, _ := s.states.get(me.ID)
 	fresh, err := checkLines(state, x.lines, lines)
@@ -421,7 +424,7 @@ func (s *Server) readState(w http.ResponseWriter, r *http.Request, _ caller) {
 	out := wire.LeadState{N: state.Keeps.N, Asked: []wire.AskedLine{}, Lines: []wire.StateLine{}, Held: held.lines, List: held.list}
 	for _, q := range asked {
 		id := store.OfMessage(q.Seq)
-		x := wire.AskedLine{ID: id, Seq: q.Seq, At: q.At, Text: s.wordsFor(me, q.Event), Led: q.Led, Off: state.Struck[id].By}
+		x := wire.AskedLine{ID: id, Seq: q.Seq, At: q.At, Text: s.wordsFor(me, q.Event), Led: q.Led, Before: q.Kind == wire.WasAsked, Off: state.Struck[id].By}
 		if all := []rune(x.Text); len(all) > maxAskedLine {
 			x.Text, x.Cut = string(all[:maxAskedLine]), true
 		}
@@ -441,6 +444,10 @@ func (s *Server) readState(w http.ResponseWriter, r *http.Request, _ caller) {
 // mayChange lets through who may send a message to that lead.
 func (s *Server) mayChange(w http.ResponseWriter, r *http.Request, c caller) (me wire.Session, ok bool) {
 	if me, ok = s.leadOf(w, r); !ok || s.apartStops(w, c, me) {
+		return me, false
+	}
+	if me.Next != "" {
+		http.Error(w, "another lead took over from this one, so change it there", http.StatusConflict)
 		return me, false
 	}
 	if err := s.moves.at(me.Computer, me.Folder); err != nil {

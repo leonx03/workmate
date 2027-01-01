@@ -451,7 +451,7 @@ const keptTalk = [['user', {id: 'u1', text: ASKS[0], by: 'phone'}], ['text', {te
 // keptLead is such a lead. row changes its row, keeps what that says of its state, and got what the server gives; act begins with the state open, unless shut.
 const keptLead = ({row, keeps, got, talk = keptTalk, shut, act, ...more} = {}) => ({at: 's/s1', both: true, talk, ...more, data: d => {
   Object.assign(d.state.sessions[0], {title: 'Order again', state: 'running', role: 'manager', prs: [], tasks: keptSteps(), list: {id: 9}, now: doing(12, 'Edit', 'orders.js', 9), keeps: {n: 30, at: NOW - 30 * MIN, since: NOW - 30 * MIN, decided: 2, avoid: 1, after: 1, ...keeps}, ...row}); d.lead = typeof got === 'string' ? got : keptState(got);
-}, act: async (p, on) => { await p.locator('.sl').waitFor(); await calm(p); if (!shut) await opensState(p); await act?.(p, on); await stateFits(p, on) }});
+}, act: async (p, on) => { await p.locator('.sl').waitFor(); await calm(p); if (!shut) await opensState(p); await act?.(p, on); if (await p.evaluate(() => view === 's/s1')) await stateFits(p, on) }});
 const opensState = async p => { await p.locator('.sl').click(); await p.locator('#leadin').getByText('Loading…').waitFor({state: 'detached'}); await p.locator('#leadin > *').first().waitFor(); await calm(p) };
 // stateFits measures that the state is at most half of the screen, and one line while it is closed; that something of the conversation stays, and that no step of the list stands on the page twice.
 const stateFits = async (p, on) => {
@@ -465,6 +465,16 @@ const keptItem = (p, text) => p.locator('#leadin .kept', {hasText: text}), state
 const newState = (p, got, keeps, row, ...steps) => p.evaluate(([got, keeps, row, steps, at]) => {
   const s = rowOf('s1'); if (got) window.leadNow = {...window.leadNow, ...got}; if (steps.length) on.steps({session: 's1', events: steps.map(([kind, more], i) => ({seq: ses.last + 1 + i, at, kind, ...more}))}); on.session({...s, ...row, keeps: {...s.keeps, ...keeps}});
 }, [got, keeps, row, steps, NOW]);
+// A lead at rest in a window that is its own server, or on a phone, that another one can take over from, and the two after that: s1 is the new one, and s2 the one before it.
+const restLead = ({row, act, data, ...more} = {}) => { const x = keptLead({shut: true, row: {state: 'idle', now: undefined, ...row}, act, ...more}); return {...x, data: d => { x.data(d); Object.assign(d.state.sessions[2], {parent: 's1', state: 'idle', now: undefined}); d.me.mayApprove = true; d.app.home = 'here'; data?.(d) }} };
+const AGO = 20 * MIN, overTalk = [['took', {by: 'phone', at: NOW - AGO, took: {from: 's2', title: 'Order again', at: NOW - AGO}}], ['user', {id: 'n1', pressed: 'take', by: 'phone', text: 'SECRET words of Workmate', at: NOW - AGO}], ['got', {id: 'n1'}], ['gaveback', {ok: true, more: 1, text: 'This comes from Workmate, not from the user. You take over from an earlier lead, the session s2. That one leads nothing any more.\n\n[2026-01-14 09:02 UTC, the user; the lead before you got it]\n' + ASKS[0] + '\n\nYour state, as that lead kept it last at 2026-01-14 11:30 UTC.\nSteps, 2 of 5 done'}], ['text', {text: 'I go on with the button in the list.'}]];
+const newLead = ({row, got, ...more} = {}) => restLead({talk: overTalk, got: {asked: [askedAt(3, 178, ASKS[0], {before: true}), askedAt(4, 105, ASKS[1], {before: true}), askedAt(20, 5, 'Make the button blue.')], ...got}, ...more, row: {title: 'Order again (2)', state: 'running', took: {from: 's2', title: 'Order again', at: NOW - AGO}, ...row}, data: d => { Object.assign(d.state.sessions[1], {title: 'Order again', role: 'manager', next: 's1', parent: undefined}); more.data?.(d) }});
+const oldLead = ({row, ...more} = {}) => restLead({talk: [...keptTalk, ['done', {ms: 9000}], ['passed', {from: 's2', by: 'phone', text: 'Order again (2)', at: NOW - AGO}]], ...more, row: {next: 's2', ...row}, data: d => { Object.assign(d.state.sessions[1], {title: 'Order again (2)', role: 'manager', took: {from: 's1', title: 'Order again', at: NOW - AGO}, parent: undefined}); d.state.sessions[2].parent = 's2'; more.data?.(d) }});
+const nextBox = async p => { await menuKey(p, 'Let a new lead take over'); await p.locator('dialog[open] h2', {hasText: 'Let a new lead take over?'}).waitFor(); await p.waitForTimeout(550) }, boxKey = (p, name) => p.locator('dialog.put').getByRole('button', {name, exact: true});
+// cannot looks behind the three dots: the way is there, shut, with the reason under it.
+const cannot = (row, why, data) => restLead({row, data, act: async p => { await menu(p); const b = boxKey(p, 'Let a new lead take over'); if (await b.isEnabled()) throw new Error('it can be pressed'); await says(p, 'dialog.put', why) }});
+const nextSent = async (p, want) => { const is = await p.evaluate(() => (window.nextPosts || []).map(({id, ...q}) => (/^[a-z0-9]{26}$/.test(id) ? '' : 'a bad name ') + JSON.stringify(q)).join(' | ')); if (is !== want) throw new Error('the server got ' + is) };
+const GOES = '{"account":"a1","model":"m1","effort":"high","share":false}';
 const leadTalk = [['user', {text: 'Make the order button work on small screens'}], ['text', {text: 'I start with the cause.'}], ['done', {ms: 9000}],
   ['user', {from: 's2', by: 'Workmate', text: 'This comes from Workmate, not from the user. A session that you gave work has ended its turn:\ns2 "Write a file hello.txt"\n\nThe button has a fixed width in cart.css.'}], ['text', {text: 'That is the cause.'}], ['user', {from: 'gone', by: 'Workmate', text: 'It is done.'}]];
 // A coordinator of the folder of all clients, with threads in the folders in it.
@@ -3754,6 +3764,70 @@ const states = {
     const is = await p.locator('#log > .struck').allTextContents(), away = on === 'phone' ? '' : ' · phone', want = [`You struck out: ${long} ${oneWord} · laptop`, 'Counts again: <b>Put</b> the button in the list' + away, 'You asked it to bring its state up to date' + away]; if (is.join('\n') !== want.join('\n')) throw new Error('the lines are ' + is.join(' | ')); if (/SECRET/.test(await p.locator('main').innerText())) throw new Error('what the lead gets shows');
   }}),
   'lead-state-given-back': keptLead({shut: true, talk: [...keptTalk, ['compacted', {ok: true, auto: true, before: 367000, after: 31000}], ['gaveback', {ok: true, more: 1, text: 'This comes from Workmate.\n\nYour state, last brought up to date at 11:30 UTC:\nSteps: 2 of 5 done'}], ['gaveback', {ok: true, text: askedShort}], ['text', {text: 'I go on with the button.'}]], act: async p => { await says(p, '#log', 'The state was given back · with 1 later message', 'Your question was given back') }}),
+  // ---- A new lead takes over ----
+  'takeover-menu': restLead({act: async p => { await menu(p); if (!await boxKey(p, 'Let a new lead take over').isEnabled()) throw new Error('it cannot be pressed') }}),
+  'takeover-menu-others': {at: 's/s2', both: true, act: async p => { await menu(p); if (await p.getByText('Let a new lead').count()) throw new Error('an ordinary session has it too') }},
+  'takeover-cannot-works': cannot({state: 'running'}, 'This lead is still at work. Stop it first, or wait until it is at rest.'),
+  'takeover-cannot-waits': cannot({unread: [{id: 'w1'}]}, 'A message still waits for this lead.'),
+  'takeover-cannot-limit': cannot({limit: {seq: 9, goes: NOW + 90 * MIN}}, 'It waits for a usage limit, and then goes on.'),
+  'takeover-cannot-off': {...cannot({}, 'desktop is not reachable', d => { d.state.computers[0].online = false }), on: 'phone'},
+  'takeover-cannot-done': cannot({next: 's2'}, '“Write a file hello.txt” took over from this lead already.'),
+  'takeover-cannot-browser': {...cannot({}, 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of a computer that is its own server.', d => { d.me.mayApprove = false }), both: false, on: 'phone'},
+  // The window of a computer that is linked to a server elsewhere, and the one of a computer that is its own server.
+  'takeover-cannot-linked': {...cannot({}, 'An agent on this computer could press this too. Do it on a phone, or in the Workmate window of a computer that is its own server.', d => { Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false}); d.app.home = 'server' }), on: 'window'},
+  'takeover-alone': {...restLead({data: onlyHere(), act: async p => { await menu(p); if (!await boxKey(p, 'Let a new lead take over').isEnabled()) throw new Error('it cannot be pressed') }}), on: 'window'},
+  'takeover-cannot-mouse': {...cannot({}, 'It does not work while a session uses the mouse of this computer, because that could press it too.', onlyHere(using('live'))), on: 'window'},
+  // The same while the question stands open.
+  'takeover-mouse-meanwhile': {...restLead({data: onlyHere(), act: async p => {
+    await nextBox(p); await p.evaluate(() => on.desk({session: 's3', desk: {state: 'live', program: 'Text Editor', until: Date.now() + 5e5}})); await says(p, 'dialog.put', 'while a session uses the mouse of this computer'); if (await boxKey(p, 'Let it take over').isEnabled()) throw new Error('it can be pressed');
+  }}), on: 'window'},
+  'takeover-ask': restLead({act: async p => { await nextBox(p); await says(p, 'dialog.put', 'with a copy of the state', 'leads nothing any more'); if (await p.getByText('What waits for its checks').isVisible()) throw new Error('nothing waits') }}),
+  'takeover-ask-merge': restLead({row: {landings: [{id: 'l1', repo: 'example/webshop', number: 14, commit: 'c1', base: 'main'}]}, act: async p => { await nextBox(p); await says(p, 'dialog.put', 'does not merge any more: example/webshop#14.') }}),
+  'takeover-ask-long': restLead({row: {title: long + ' ' + oneWord, landings: [1, 2, 3].map(n => ({id: 'l' + n, repo: 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', number: n}))}, act: nextBox}),
+  'takeover-goes': restLead({act: async p => {
+    await nextBox(p); await boxKey(p, 'Let it take over').click(); await p.locator('main .head h2', {hasText: 'Order again (2)'}).waitFor(); await nextSent(p, GOES); if (await p.locator('dialog[open]').count()) throw new Error('the box stays'); if (await p.getByText('The new lead took over.').count()) throw new Error('it says what the page shows already');
+  }}),
+  // A double press, or a key that is held down, has not read the question yet: nothing starts before half a second.
+  ...Object.fromEntries([['', {}], ['-wide', {on: 'phone', width: 390, height: 844}]].map(([name, size]) => ['takeover-twice' + name, {...restLead({act: async p => {
+    const asked = async () => { await p.locator('dialog[open] h2', {hasText: 'Let a new lead take over?'}).waitFor(); await calm(p); await nextSent(p, '') }, key = boxKey(p, 'Let a new lead take over');
+    const held = async () => { for (let i = 0; i < 4; i++) await p.keyboard.down('Enter'); await p.keyboard.up('Enter') }, shuts = async () => { await p.keyboard.press('Escape'); await boxGone(p) };
+    await menu(p); await twiceOn(p, key); await asked(); await shuts(); await menu(p); await key.focus(); await held(); await asked(); await shuts();
+    // At once on the answer itself, however the two boxes stand: with a mouse, with Enter, and after a press in the list of models above it.
+    const atOnce = (on, opens = true) => p.evaluate(([on, opens]) => { if (opens) askNext('s1'); const box = document.querySelector('dialog[open]'), act = [...box.querySelectorAll('button')].find(b => b.textContent === 'Let it take over'); if (on === 'model') { box.querySelector('.mdl').click(); box.querySelector('.pick dialog [aria-label=Effort] [aria-pressed=true]').click(); if (box.querySelector('.pick dialog').open) throw new Error('the list stays open') } act.focus(); if (on !== 'key') act.click() }, [on, opens]);
+    await atOnce('mouse'); await asked(); await shuts(); await atOnce('key'); await held(); await asked(); await p.waitForTimeout(550); await atOnce('model', false); await asked();
+    await p.waitForTimeout(550); await boxKey(p, 'Let it take over').click(); await p.locator('main .head h2', {hasText: 'Order again (2)'}).waitFor(); await nextSent(p, GOES);
+  }}), ...size}])),
+  'takeover-model': restLead({act: async p => {
+    await nextBox(p); await p.locator('dialog.put .mdl').click(); const list = p.getByRole('dialog', {name: 'Choose a model'}); await list.locator('summary', {hasText: 'Sonnet 5.6'}).first().click(); await list.locator('details', {hasText: 'Sonnet 5.6'}).last().getByRole('button', {name: 'low', exact: true}).click(); await pressBox(p, 'Let it take over'); await p.locator('main .head h2', {hasText: 'Order again (2)'}).waitFor(); await nextSent(p, GOES.replace('m1', 'm2').replace('high', 'low'));
+  }}),
+  'takeover-busy': restLead({act: async p => { await p.evaluate(() => { window.nextNo = 'wait' }); await nextBox(p); await boxKey(p, 'Let it take over').click(); const b = boxKey(p, 'Starting…'); await b.waitFor(); if (await b.isEnabled()) throw new Error('it can go twice') }}),
+  'takeover-refused': restLead({act: async p => { await p.evaluate(() => { window.nextNo = [409, 'a message still waits for this lead; take it back first, or wait until it is done'] }); await nextBox(p); await boxKey(p, 'Let it take over').click(); await says_(p, 'Nothing changed: a message still waits for this lead'); if (!await boxKey(p, 'Let it take over').isEnabled()) throw new Error('it cannot be tried again') }}),
+  'takeover-older-server': restLead({act: async p => { await p.evaluate(() => { window.nextNo = [404, '404 page not found'] }); await nextBox(p); await boxKey(p, 'Let it take over').click(); await says_(p, 'The server is older than this page and cannot do this yet. Nothing changed.') }}),
+  // No answer: pressed once more it is the same press. If it did happen, the row says so and the new lead opens.
+  'takeover-no-answer': restLead({act: async p => {
+    await p.evaluate(() => { window.nextNo = [502, 'bad gateway'] }); await nextBox(p); await pressBox(p, 'Let it take over'); await says_(p, 'Press once more: it happens only once.'); await p.evaluate(() => { window.nextNo = 'wait' }); await pressBox(p, 'Let it take over'); await boxKey(p, 'Starting…').waitFor();
+    if (await p.evaluate(() => new Set(window.nextPosts.map(q => q.id)).size) !== 1) throw new Error('the second press has another name');
+  }}),
+  'takeover-lost-answer': restLead({act: async p => { await p.evaluate(() => { window.nextNo = 'lost' }); await nextBox(p); await boxKey(p, 'Let it take over').click(); await p.locator('main .head h2', {hasText: 'Order again (2)'}).waitFor() }}),
+  // Another device was first, while the question stood open.
+  'takeover-first': restLead({act: async p => { await nextBox(p); await p.evaluate(() => on.session({...rowOf('s1'), next: 's2'})); await says(p, 'dialog.put', '“Write a file hello.txt” took over from this lead already.'); await boxKey(p, 'Open that lead').waitFor(); if (await boxKey(p, 'Let it take over').isVisible()) throw new Error('it can still be pressed') }}),
+  // From a local model to an outside one a person says yes, and a no sends nothing.
+  'takeover-private': restLead({row: {own: true, account: 'a4', model: 'own-model', effort: ''}, act: async p => {
+    const said = []; let yes = false; p.on('dialog', d => { said.push(d.message()); return yes ? d.accept() : d.dismiss() }); const to = async () => { await p.locator('dialog.put .mdl').click(); const list = p.getByRole('dialog', {name: 'Choose a model'}); await list.locator('summary', {hasText: 'Claude'}).first().click(); await list.locator('summary', {hasText: 'Opus 5.6'}).first().click(); await list.locator('details', {hasText: 'Opus 5.6'}).last().getByRole('button', {name: 'high', exact: true}).click() };
+    await nextBox(p); await to(); await pressBox(p, 'Let it take over'); await calm(p); await nextSent(p, ''); if (!/May its whole state go to an outside model/.test(said.join())) throw new Error('it asked ' + said); yes = true;
+    await pressBox(p, 'Let it take over'); await p.locator('main .head h2', {hasText: 'Order again (2)'}).waitFor(); const q = await p.evaluate(() => window.nextPosts[0]); if (!q.share || q.model !== 'm1') throw new Error('sent: ' + JSON.stringify(q));
+  }}),
+  'takeover-new': newLead({act: async p => { await says(p, '#log', 'Took over at', 'from “Order again”.', 'The new lead goes on from the state', 'The state of the lead before was given along'); if (/SECRET/.test(await p.locator('main').innerText())) throw new Error('the words of Workmate show as those of a person'); if (await p.locator('#log .u').count()) throw new Error('it looks like a message of a person') }}),
+  'takeover-new-state': newLead({act: async p => {
+    await opensState(p); await says(p, '#leadin', 'From the lead before', 'comes from “Order again”.', 'asked of the lead before', 'Make the button blue.'); await keptItem(p, 'Make the button blue.').click(); await stateKey(p, 'Go to the message').waitFor();
+    await keptItem(p, ASKS[0]).click(); await stateKey(p, 'Does not count any more').waitFor(); if (await stateKey(p, 'Go to the message').count()) throw new Error('that message stands in another conversation');
+  }}),
+  'takeover-new-opens': newLead({act: async p => { await p.locator('#log .passed').getByRole('button', {name: 'Open that lead'}).click(); await p.waitForFunction(() => view === 's/s2') }}),
+  'takeover-new-deleted': newLead({data: d => { d.state.sessions = d.state.sessions.filter(s => s.id !== 's2') }, act: async p => { await opensState(p); await says(p, '#leadin', '“Order again”, which is deleted'); if (await p.getByRole('button', {name: 'Open that lead'}).count() && await p.getByRole('button', {name: 'Open that lead'}).first().isVisible()) throw new Error('there is nothing to open') }}),
+  'takeover-new-waits': newLead({talk: overTalk.slice(0, 2), row: {queued: true, unread: [{id: 'n1'}]}, act: async p => { await calm(p); if (/SECRET/.test(await p.locator('main').innerText())) throw new Error('the words of Workmate show') }}),
+  'takeover-old': oldLead({act: async (p, on) => { if (await p.locator('#log .block').getByText(/\d sessions?/).count()) throw new Error('it still shows sessions below it'); await says(p, '#log', '“Order again (2)” took over from this one. This lead leads nothing any more.'); await menu(p); await says(p, 'dialog.put', 'took over from this lead already'); await boxKey(p, 'Close').click(); await p.locator('#log .passed').getByRole('button', {name: 'Open that lead'}).waitFor() }}),
+  'takeover-old-state': oldLead({act: async p => { await opensState(p); await says(p, '#leadin', 'Another lead took over', '“Order again (2)” leads this goal now'); if (await p.locator('#leadin button.kept').evaluateAll(l => l.filter(b => /^i\//.test(b.dataset.k)).length)) throw new Error('a line can still be struck out') }}),
+  'takeover-old-long': oldLead({data: d => { d.state.sessions[1].title = long + ', and ' + oneWord }, act: async p => { await opensState(p); await p.locator('#leadin').evaluate(e => { e.scrollTop = 0 }) }}),
   // After the next message one line stays of it, right above that message.
   'steps-old': {...stepped([], {list: {id: 4, shut: true}, now: doing(1, 'Read', 'cart.js', 9)}, ...oldEnd, ['user', {id: 'm2', text: 'Do the same for the cart.', closes: shutFive}], ['text', {text: 'I measure first.'}]), act: async p => {
     await oldsAre(p, 'Steps: 5 of 5 done > Do the same for the cart.'); if (await p.locator('.block').count()) throw new Error('the block is there too');
@@ -7636,6 +7710,13 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
       (window.leadPosts ||= []).push(at.split('/')[5] + ' ' + (opts.body || '')); if (window.leadNo === 'wait') await new Promise(r => { window.leadGo = r }); const no = window.leadNo;
       return no ? new Response(no[1], {status: no[0]}) : new Response(null, {status: 204});
     }
+    // A new lead that takes over. nextPosts is what was pressed, and nextNo what goes wrong: an answer, 'wait', or 'lost' after it happened.
+    if (/\/takeover$/.test(at)) {
+      const q = JSON.parse(opts.body), id = at.split('/')[3]; (window.nextPosts ||= []).push(q); if (window.nextNo === 'wait') await new Promise(r => { window.nextGo = r }); const no = window.nextNo;
+      if (Array.isArray(no)) return new Response(no[1], {status: no[0]});
+      const was = rowOf(id); if (!was.next) { on.session({...was, id: q.id, title: was.title + ' (2)', account: q.account.replace(/^auto:.*/, 'a1'), model: q.model, effort: q.effort, state: 'running', now: undefined, landings: undefined, took: {from: id, title: was.title, at: Date.now()}}); const old = {...rowOf(id), landings: undefined, next: q.id}; window.stateNow = {...state, sessions: [...state.sessions.filter(s => s.id !== id), old, rowOf(q.id)]}; on.session(old) }
+      if (no === 'lost') throw new TypeError('Failed to fetch'); return answer({id: q.id});
+    }
     if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
     // A start that waits for its folder. What a page sends stands in sent, and the words of the window in yeses.
     window.arrivalNow = (more, w) => { ways ||= {}; if (more) ways.g1 = {...ways.g1, ...w, problem: w.problem, ...more}; else delete ways.g1 };
@@ -7779,7 +7860,7 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
       };
       await opens(p);
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost || s.note ? 'visible' : 'hidden'});
-      if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible').first().waitFor();
+      if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible, #log > .passed:visible').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();

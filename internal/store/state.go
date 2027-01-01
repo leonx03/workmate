@@ -125,6 +125,11 @@ func (s *session) leads(ev wire.Event) {
 			x.Lines[i].Off = x.Struck[ev.ID].By
 		}
 		x.changes = append(x.changes, change{ev.Seq, StruckNow{ev.ID, ev.OK}})
+	case wire.Took: // what came before it is of the earlier lead, and this one gets all of that as it is
+		if ev.Took == nil {
+			return
+		}
+		x.Keeps.At, x.Keeps.Since, x.heard = ev.Took.Kept, ev.At, ev.Seq
 	default:
 		return
 	}

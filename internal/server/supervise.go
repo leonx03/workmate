@@ -70,7 +70,18 @@ func (s *Server) supervise(w http.ResponseWriter, r *http.Request, c caller) {
 	reply(w, out)
 }
 
+// underLock are the requests that change who works, or what is kept of that. They wait for each other,
+// for a stop by a person and for a takeover.
+var underLock = []string{"start", "manage", "takeover", "step", "state", "decide", "choice", "send", "stop", "archive"}
+
 func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
+	if slices.Contains(underLock, q.Do) {
+		s.supervising.Lock()
+		defer s.supervising.Unlock()
+	}
+	if err := s.leadsNot(me.ID); err != nil { // with the lock, so also if that happened while this was on its way
+		return wire.SupervisorAnswer{}, err
+	}
 	if under(me) && q.Do != "look" && q.Do != "tasks" {
 		if _, err := s.store.Session(me.Parent); err != nil {
 			return wire.SupervisorAnswer{}, errNoSupervisor
@@ -87,9 +98,7 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		return s.superviseLook(me, l)
 	case "archived":
 		return s.superviseArchived(me, l, q), nil
-	case "start", "manage":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
+	case "start", "manage", "takeover":
 		return s.superviseStart(me, l, q)
 	case "folders": // the app looks on its disk
 		if q.Folder == "" {
@@ -102,8 +111,6 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 	case "tasks":
 		return s.superviseTasks(me, q)
 	case "step":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
 		return s.superviseStep(me, l, q)
 	case "pr":
 		if me.Role != wire.Coordinator {
@@ -119,16 +126,10 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 	case "back":
 		return s.superviseBack(me, q)
 	case "state":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
 		return s.superviseState(me, q)
 	case "decide":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
 		return s.superviseDecide(me, q)
 	case "choice":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
 		return s.superviseChoice(me, l, q)
 	case "nothing":
 		return s.superviseNothing(me, q)
@@ -149,12 +150,8 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		}
 		return wire.SupervisorAnswer{Text: s.row(me, x) + "\n\n" + s.said(x.ID, maxRead)}, nil
 	case "send":
-		s.supervising.Lock()
-		defer s.supervising.Unlock()
 		return s.superviseSend(me, l, x, q)
 	case "stop":
-		s.supervising.Lock() // so that a lead starts nothing in between
-		defer s.supervising.Unlock()
 		return s.superviseStop(me, l, x)
 	case "archive":
 		if busy(x) {
@@ -211,8 +208,11 @@ func (s *Server) pullOf(me wire.Session, l *link, q wire.SupervisorAsk) (x wire.
 	if me.Role == wire.Coordinator {
 		return list[i], "", nil
 	}
-	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
-		return x, "", errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
+	earlier := s.store.Earlier(me.ID) // those lead nothing any more, and what they built themselves is the work of this one now
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
+		return x.ID != me.ID && x.Parent != me.ID && !slices.Contains(earlier, x.ID) && hasPR(x, q)
+	}) {
+		return x, "", errors.New("a session that you did not start, and that did not come to you when you took over, works on that pull request too, so it is not yours to merge; say so in your report")
 	}
 	return list[i], me.Parent, nil
 }
@@ -530,11 +530,16 @@ func rowAs(me, x wire.Session, says string) string {
 	if x.Effort != "" {
 		out += " " + x.Effort
 	}
-	if x.Parent == me.ID {
+	if x.Parent == me.ID && me.Took != nil { // the lead before it can have started that one
+		out += ", led by you"
+	} else if x.Parent == me.ID {
 		out += ", started by you"
 	}
 	if x.Role != "" {
 		out += ", " + wire.RoleName(x.Role)
+	}
+	if x.Next != "" {
+		out += ", but the lead " + x.Next + " took over from it"
 	}
 	if x.Archived {
 		out += ", archived"
@@ -857,6 +862,14 @@ func (s *Server) room(me wire.Session, to, role string) error {
 
 func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	none, role := wire.SupervisorAnswer{}, ""
+	var before *wire.Session // that the new one takes over from
+	if q.Do == "takeover" {
+		var err error
+		if before, err = s.superviseTakeover(me, l, &q); err != nil {
+			return none, err
+		}
+		role = wire.Lead
+	}
 	if q.Do == "manage" {
 		if role = wire.Lead; me.Role != wire.Coordinator {
 			return none, errors.New("only a coordinator starts a lead, and nothing started")
@@ -902,6 +915,9 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	} else if i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == me.Account }); i >= 0 {
 		kind = accounts[i].Kind
 	}
+	if before != nil && before.Own {
+		kind = wire.Own // it stays there, unless another model is asked for
+	}
 	if q.Model != "" {
 		if kind = kindFor(accounts, kind, q.Model); kind == "" {
 			return none, errors.New("no account on this computer has this model; show_sessions gives the names")
@@ -920,7 +936,11 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 			return none, errors.New("there is no such skill for this model in that folder")
 		}
 	}
-	if err := s.room(me, "", role); err != nil { // it takes reports, so not while choosing
+	out := "" // it makes room itself
+	if before != nil {
+		out = before.ID
+	}
+	if err := s.room(me, out, role); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
 	title := clip(q.Title, 60)
@@ -933,7 +953,7 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	} else if role != "" {
 		text = s.withRole(l, role, q.Folder, kind, q.Model, text)
 	}
-	made, evs, ask, err := func() (made string, evs []wire.Event, ask wire.SupervisorAnswer, err error) {
+	made, after, ask, err := func() (made string, after func(), ask wire.SupervisorAnswer, err error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
 		acc, chosen, err := s.forStarted(me, l, q.Folder, where, kind, q.Model)
@@ -946,27 +966,40 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 			}
 			q.Effort = "" // that of the supervisor was only a beginning
 		}
-		ask = asksFor(me, q, acc, where, role, chosen && several(accounts, kind))
-		if wait, err := s.waitsForYes(me, ask, q.OK); wait || err != nil {
+		ask = asksFor(me, q, acc, where, role, before, chosen && several(accounts, kind))
+		if wait, err := s.waitsForYes(me, ask, me.Own || before != nil && before.Own, q.OK); wait || err != nil {
 			return "", nil, ask, err
 		}
-		made, evs, err = s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
-			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own}, text, me.Role)
+		row := wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
+			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own}
+		if before != nil {
+			made, after, err = s.takeOver(*before, row, l, wire.Event{Text: text, By: me.Role, From: me.ID}, "The coordinator let another lead take over from this one")
+			if no := (refusal{}); err != nil && !errors.As(err, &no) {
+				err = errStorage
+			}
+			return made, after, ask, err
+		}
+		made, evs, err := s.store.Create(row, text, me.Role)
 		if err != nil {
 			err = errStorage
 		}
-		return made, evs, ask, err
+		return made, func() {
+			s.pushEvents(made, evs)
+			s.deliver(made, evs)
+		}, ask, err
 	}()
 	if err != nil {
 		return none, err
 	} else if made == "" {
 		return ask, nil
 	}
-	s.pushEvents(made, evs)
-	s.deliver(made, evs)
-	out := "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."
+	after()
+	out = "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."
 	if role != "" {
 		out = "Started as " + made + ". It is a lead. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."
+	}
+	if before != nil {
+		out += " It took over from " + before.ID + ", which leads nothing any more."
 	}
 	if q.Account != "" { // from an older app or conversation, or made up
 		out += " Workmate chose the account."
@@ -1005,8 +1038,8 @@ func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model
 // waitsForYes reports whether a person still has to approve what a session gives
 // out. Between the question and the yes it can change where that goes. A yes that
 // did not say that an outside model hears of a local one is none to that. It
-// needs supervising.
-func (s *Server) waitsForYes(me wire.Session, ask wire.SupervisorAnswer, ok bool) (bool, error) {
+// needs supervising. Own says that something of a local model is in it.
+func (s *Server) waitsForYes(me wire.Session, ask wire.SupervisorAnswer, own, ok bool) (bool, error) {
 	switch {
 	case ask.Ask == "":
 		return false, nil
@@ -1014,7 +1047,7 @@ func (s *Server) waitsForYes(me wire.Session, ask wire.SupervisorAnswer, ok bool
 		if s.unsaid == nil {
 			s.unsaid = map[string]bool{}
 		}
-		s.unsaid[me.ID] = me.Own && !ask.Tells
+		s.unsaid[me.ID] = own && !ask.Tells
 		return true, nil
 	case ask.Tells && s.unsaid[me.ID]:
 		return false, errors.New("this would go to an outside model now, and the user did not see that; nothing was sent, so do it again")
@@ -1025,12 +1058,23 @@ func (s *Server) waitsForYes(me wire.Session, ask wire.SupervisorAnswer, ok bool
 
 // asksFor is what a person has to approve before a session starts another one,
 // or nothing. With more accounts the choice is made again after that answer.
-func asksFor(me wire.Session, q wire.SupervisorAsk, acc *wire.Account, where, role string, more bool) wire.SupervisorAnswer {
+func asksFor(me wire.Session, q wire.SupervisorAsk, acc *wire.Account, where, role string, before *wire.Session, more bool) wire.SupervisorAnswer {
 	why, leaves, tells := []string{}, me.Place == wire.Sandbox && where != wire.Sandbox, me.Own && acc.Kind != wire.Own
+	if before != nil {
+		name := before.ID + " \"" + before.Title + "\""
+		if private(me, *before) { // the question stays in the conversation of the one that asks
+			name = before.ID + " (on a local model)"
+		}
+		why = append(why, "It takes over from the lead "+name+": it gets a copy of the state of that one, and its sessions with their pull requests. That one leads nothing any more.")
+		if before.Own && acc.Kind != wire.Own {
+			tells = true
+			why = append(why, "That lead was on a local model, and what it kept goes to an outside model.")
+		}
+	}
 	if leaves {
 		why = append(why, "It works directly on the computer, without the wall of the sandbox that this session has.")
 	}
-	if tells {
+	if me.Own && tells {
 		why = append(why, "This session is on a local model, and the message goes to an outside model.")
 	}
 	what := "a session"
@@ -1056,6 +1100,9 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 	none := wire.SupervisorAnswer{}
 	if strings.TrimSpace(q.Text) == "" {
 		return none, errors.New("the message is empty")
+	}
+	if x.Next != "" {
+		return none, errors.New("the lead " + x.Next + " took over from this session, so send it there")
 	}
 	if x.Role != "" && !(under(x) && x.Parent == me.ID) {
 		return none, errors.New("this session leads others itself; only the user or who started it gives it work")
@@ -1114,7 +1161,7 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 			}
 			ask.Ask = "Send a message to the session " + name + why + "\n\nThe message:\n" + q.Text
 		}
-		if wait, err := s.waitsForYes(me, ask, q.OK); wait || err != nil {
+		if wait, err := s.waitsForYes(me, ask, me.Own, q.OK); wait || err != nil {
 			return nil, ask, err
 		}
 		evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
@@ -1654,6 +1701,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	switch {
 	case me.Role == "":
 		return deaf("it does not lead others")
+	case me.Next != "":
+		return deaf("another lead took over from it")
 	case me.Archived:
 		return deaf("it was put away")
 	case under(me) && x.Halter == wire.Coordinator:

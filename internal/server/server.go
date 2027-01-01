@@ -311,6 +311,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/state/strike", s.viewer(s.strikeOut))
 	s.mux.HandleFunc("POST /api/sessions/{id}/state/keep", s.viewer(s.askToKeep))
 	s.mux.HandleFunc("POST /api/sessions/{id}/state/save", s.viewer(s.saveAgain))
+	s.mux.HandleFunc("POST /api/sessions/{id}/takeover", s.viewer(s.letTakeOver))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
 	s.mux.HandleFunc("POST /api/added/parts", s.viewer(s.beginPart))
 	s.mux.HandleFunc("GET /api/added/parts/{id}", s.viewer(s.partAt))
@@ -708,7 +709,10 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past, wire.WasAsked}, ev.Kind) {
+			if ev.Took != nil {
+				ev.Took = ev.Took.ForPage()
+			}
 			if ev.Kind == wire.TakeBack && !ev.OK && ev.Why == "" { // only asked; the row says so
 				continue
 			}
@@ -1759,6 +1763,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				if ev.Cut != "" {
 					c.Text = s.store.WithoutStruck(id, c.Text)
 				}
+				if sum.Next != "" && !store.IsCommand(c.Text) {
+					c.Text = "This comes from Workmate, not from the user. Another lead took over from you: " + sum.Next + ". You lead nothing any more, and your tools to lead others are refused.\n\nThe message:\n\n" + c.Text
+				}
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
@@ -2112,7 +2119,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.GaveBack, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past, wire.WasAsked, wire.Took, wire.Passed}
 )
 
 // newer reports whether this server does not know a kind of step.

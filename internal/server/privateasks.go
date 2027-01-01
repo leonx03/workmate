@@ -330,7 +330,7 @@ func (s *Server) orders(t store.PrivateThread, o wire.PrivateOrder) error {
 // asker says whether the thread that asked can still hear something of it.
 func (s *Server) asker(x privateAsk) bool {
 	me, err := s.store.Session(x.Session)
-	return err == nil && me.Computer == x.Computer && me.Role != "" && !me.Archived && me.Halter != wire.Coordinator && s.devices.has(x.Computer)
+	return err == nil && me.Computer == x.Computer && me.Role != "" && me.Next == "" && !me.Archived && me.Halter != wire.Coordinator && s.devices.has(x.Computer)
 }
 
 // askThreads gives the threads that an ask became, by their number. Without sure one of them can be
@@ -575,7 +575,7 @@ func (s *Server) tellAsker(x privateAsk, text string) bool {
 	defer s.pushHeard()
 	me, err := s.store.Session(x.Session)
 	l := s.linkOf(x.Computer)
-	if err != nil || l == nil || me.Alone >= maxAlone || stoppedLead(me) { // the last one until a person wrote something there
+	if err != nil || l == nil || me.Next != "" || me.Alone >= maxAlone || stoppedLead(me) { // the last one until a person wrote something there
 		return false
 	}
 	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{Text: "The private task that you asked for: " + text} })

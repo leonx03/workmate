@@ -175,6 +175,15 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 			return "/api/sessions/" + id + "/answer", `{"id":"q","ok":true}`
 		}},
 		{handler: "deleteSession", method: "DELETE", person: 204, path: func() (string, string) { return "/api/sessions/" + h.ended(), "" }},
+		// A lead at work, so the window gets past the door and then hears why it cannot be now.
+		{handler: "letTakeOver", method: "POST", person: 409, path: func() (string, string) {
+			code, text := h.do(h.App(), "POST", "/api/sessions", `{"computer":"`+pc+`","folder":"/x","account":"a","model":"m","text":"go","role":"`+wire.Lead+`"}`)
+			var x struct{ ID string }
+			if json.Unmarshal([]byte(text), &x); code != 200 {
+				t.Fatal(code, text)
+			}
+			return "/api/sessions/" + x.ID + "/takeover", `{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","account":"a","model":"m"}`
+		}},
 		{handler: "approve", method: "POST", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("one") + "/approve", "" }},
 		{handler: "remove", method: "DELETE", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("two"), "" }},
 		{handler: "runServer", method: "POST", person: 204, path: func() (string, string) { return "/api/computers/" + pc + "/accounts/a/run", `{"on":true}` }},

@@ -86,6 +86,8 @@ func asks(ev wire.Event) bool {
 	switch ev.Kind {
 	case wire.User:
 		return ev.Cut == "" && ev.Pressed == "" && !ev.ByWorkmate()
+	case wire.WasAsked: // of an earlier lead
+		return true
 	case wire.Compact: // what has to stay
 		return ev.Text != ""
 	}
