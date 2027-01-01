@@ -382,15 +382,16 @@ func TestGoesOnAfterABreak(t *testing.T) {
 					g := begins(t)
 					g.breaksAt(s.Do, back)
 					out := g.act(s, aKey)
+					at := time.Now()
 					if !back {
 						g.paused(out, serverBroke)
 						time.Sleep(2 * deskQuiet)
 						if now := g.now(); g.runs != 0 || len(out) != 0 || now.Back != 0 {
 							t.Fatalf("it goes on while nobody can reach it: %+v", now)
 						}
+						at = time.Now() // before the time begins to count, or it can look too short
 						g.links(Linked)
 					}
-					at := time.Now()
 					r := g.goneOn(out, 1)
 					if took := time.Since(at) + deskPace; g.wide != (took < deskQuiet) { // it looks each pace
 						t.Errorf("it went on after %v", took)
@@ -459,10 +460,7 @@ func TestGoesOnAfterABreak(t *testing.T) {
 					t.Errorf("it went on after %v", time.Since(at))
 				}
 			})
-			for how, breaks := range map[string]func(g *going){
-				"for a while": func(g *going) { g.links(""); time.Sleep(2 * deskPace); g.links(Linked) },
-				"at once":     func(g *going) { g.links(""); g.links(Linked) },
-			} {
+			for how, lasts := range map[string]time.Duration{"for a while": 2, "at once": 0} {
 				for why, stop := range map[string]bool{otherFront + ", no Stop": false, otherFront + ", a Stop": true, stuckNow + ", no Stop": false, stuckNow + ", a Stop": true} {
 					t.Run(name+", "+why+", a break "+how, func(t *testing.T) {
 						why, _, _ := strings.Cut(why, ",")
@@ -486,8 +484,10 @@ func TestGoesOnAfterABreak(t *testing.T) {
 						out := g.act(step)
 						g.paused(out, why)
 						time.Sleep(deskQuiet / 2) // else the rest of the countdown would do
-						breaks(g)
-						at := time.Now()
+						g.links("")
+						time.Sleep(lasts * deskPace)
+						at := time.Now() // before the time begins to count, or it can look too short
+						g.links(Linked)
 						if g.counts(); stop { // it was pressed during the break, and comes now
 							g.app.deskWord("s", wire.DeskStop, g.task.run)
 							if r := g.hears(out); r.OK || g.runs != 0 {
