@@ -683,6 +683,7 @@ type View struct {
 	Looked    bool     `json:"looked"` // a person looked at its actions
 	Port      int      `json:"port,omitempty"`
 	Old       bool     `json:"old,omitempty"`   // the access of an earlier sign-in may still be open at the service
+	Open      bool     `json:"open,omitempty"`  // it wants no sign-in
 	Ended     bool     `json:"ended,omitempty"` // it is signed out because that ended the new sign-in too
 	Computers []string `json:"computers"`
 	Direct    []string `json:"direct"`
@@ -697,7 +698,7 @@ type View struct {
 }
 
 func (b *Box) view(t *Tool) View { // with b.mu
-	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Old: t.Old, Ended: t.Ended, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
+	v := View{ID: t.ID, Name: t.Name, At: t.at(), State: b.state(t), Looked: t.Looked, Port: t.Port, Old: t.Old, Open: t.Open, Ended: t.Ended, Computers: list(t.Computers), Direct: list(t.Direct), Folders: list(t.Folders), Not: list(t.Not), Who: list(t.Who), Actions: list(t.Actions), Seq: t.Seq, Round: t.Round, Since: t.Since, Last: list(b.last[t.ID])}
 	for i := range v.Actions {
 		a := &v.Actions[i]
 		a.Action = a.shown()

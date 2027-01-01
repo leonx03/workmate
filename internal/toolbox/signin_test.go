@@ -280,7 +280,7 @@ func TestSignOut(t *testing.T) {
 	if v.State != Look || len(v.Actions) != 2 {
 		t.Errorf("%+v", v)
 	}
-	if out, err := k.b.Remove(t.Context(), v.ID, pc); err != nil || out != GoneOpen || !k.b.Empty() {
+	if out, err := k.b.Remove(t.Context(), v.ID, pc); err != nil || out != GoneOpen || !v.Open || !k.b.Empty() {
 		t.Error(out, err)
 	}
 }
@@ -433,6 +433,9 @@ func TestTheOldSignInStaysUntilTheNewOneWorks(t *testing.T) {
 		k := newKit(t)
 		v := k.ready("Notes")
 		access, renewal := k.old(v.ID)
+		if v.Open {
+			t.Fatal("it has a sign-in, and says that it is open")
+		}
 		if err := try(k, v.ID); err == nil {
 			t.Errorf("%s: it went well", name)
 		}

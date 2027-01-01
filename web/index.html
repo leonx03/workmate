@@ -7946,9 +7946,9 @@ function toolSays(t) {
 // toolSigns shows the sign-in that is open in the browser, or how it ended.
 function toolSigns(of) {
   const s = tools?.sign; if (!s || of && s.tool !== of) return '';
-  const stop = async () => { await call('POST', '/app/tools/stop') };
-  return s.is === 'waits' ? el('div', {class: 'step', role: 'status', 'data-k': 'waits'}, el('p', {class: 'spin'}, 'Waiting for you to sign in at ', theirs(s.name)), el('p', {}, 'The page of the service is open in your browser. Workmate does not see your password.'), el('div', {class: 'ops'}, toolKey('Stop', stop, 'stop')), toolWrong('stop'))
-    : el('div', {class: 'lost', role: 'alert'}, el('b', {}, 'The sign-in at ', theirs(s.name), ' did not work'), el('p', {}, sentence(s.why)), el('div', {class: 'ops'}, toolKey('Close', stop, 'stop')));
+  const stop = async () => { await call('POST', '/app/tools/stop') }, still = of && ['works', 'away'].includes(tools.tools.find(t => t.id === of)?.state);
+  return s.is === 'waits' ? el('div', {class: 'step', role: 'status', 'data-k': 'waits'}, el('p', {class: 'spin'}, 'Waiting for you to sign in at ', theirs(s.name)), el('p', {}, 'The page of the service is open in your browser. Workmate does not see your password.' + (still ? ' Until the new sign-in works, the tool goes on with the old one.' : '')), el('div', {class: 'ops'}, toolKey('Stop', stop, 'stop')), toolWrong('stop'))
+    : el('div', {class: 'lost', role: 'alert'}, el('b', {}, 'The sign-in at ', theirs(s.name), ' did not work'), el('p', {}, sentence(s.why) + (still ? ' The tool goes on with the old sign-in.' : '')), el('div', {class: 'ops'}, toolKey('Close', stop, 'stop')));
 }
 // Everywhere else a page can only take away. The server looks at that itself, and one of before this lets it only look.
 const toolTakes = () => !APP && me.tools >= 5;
@@ -8132,20 +8132,23 @@ function toolOne(t) {
   const now = !APP || waits ? '' : t.state === 'signed-out' ? el('div', {class: 'step'}, el('b', {}, 'Signed out'), el('p', {}, (t.ended ? 'The service ended the new sign-in together with the old one. There is no old one left now, so this does not happen again. ' : '') + 'No session can use it until you sign in again.'), el('div', {class: 'ops'}, toolKey('Sign in again', sign, 'sign', true)), toolWrong('sign'))
     : t.state === 'same' ? el('div', {class: 'step', role: 'group', 'aria-label': 'The account'}, el('b', {}, 'Is this the same account as before?'), el('p', {}, 'Look in the page of the service where you signed in. Until you answer, the tool stays off. With another account you choose again what it may do, and each computer says yes again.'), el('div', {class: 'ops'}, toolKey('The same account', same(true), 'same'), toolKey('Another account', same(false), 'other')), toolWrong('same', 'other'))
     : t.state === 'away' ? el('div', {class: 'step'}, el('b', {}, 'No answer'), el('p', {}, 'The service gives no answer now. Workmate tries again by itself, and sessions go on without it.'), el('div', {class: 'ops'}, toolKey('Try again', async () => { await call('POST', at + '/try') }, 'try', true)), toolWrong('try')) : '';
+  // Only a server that says which tools are open knows that this one has a sign-in.
+  const again = async () => { if (await agreed(`Sign in to ${honestly(t.name)} again?`, ['The page of the service opens in your browser.', 'The tool goes on with the old sign-in until the new one works. Then Workmate ends the old one at the service.', 'After that you say here whether it is the same account. Until then the tool is off.'])) toolSend(sign, 'again')() };
+  const signs = !['works', 'away'].includes(t.state) || t.open || !(me.tools >= 5) ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sign-in'), el('div', {class: 'dim sm'}, !waits ? 'With the same account or another one.' : tools.sign.tool === t.id ? 'It waits for you in your browser.' : 'Another sign-in is still open.')), el('button', {class: 'b', 'data-k': 'again', 'aria-haspopup': 'dialog', disabled: !!toolForm.busy || waits, onclick: again}, toolForm.busy === 'again' ? 'One moment…' : 'Sign in again…'), toolWrong('again'));
   const ended = async () => { await call('POST', at + '/ended', {round: t.round}) };
   const old = !t.old || waits ? '' : el('div', {class: 'step', role: 'group', 'aria-label': 'The old access', 'data-k': 'old'}, el('b', {}, 'The old access of Workmate to ', theirs(t.name), ' may still be open'),
     el('p', {}, 'End it at ', theirs(t.host), ', in its settings, where the connected apps stand. Two of them called Workmate? End the oldest. If there is one, ending it can also end the new sign-in: then sign in once more.'), APP ? el('div', {class: 'ops'}, toolKey('I ended it', ended, 'ended')) : '', toolWrong('ended'));
   const [says, bad] = toolSays(t), here = ['works', 'away'].includes(t.state) ? toolHere(t) : '', line = k => { const [name, , now, wrong] = TOOLPARTS[k], bad = wrong(t); return el('button', {class: 'line', 'data-k': 'part/' + k, 'aria-haspopup': 'dialog', onclick: () => toolOpen(t.id, k)}, el('span', {}, el('b', {}, name), el('span', {class: 'dim sm more'}, now(t, r)), bad ? el('span', {class: 'bad sm more'}, bad) : ''), el('span', {class: 'go1', 'aria-hidden': 'true'}, APP || toolLeft(k, r) ? 'Change' : 'Look')) };
   return [el('p', {class: 'dim sm'}, theirs(t.host)), now || here || first ? '' : el('p', {class: bad ? 'bad' : '', role: 'status'}, says), toolSigns(t.id), now, old, here, APP ? '' : el('p', {class: 'back1'}, toolAdds()),
     first ? toolSteps(t) : [el('div', {class: 'lines'}, ...['computers', 'folders', 'who', 'place', 'actions'].map(line)), el('ul', {class: 'sm rules1'}, ...toolNotes.map(x => el('li', {}, x))), toolLast(t)],
-    APP ? [first ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Name in Workmate'), el('div', {class: 'dim sm'}, theirs(t.name))), el('button', {class: 'b', 'data-k': 'part/name', 'aria-haspopup': 'dialog', disabled: !!toolForm.busy, onclick: () => toolOpen(t.id, 'name')}, 'Rename…')),
+    APP ? [first ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Name in Workmate'), el('div', {class: 'dim sm'}, theirs(t.name))), el('button', {class: 'b', 'data-k': 'part/name', 'aria-haspopup': 'dialog', disabled: !!toolForm.busy, onclick: () => toolOpen(t.id, 'name')}, 'Rename…')), signs,
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Remove this tool'), el('div', {class: 'dim sm'}, 'For all computers.')), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'remove', disabled: !!toolForm.busy, onclick: async () => { if (await agreed(`Remove ${honestly(t.name)}?`, ['The sign-in goes away and all sessions lose the tool.', 'What is at the service itself stays as it is.'])) toolSend(remove, 'remove')() }}, toolForm.busy === 'remove' ? 'One moment…' : 'Remove…')), toolWrong('remove'))] : ''];
 }
 function showTools(changed) {
   if (!toolsPage()) return;
   if (changed) { toolBox?.box.close(); toolForm = {at: view}; if (view.startsWith('tool/')) toolGone = null }
   if (changed || toolsSeq !== state.tools) { toolsSeq = state.tools; readTools() }
-  const {address, name, ...form} = toolForm, says = JSON.stringify([view, tools, toolsWhy, form, deskHeld(), app?.accounts?.map(a => [a.name, a.models]), state.computers.map(c => [c.id, c.name, accounts(c).map(a => [a.name, a.models])])]);
+  const {address, name, ...form} = toolForm, says = JSON.stringify([view, tools, toolsWhy, form, deskHeld(), me.tools, app?.accounts?.map(a => [a.name, a.models]), state.computers.map(c => [c.id, c.name, accounts(c).map(a => [a.name, a.models])])]);
   const main = $('main'), old = main.querySelector('.pg.tools'); if (!changed && old && says === toolsDrawn) return;
   toolsDrawn = says;
   const one = view.startsWith('tool/') && tools?.tools.find(t => t.id === view.slice(5)), focus = holdFocus(main), text = t => [el('p', {role: 'status'}, t)], list = el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('tools')}, 'To the list'));
@@ -8975,6 +8978,7 @@ async function whoami() {
   if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes' || mayHere() || alone()) && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { update = null; state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
+  if (tools && old !== JSON.stringify(me)) showTools(); // what it offers goes by what the server knows
   redrawAsks(); drawUpdate(); keysMay() ? readKeys() : hideKeys(); readPrivs();
   showLink();
 }

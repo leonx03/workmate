@@ -7157,8 +7157,30 @@ const states = {
   'tools-one': {at: 'tool/t1', both: true, height: 1100, width: 1000, data: withTools({tools: clone(TOOLS)}), act: async (p, on) => {
     await says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Computers desktop', 'Folders webshop', 'Who Opus 5.6 and GPT-A', 'Place only in the sandbox', 'reading: asks once per session · making and changing: asks each time · sending: off · deleting: off', 'A conversation of Codex that already runs does not get the tool, until it goes on in a new one.', 'desktop: is added');
     if (await p.locator('main .line').count() !== 5) throw new Error('not five lines');
-    if (on === 'phone') { await says(p, 'main', 'From here you can only take something away. That counts at once, also on computers that are off.'); if (await p.locator('main').getByRole('button', {name: /Remove|Rename/}).count()) throw new Error('a phone can change something') }
+    if (on === 'phone') { await says(p, 'main', 'From here you can only take something away. That counts at once, also on computers that are off.'); if (await p.locator('main').getByRole('button', {name: /Remove|Rename|Sign in/}).count() || (await p.locator('main').innerText()).includes('Sign-in')) throw new Error('a phone can change something') }
   }},
+  // To sign in again while the old sign-in works: a row, a question, and then it waits. The tool stays as it is.
+  ...Object.fromEntries([['', 1000], ['-narrow', 390]].flatMap(([size, width]) => Object.entries({
+    row: ['works', async p => { await toolSent(p) }],
+    away: ['away', async p => { await says(p, 'main', 'gives no answer now') }],
+    asks: ['works', async (p, key) => { await key.click(); await says(p, 'dialog', `Sign in to ${TOOLLONG} again?`, 'The page of the service opens in your browser.', 'The tool goes on with the old sign-in until the new one works. Then Workmate ends the old one at the service.', 'Until then the tool is off.'); await toolSent(p) }],
+    waits: ['works', async (p, key) => {
+      const box = p.getByRole('dialog'); await key.click(); await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); await toolSent(p);
+      await p.evaluate(name => { window.toolDoes = (does, at) => { toolsNow.sign = at.endsWith('/sign') ? {tool: 't1', name, is: 'waits'} : undefined } }, TOOLLONG); await key.click(); await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('It waits for you in your browser.').waitFor();
+      await says(p, 'main', 'Waiting for you to sign in at ' + TOOLLONG, 'Until the new sign-in works, the tool goes on with the old one.', 'It waits for you in your browser.'); await toolSent(p, 'POST /app/tools/t1/sign'); if (await key.isEnabled()) throw new Error('a second sign-in can begin');
+      await toolPress(p, 'Stop'); await toolSent(p, 'POST /app/tools/stop'); await says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'With the same account or another one.'); if (!await key.isEnabled()) throw new Error('it cannot begin once more');
+      await key.click(); await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('It waits for you in your browser.').waitFor();
+    }],
+    failed: ['works', async (p, key) => { await p.evaluate(name => { toolsNow.sign = {tool: 't1', name, is: 'failed', why: 'you did not agree at the service'} }, TOOLLONG); await p.evaluate(() => readTools()); await says(p, 'main', 'did not work', 'You did not agree at the service. The tool goes on with the old sign-in.'); if (!await key.isEnabled()) throw new Error('it cannot begin once more') }],
+    wrong: ['works', async (p, key) => { await p.evaluate(() => { window.toolDoes = () => [400, 'the service gives no answer now'] }); await key.click(); await p.getByRole('dialog').getByRole('button', {name: 'Go on'}).click(); await p.getByRole('alert').waitFor(); await says(p, 'main', 'The service gives no answer now.'); if (!await key.isEnabled()) throw new Error('it cannot begin once more') }],
+  }).map(([name, [state, does]]) => ['tools-again-' + name + size, {at: 'tool/t1', on: 'window', both: true, height: 1100, width, data: withTools({tools: [aTool('t1', TOOLLONG, {state})]}), act: async p => {
+    const key = p.locator('main').getByRole('button', {name: 'Sign in again…', exact: true}); await key.waitFor(); const rows = (await p.locator('main .it > div > b').allInnerTexts()).join(); if (rows !== 'Name in Workmate,Sign-in,Remove this tool') throw new Error('the rows are ' + rows); await key.scrollIntoViewIfNeeded(); await does(p, key);
+  }}]))),
+  // Without a sign-in there is nothing to begin again, and neither on a page that does not know whether there is one.
+  ...Object.fromEntries(Object.entries({open: [{open: true}], look: [{state: 'look', looked: false}], same: [{state: 'same'}], out: [{state: 'signed-out'}], older: [{}, d => { d.me.tools = 4 }]}).map(([name, [is, more]]) => ['tools-again-not-' + name, {at: 'tool/t1', on: 'window', data: withTools({tools: [aTool('t1', 'Notes', is)]}, more), act: async p => {
+    await p.locator('main').getByText('Remove this tool').waitFor(); await p.evaluate(() => whoami()); if (await p.getByRole('button', {name: 'Sign in again…', exact: true}).count()) throw new Error('it has the row');
+  }}])),
+  'tools-again-other': {at: 'tool/t1', on: 'window', data: withTools({tools: clone(TOOLS), sign: {tool: 't2', name: 'Issues', is: 'waits'}}), act: async p => { await says(p, 'main', 'Another sign-in is still open.'); if (await p.getByRole('button', {name: 'Sign in again…'}).isEnabled()) throw new Error('a second sign-in can begin') }},
   // With a server of before part 4 a phone sees all of it, and changes nothing.
   'tools-phone-older': {at: 'tool/t1', on: 'phone', data: withMany(2, {tools: clone(TOOLS)}, d => { d.me.tools = 4 }), act: async p => {
     await says(p, 'main', 'From here you can only look.');
