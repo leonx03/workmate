@@ -149,9 +149,9 @@ var trialEnv = []string{"DISABLE_UPDATES=1", "DISABLE_AUTOUPDATER=1"}
 
 // limits asks the agent what of its account is used. It costs no tokens, and an own model has none.
 // It also gives the model that the account has when nobody chooses one. Claude Code can give what it
-// heard before, of 5 hours that are over, so then it asks again for a while.
+// heard before, of 5 hours that are over, and often it gives nothing, so then this asks again for a while.
 func limits(ctx context.Context, a agent.Account) (x trialUse) {
-	for range 6 {
+	for range 10 {
 		now, _ := (&agent.Host{Env: trialEnv}).Look(ctx, a)
 		x = trialUse{usual: now.Usual}
 		for _, l := range now.Limits {
@@ -162,12 +162,13 @@ func limits(ctx context.Context, a agent.Account) (x trialUse) {
 				x.week = l
 			}
 		}
-		if at, err := time.Parse(time.RFC3339, x.hours.Resets); err != nil || at.After(time.Now()) {
+		at, err := time.Parse(time.RFC3339, x.hours.Resets)
+		if a.Kind == wire.Own || err == nil && at.After(time.Now()) {
 			return x
 		}
-		x.old = true
+		x.old = err == nil
 		select {
-		case <-time.After(20 * time.Second):
+		case <-time.After(12 * time.Second):
 		case <-ctx.Done():
 			return x
 		}
@@ -182,6 +183,9 @@ type trialUse struct {
 }
 
 func (x trialUse) String() string {
+	if x.hours.Name == "" {
+		return "not known, Claude Code gave nothing"
+	}
 	return fmt.Sprintf("%g%% of the 5 hours and %g%% of the week%s", x.hours.Used, x.week.Used, map[bool]string{true: " (an old number, of 5 hours that are over)"}[x.old])
 }
 
@@ -232,7 +236,7 @@ func trial(ctx context.Context, out io.Writer, q asksTrial) error {
 						bad = true
 					}
 				}
-				if before.hours.Name != "" {
+				if a.Kind != wire.Own {
 					fmt.Fprintf(out, "  the account before this pair: %v; after it: %v\n", before, after)
 				}
 				mu.Unlock()
