@@ -1642,6 +1642,9 @@ func (a *App) see(ctx context.Context, t *task, x DeskDriver, now string) (desk.
 	if err := a.hold(t); err != nil {
 		return desk.Picture{}, err
 	}
+	if a.desks.of(t.session) != t { // its driver closes a moment later, and nothing comes to the front over a person who stopped it
+		return desk.Picture{}, a.whyEnded(t)
+	}
 	w, err := a.opt.Desk.Front()
 	raise := t.raise
 	if t.raise = false; !raise && err == nil && t.wide.Load() && !w.Of(t.program) && !x.Owns(w) && w.Usable(ownExe()) {
