@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -897,6 +898,16 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		}
 	}
 
+	// The thread that asked has the service in what a person begins, and nothing of it in a turn that
+	// begins with what a private thread answered.
+	asker := func(on bool) func() bool {
+		return func() bool {
+			_, tools := r.peer("phone", "GET", "/api/sessions/"+boss.id+"/tools", "")
+			return strings.Contains(tools, `"name":"Notes","on":`+strconv.FormatBool(on))
+		}
+	}
+	r.until("the thread that asks has the service itself", asker(true))
+
 	first := yes()
 	if all := said(first); !strings.Contains(all, inFile) {
 		t.Errorf("a person does not read what it said: %s", all)
@@ -945,8 +956,8 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	if n := len(look().Threads); n != 2 {
 		t.Errorf("there are %d private threads, and two were asked for", n)
 	}
-	if _, tools := r.peer("phone", "GET", "/api/sessions/"+boss.id+"/tools", ""); !strings.Contains(tools, `"on":true`) {
-		t.Errorf("an ordinary thread does not have the service either, so this tests too little: %s", tools)
+	if !asker(false)() {
+		t.Error("after an answer of a private thread the one that asked goes on with the service")
 	}
 	if calls := service.Calls(); len(calls) > 0 {
 		t.Errorf("the service outside Workmate got %+v", calls)
