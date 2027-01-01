@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -105,7 +106,7 @@ func TestOnlySomePackagesAreSplit(t *testing.T) {
 		if slowest := took.one(r.tests[0]); slices.Contains(splits, r.pkg) && r.takes > 2*full && r.takes > slowest+full {
 			t.Errorf("a round of %.0f seconds, and its slowest test takes %.0f", r.takes, slowest)
 		}
-		if limit := r.limit().Seconds(); limit < 300+3*r.takes-1 || limit > 301+3*r.takes {
+		if limit := r.limit().Seconds(); limit > most.Seconds() || limit < min(most.Seconds(), 299+3*r.takes) {
 			t.Errorf("a round of %.0f seconds may take %.0f", r.takes, limit)
 		}
 	}
@@ -114,19 +115,25 @@ func TestOnlySomePackagesAreSplit(t *testing.T) {
 	}
 }
 
-// What a round may take has to end before GitHub ends the job, or nobody hears what hangs.
-func TestTheTimesAreGood(t *testing.T) {
-	for _, system := range []string{"linux", "windows"} {
+// A round has room for a slow computer, and what hangs still ends before GitHub ends the job.
+func TestEachRoundHasRoom(t *testing.T) {
+	for system, of := range map[string]int{"linux": 3, "windows": 5} {
 		took, err := readTimes(times, system)
 		if err != nil || len(took) < 100 {
 			t.Fatal(len(took), err)
 		}
-		for x, d := range took {
-			if limit := (round{takes: d}).limit(); limit > 20*time.Minute {
-				t.Errorf("%s: %v takes %.0f seconds, so it may take %v", system, x, d, limit)
+		all := slices.Collect(maps.Keys(took))
+		for part := 1; part <= of; part++ {
+			for _, r := range rounds(pick(all, took, part, of), took) {
+				if limit := r.limit(); limit > most || limit.Seconds() < 2*r.takes {
+					t.Errorf("%s, part %d: a round of %s with %d tests may take %v", system, part, r.pkg, len(r.tests), limit)
+				}
 			}
 		}
 	}
+}
+
+func TestTheTimesAreGood(t *testing.T) {
 	for _, text := range []string{"1 2 p", "1 2 p TestA more", "x 2 p TestA", "-1 2 p TestA", "NaN 2 p TestA"} {
 		if got, err := readTimes(text, "linux"); err == nil {
 			t.Errorf("%q: %v", text, got)

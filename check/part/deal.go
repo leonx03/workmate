@@ -27,6 +27,7 @@ const (
 	short = 0.2
 	// full is when a round has enough. It is short, so that what hangs is noticed soon.
 	full = 60.0
+	most = 15 * time.Minute
 )
 
 // splits are the packages of which several rounds may run beside each other, each in a program
@@ -139,10 +140,11 @@ func rounds(mine []test, took seconds) (all []round) {
 }
 
 // limit is when a round hangs. A slow computer makes all of it slower, so it gets a few times what it
-// took before, and a few minutes for a new test that is slow. So this stays far below the limit of the job, and then the
-// program still says what hangs and where.
+// took before, and a few minutes for a new test that is slow. It is never
+// more than most: GitHub ends the job after 30 minutes, and before that the program has to say what
+// hangs and where.
 func (r round) limit() time.Duration {
-	return 5*time.Minute + time.Duration(3*r.takes*float64(time.Second)).Round(time.Second)
+	return min(most, 5*time.Minute+time.Duration(3*r.takes*float64(time.Second)).Round(time.Second))
 }
 
 var (
