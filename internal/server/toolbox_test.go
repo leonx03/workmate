@@ -172,7 +172,7 @@ func TestToolsOnThePage(t *testing.T) {
 	if code, _ := n.says("laptop", "key2", "DELETE", "/api/tools/"+v.ID, nil, &gone); code != 200 || gone.Gone != string(toolbox.GoneThere) || n.made.Good() != 0 || !n.srv.Empty() {
 		t.Error(code, gone, n.made.Good())
 	}
-	for path, want := range map[string]int{"/api/tools/none": 409, "/api/tools/none/begin": 400, "/api/tools/none/same": 404, "/api/tools/none/try": 404} {
+	for path, want := range map[string]int{"/api/tools/none": 409, "/api/tools/none/begin": 400, "/api/tools/none/same": 404, "/api/tools/none/ended": 404, "/api/tools/none/try": 404} {
 		if code, _ := n.says("pc", "key", "POST", path, map[string]any{}, nil); code < 400 || code >= 500 {
 			t.Errorf("%s: %d, and not some %d", path, code, want)
 		}
@@ -272,6 +272,7 @@ func TestToolsAreNotForAPhone(t *testing.T) {
 			{"DELETE", "/api/tools/" + v.ID, nil},
 			{"POST", "/api/tools/" + v.ID + "/begin", map[string]string{"back": toolBack}},
 			{"POST", "/api/tools/" + v.ID + "/same", map[string]any{"same": true}},
+			{"POST", "/api/tools/" + v.ID + "/ended", map[string]any{"round": v.Round}},
 			{"POST", "/api/tools/" + v.ID + "/try", nil},
 			{"GET", "/api/app/tools?session=x", nil},
 			{"POST", "/api/app/tools/calls", wire.ToolCall{}},
@@ -331,12 +332,41 @@ func TestToolsOfAnUnlinkedComputer(t *testing.T) {
 	}
 }
 
+// Every device sees that an old access may still be open, and only a window says that it is not.
+func TestTheMarkOfAnOldAccess(t *testing.T) {
+	n := newToolNet(t)
+	n.made.Set(func(s *made.Service) { s.NoRevoke = true })
+	v := n.tool("Notes")
+	if code, text := n.says("pc", "key", "POST", "/api/tools/finish", n.signs(v.ID), &v); code != 200 || !v.Old {
+		t.Fatal(code, text)
+	}
+	path := "/api/tools/" + v.ID + "/ended"
+	for _, peer := range []string{"phone", "browser-on-pc", "stranger"} {
+		if code, _ := n.says(peer, "", "POST", path, map[string]any{"round": v.Round}, nil); code != 403 {
+			t.Errorf("%s: %d", peer, code)
+		}
+	}
+	if code, _ := n.says("pc", "key", "POST", path, map[string]any{"round": v.Round - 1}, nil); code != 409 {
+		t.Errorf("about the sign-in before: %d", code)
+	}
+	if got := n.list().Tools[0]; !got.Old || got.Host != made.Host {
+		t.Errorf("%+v", got)
+	}
+	if code, text := n.says("laptop", "key2", "POST", path, map[string]any{"round": v.Round}, nil); code != 200 || strings.Contains(text, `"old":`) || n.list().Tools[0].Old {
+		t.Error(code, text)
+	}
+}
+
 // No route gives a sign-in to anybody, whatever is asked. Each answer in these tests is looked
 // at; this goes over all routes that there are.
 func TestNoRouteGivesASignIn(t *testing.T) {
 	n := newToolNet(t)
+	n.made.Set(func(s *made.Service) { s.NoRevoke = true })
 	v := n.tool("Notes")
 	id := n.working(n.pc, "/home/me/Shop", "a", "big", wire.Sandbox)
+	if code, text := n.says("pc", "key", "POST", "/api/tools/finish", n.signs(v.ID), &v); code != 200 || !v.Old { // with the mark of an old one
+		t.Fatal(code, text)
+	}
 	n.signs(v.ID) // one that goes on
 	source, err := os.ReadFile("server.go")
 	if err != nil {

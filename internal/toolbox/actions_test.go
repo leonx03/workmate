@@ -2,6 +2,7 @@ package toolbox
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -296,7 +297,7 @@ func TestFilesOfVersion1(t *testing.T) {
 	if now, err = k.b.Set(v.ID, pc, once(now, "shop", now.Actions[0].Sum)); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ = os.ReadFile(k.file(rulesName)); !strings.Contains(string(b), `"version":3`) {
+	if b, _ = os.ReadFile(k.file(rulesName)); !strings.Contains(string(b), fmt.Sprintf(`"version":%d`, Version)) {
 		t.Errorf("%s", b)
 	}
 	// With a rule that an app of before does not know, it is off there.

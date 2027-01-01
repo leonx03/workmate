@@ -2551,7 +2551,7 @@ type State struct {
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
 // that adds a rule for tools. A tool with a rule that one of them does not know is off there.
-const ToolRules = 3
+const ToolRules = 4
 
 // AskTool is the Tool of a question of an agent that misses a tool. Its Text is what the agent called
 // that, and nothing in it says whether there is such a tool.

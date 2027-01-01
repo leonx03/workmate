@@ -411,6 +411,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/tools", s.viewer(s.toolsOf))
 	s.mux.HandleFunc("POST /api/tools/{id}/begin", s.viewer(s.beginTool))
 	s.mux.HandleFunc("POST /api/tools/{id}/same", s.viewer(s.sameTool))
+	s.mux.HandleFunc("POST /api/tools/{id}/ended", s.viewer(s.oldEnded))
 	s.mux.HandleFunc("POST /api/tools/{id}/try", s.viewer(s.tryTool))
 	s.mux.HandleFunc("GET /api/app/tools", s.computer(s.offerTools))
 	s.mux.HandleFunc("POST /api/app/tools/wanted", s.computer(s.wantsTool))

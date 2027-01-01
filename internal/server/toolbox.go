@@ -255,6 +255,16 @@ func (s *Server) sameTool(w http.ResponseWriter, r *http.Request, c caller) {
 	s.toolSays(w, v, err)
 }
 
+// oldEnded takes the mark away that the old access may still be open: a person ended it at the service.
+func (s *Server) oldEnded(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Round int }
+	if !s.setsTools(w, c) || !read(w, r, 8<<10, &q) {
+		return
+	}
+	v, err := s.tools.OldEnded(r.PathValue("id"), by(c), q.Round)
+	s.toolSays(w, v, err)
+}
+
 // tryTool looks again whether a tool that was away is there.
 func (s *Server) tryTool(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.setsTools(w, c) {

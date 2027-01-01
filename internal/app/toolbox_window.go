@@ -339,6 +339,17 @@ func (a *App) toolRoutes(mux *http.ServeMux, d Desktop) {
 		code, err := a.toolAsk(r.Context(), http.MethodPost, "/api/tools/"+url.PathEscape(id)+"/same", q, &v)
 		says(w, code, err, v)
 	})
+	mux.HandleFunc("POST /app/tools/{id}/ended", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Round int `json:"round"`
+		}
+		if !reads(w, r, &q) {
+			return
+		}
+		var v toolbox.View
+		code, err := a.toolAsk(r.Context(), http.MethodPost, "/api/tools/"+url.PathEscape(r.PathValue("id"))+"/ended", q, &v)
+		says(w, code, err, v)
+	})
 	mux.HandleFunc("GET /app/tools/card", func(w http.ResponseWriter, r *http.Request) {
 		session := r.URL.Query().Get("session")
 		if !a.isCard(session, r.URL.Query().Get("id")) {
