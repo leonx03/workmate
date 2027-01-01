@@ -11,7 +11,7 @@ func halves() (h Half, v View, o Offer, s Session) {
 	who := []Who{{"claude", "Work", []string{"big"}}}
 	v = View{ID: "a", At: "at", Round: 3, Since: 2, Computers: []string{"pc", "laptop"}, Folders: []string{"work"}, Not: []string{"work/bank"}, Who: who,
 		Actions: []Rule{{Action: Action{Name: "find", Sum: "f"}, Group: Reads, Use: Once}, {Action: Action{Name: "add", Sum: "x"}, Group: Changes, Use: Each}, {Action: Action{Name: "drop", Sum: "d"}, Use: Off}}}
-	y := YesTo(v, Rules{Folders: v.Folders, Not: v.Not, Who: who, Actions: map[string]Choice{"f": Once, "x": Each, "d": Off}}, false)
+	y := Yes{At: "at", Round: 3, Folders: v.Folders, Not: v.Not, Who: who, Uses: map[string]Choice{"f": Once, "x": Each}}
 	h = Half{Tools: map[string]Yes{"a": y}, Names: []string{"work", "work/shop", "work/bank"}, Accounts: []Who{{Kind: "claude", Name: "Work"}}}
 	return h, v, offerOf(v, 0), Session{ID: "s", Folder: "work/shop", Kind: "claude", Account: "Work", Model: "big", Sandbox: true}
 }
@@ -138,12 +138,12 @@ func TestAYesForAFolderWithAnotherName(t *testing.T) {
 	y.Folders, y.Not = []string{"work", "work/shop"}, []string{"work/shop/till"}
 	h.Tools["a"] = y
 	for phone, want := range map[bool][]string{false: {"work", "work/store"}, true: {"work", "work/shop"}} {
-		got, changed := h.Renamed("work/shop", "work/store", phone)
-		if !changed || !slices.Equal(got["a"].Folders, want) || !slices.Equal(got["a"].Not, []string{"work/store/till"}) {
-			t.Errorf("phone %v: %+v", phone, got["a"])
+		got := h.Next(Act{From: "work/shop", To: "work/store", Phone: phone}).Tools["a"]
+		if !slices.Equal(got.Folders, want) || !slices.Equal(got.Not, []string{"work/store/till"}) {
+			t.Errorf("phone %v: %+v", phone, got)
 		}
 	}
-	if _, changed := h.Renamed("work/sho", "x", false); changed {
+	if got := h.Next(Act{From: "work/sho", To: "x"}); !reflect.DeepEqual(got.Tools, h.Tools) {
 		t.Error("another folder got the name")
 	}
 }

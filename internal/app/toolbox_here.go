@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -86,17 +87,6 @@ func (h *toolsHere) change(l toolLink, f func(*toolFile) bool) error {
 	return store.WriteFile(h.path, b)
 }
 
-// set keeps a yes, or takes it away.
-func (h *toolsHere) set(l toolLink, id string, y *toolbox.Yes) error {
-	return h.change(l, func(f *toolFile) bool {
-		_, there := f.Tools[id]
-		if delete(f.Tools, id); y != nil {
-			f.Tools[id] = *y
-		}
-		return there || y != nil
-	})
-}
-
 // only forgets the yes for each tool that is not there any more.
 func (h *toolsHere) only(l toolLink, ids []string) {
 	err := h.change(l, func(f *toolFile) bool {
@@ -139,12 +129,40 @@ func (a *App) toolHalf() toolbox.Half {
 				ids[id] = min(ids[id], was[id])
 			}
 		}
-		h.Made[name] = ids
+		if h.Made[name] = ids; ids == nil {
+			h.Made[name] = map[string]int{}
+		}
 	}
 	for _, x := range cfg.Accounts {
 		h.Accounts = append(h.Accounts, toolbox.Who{Kind: x.Kind, Name: x.Name})
 	}
 	return h
+}
+
+// saysYes writes what this computer allows after something that a person did, or after another name for
+// a folder. What that is, toolbox.Half.Next says, and nothing else writes a yes.
+func (a *App) saysYes(l toolLink, x toolbox.Act) error {
+	h := a.toolHalf()
+	was := h.Made
+	if err := a.yesHere.change(l, func(f *toolFile) bool {
+		h.All, h.Tools = f.All, f.Tools
+		h = h.Next(x)
+		now := toolFile{Link: f.Link, Since: f.Since, Tools: h.Tools, All: h.All, Asked: f.Asked || x.Switch != nil}
+		same := reflect.DeepEqual(now, *f)
+		*f = now
+		return !same
+	}); err != nil || reflect.DeepEqual(was, h.Made) {
+		return err
+	}
+	return a.keep(func(c *Config) {
+		next := maps.Clone(c.ByPhone)
+		for path := range next {
+			if ids, is := h.Made[rights.Name(c.Folders, path)]; is {
+				next[path] = ids
+			}
+		}
+		c.ByPhone = next
+	})
 }
 
 // mayHere is the half of this computer for an action that the server offers a session. The other
@@ -227,10 +245,7 @@ func (a *App) toolsFollow(x shift) error {
 	if from == to {
 		return nil
 	}
-	return a.yesHere.change(a.toolLink(), func(f *toolFile) (changed bool) {
-		f.Tools, changed = toolbox.Half{Tools: f.Tools}.Renamed(from, to, x.Phone)
-		return changed
-	})
+	return a.saysYes(a.toolLink(), toolbox.Act{From: from, To: to, Phone: x.Phone})
 }
 
 // madeByPhone notes that a folder got its name or its place on a phone, or not any more. Then no
@@ -245,22 +260,6 @@ func (c *Config) madeByPhone(path string, phone bool) {
 	}
 	if len(next) == 0 {
 		next = nil
-	}
-	c.ByPhone = next
-}
-
-// saysYesByPhone lets a tool work in the folders that a phone made or renamed and in which it is
-// chosen now. In the others nobody asked for it yet.
-func (c *Config) saysYesByPhone(v toolbox.View, chosen []string) {
-	next := maps.Clone(c.ByPhone)
-	for path, had := range next {
-		if toolbox.AnyIn(rights.Name(c.Folders, path), chosen...) {
-			if had = maps.Clone(had); had == nil {
-				had = map[string]int{}
-			}
-			had[v.ID] = v.Round
-			next[path] = had
-		}
 	}
 	c.ByPhone = next
 }

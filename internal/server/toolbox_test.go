@@ -411,7 +411,9 @@ func TestWhatAComputerSaysOfItsHalf(t *testing.T) {
 	if got := on(); got.Is != toolbox.IsWaits || n.srv.state().Tools == seq {
 		t.Errorf("%+v", got)
 	}
-	half.Tools = map[string]toolbox.Yes{v.ID: toolbox.YesTo(v, n.rules(v, "shop"), true)}
+	r := n.rules(v, "shop")
+	r.Direct = []string{n.pc}
+	half = half.Next(toolbox.Act{Computer: n.pc, Tool: toolbox.View{ID: v.ID, At: v.At, Round: v.Round, Actions: v.Actions}, Chose: r})
 	says("pc", "key", 204)
 	if got := on(); got.Is != toolbox.IsOn || got.Direct {
 		t.Errorf("%+v", got)

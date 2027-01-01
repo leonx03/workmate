@@ -145,10 +145,24 @@ func (x *tooled) sets(v toolbox.View) (toolbox.View, toolbox.Rules) {
 // yes is what a person says in the window of this computer.
 func (x *tooled) yes(v toolbox.View, r toolbox.Rules) {
 	x.t.Helper()
-	y := toolbox.YesTo(v, r, slices.Contains(r.Direct, x.app.ownID()))
-	if err := x.app.yesHere.set(x.app.toolLink(), v.ID, &y); err != nil {
-		x.t.Fatal(err)
-	}
+	ok(x.t, x.app.saysYes(x.app.toolLink(), yesToAll(x.app, v, r)))
+}
+
+// yesToAll is a yes to all of these rules, as on the page of a tool that nobody looked at yet.
+func yesToAll(a *App, v toolbox.View, r toolbox.Rules) toolbox.Act {
+	v.Looked = false
+	return toolbox.Act{Computer: a.ownID(), Tool: v, Chose: r}
+}
+
+// keepYes puts a yes in the file, or takes it out, as no person does.
+func keepYes(t *testing.T, a *App, id string, y *toolbox.Yes) {
+	t.Helper()
+	ok(t, a.yesHere.change(a.toolLink(), func(f *toolFile) bool {
+		if delete(f.Tools, id); y != nil {
+			f.Tools[id] = *y
+		}
+		return true
+	}))
 }
 
 // starts begins a session in the sandbox, that is at work after this.
@@ -295,7 +309,7 @@ func TestARuleThatChangesDuringTheQuestion(t *testing.T) {
 			x.window("DELETE", "/api/tools/"+v.ID, nil, &struct{}{})
 		},
 		"no yes here any more": func(x *tooled, v toolbox.View, _ toolbox.Rules) {
-			x.app.yesHere.set(x.app.toolLink(), v.ID, nil)
+			keepYes(t, x.app, v.ID, nil)
 		},
 		"another model": func(x *tooled, _ toolbox.View, _ toolbox.Rules) {
 			x.app.works.change(x.id, func(w *work) { w.Real = "small-1" })
@@ -452,9 +466,7 @@ func TestTwoToolsOfOneService(t *testing.T) {
 	x.hears(got)
 	x.calls(1)
 	// The yes for the first one still counts, and the yes of the computer is by tool too.
-	if err := x.app.yesHere.set(x.app.toolLink(), one.ID, nil); err != nil {
-		t.Fatal(err)
-	}
+	keepYes(t, x.app, one.ID, nil)
 	if r := x.hears(x.uses(tools[0].Name, `{}`)); r.OK || r.Text != toolOff {
 		t.Errorf("%+v", r)
 	}

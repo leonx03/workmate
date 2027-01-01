@@ -34,41 +34,171 @@ func (y Yes) Upgraded() Yes {
 	return y
 }
 
-// YesTo is a yes to what a person chose for a tool.
-func YesTo(v View, r Rules, direct bool) Yes {
-	uses := maps.Clone(r.Actions)
-	maps.DeleteFunc(uses, func(_ string, c Choice) bool { return c == Off || !c.known() })
-	if uses == nil {
-		uses = map[string]Choice{}
-	}
-	return Yes{At: v.At, Round: v.Round, Folders: list(r.Folders), Not: list(r.Not), Who: list(r.Who), Uses: uses, Direct: direct}
+// Act is one thing by which the yes of a computer changes: what a person did in its window, or a
+// folder there that got another name. It is one of three.
+type Act struct {
+	Computer string // this one
+
+	// A person chose something for a tool. Tool is what they had before them, and Chose what they made
+	// of it. With UseHere that is all that stood there, and Chose is left out.
+	Tool    View
+	Chose   Rules
+	UseHere bool
+
+	// The switch for what is added or changed on another computer, with the tools that there are.
+	Switch *bool
+	Tools  []View
+
+	// A folder got another name or place. Nobody says yes for this computer on a phone.
+	From, To string
+	Phone    bool
 }
 
-// Changed is that yes after a person here changed something of a tool that v shows. Only what is in
-// that change comes with it: what somebody else made wider since the yes does not. A choice of folders
-// is one choice, because each of them says what the others mean.
-func (y Yes) Changed(v View, r Rules, direct bool) Yes {
-	x := YesTo(v, r, direct && y.Direct)
-	x.Round = y.Round
-	if slices.Equal(list(r.Folders), list(v.Folders)) && slices.Equal(list(r.Not), list(v.Not)) {
-		x.Folders, x.Not = y.Folders, y.Not
+// next is the rule of a yes, for each thing apart that a tool may be allowed: what a person makes
+// wider here counts. Of all else the yes is what it was, and never more than what they chose now. So
+// what waits goes on waiting, and what they take away is gone, also when somebody gives it back.
+func next(yes, seen, chosen Choice) Choice {
+	if seen.Stricter(chosen) {
+		return chosen
 	}
-	who := []Who{}
-	for _, w := range x.Who {
-		w.Models = slices.DeleteFunc(slices.Clone(w.Models), func(m string) bool { return Has(v.Who, w.Kind, w.Name, m) && !Has(y.Who, w.Kind, w.Name, m) })
-		if len(w.Models) > 0 {
-			who = append(who, w)
-		}
+	return Strictest(yes, chosen)
+}
+
+func nextOn(yes, seen, chosen bool) bool {
+	as := map[bool]Choice{true: Itself, false: Off}
+	return next(as[yes], as[seen], as[chosen]) == Itself
+}
+
+// Next is what this computer allows after that. All that makes or changes a yes goes through it: see
+// TestOnlyNextMakesAYes.
+func (h Half) Next(a Act) Half {
+	tools, made := map[string]Yes{}, map[string]map[string]int{}
+	maps.Copy(tools, h.Tools)
+	for name, ids := range h.Made {
+		made[name] = map[string]int{}
+		maps.Copy(made[name], ids)
 	}
-	x.Who = who
-	for _, a := range v.Actions {
-		if c, on := x.Uses[a.Sum]; on && c == a.Use {
-			if delete(x.Uses, a.Sum); y.Uses[a.Sum] != "" {
-				x.Uses[a.Sum] = y.Uses[a.Sum]
+	h.Tools, h.Made = tools, made
+	switch {
+	case a.To != "":
+		h.renamed(a.From, a.To, a.Phone)
+	case a.Switch != nil:
+		h.All = *a.Switch
+		for _, v := range a.Tools {
+			if on := h.On(v, a.Computer); h.All && on.Is != IsOff && !on.Direct { // it takes what waits, for the sandbox only
+				h.nextMade(v, nil, v.Folders)
 			}
 		}
+	default:
+		h.nextTool(a)
 	}
-	return x
+	return h
+}
+
+func (h Half) nextTool(a Act) {
+	v, seen, chosen := a.Tool, a.Tool.rules(), a.Chose
+	on := h.On(v, a.Computer)
+	direct := slices.Contains(chosen.Direct, a.Computer)
+	if a.UseHere {
+		chosen, direct = seen, on.Direct // that it works directly is never a part of it
+	}
+	// Here a person looks at the whole tool, and all that the page shows counts.
+	all := a.UseHere || !v.Looked || on.Is == IsOff
+	if all {
+		seen = Rules{}
+	}
+	here := slices.Contains(chosen.Computers, a.Computer)
+	if !here {
+		chosen = Rules{}
+	}
+	h.nextMade(v, seen.Folders, chosen.Folders)
+	y, has := h.Of(v.ID, v.At, v.Since)
+	if delete(h.Tools, v.ID); !has {
+		y = Yes{}
+	}
+	if !here || !has && !all && !direct { // without a yes the whole tool waits
+		return
+	}
+	x := Yes{At: v.At, Round: y.Round, Who: []Who{}, Uses: map[string]Choice{}, Direct: direct}
+	if all || !has {
+		x.Round = v.Round
+	}
+	x.Folders, x.Not = h.nextFolders(y, seen, chosen)
+	for _, w := range chosen.Who {
+		w.Models = slices.DeleteFunc(slices.Clone(w.Models), func(m string) bool {
+			return !nextOn(Has(y.Who, w.Kind, w.Name, m), Has(seen.Who, w.Kind, w.Name, m), true)
+		})
+		if len(w.Models) > 0 && h.knows(w) {
+			x.Who = append(x.Who, w)
+		}
+	}
+	for _, r := range v.Actions {
+		c, shown := chosen.Actions[r.Sum]
+		was := seen.Actions[r.Sum]
+		if !shown { // then the server leaves it as it was
+			c, was = r.Use, r.Use
+		}
+		if c = next(y.Uses[r.Sum], was, c); c != Off && c.known() {
+			x.Uses[r.Sum] = c
+		}
+	}
+	h.Tools[v.ID] = x
+}
+
+// nextFolders goes by each folder that has a choice somewhere: between those nothing differs. A name
+// that is not on this computer is never in it.
+func (h Half) nextFolders(y Yes, seen, chosen Rules) (on, not []string) {
+	all := slices.Concat(y.Folders, y.Not, seen.Folders, seen.Not, chosen.Folders, chosen.Not)
+	slices.Sort(all) // a folder before what is in it
+	on = []string{}
+	for _, f := range slices.Compact(all) {
+		_, had := Nearest(f, y.Folders, y.Not)
+		_, was := Nearest(f, seen.Folders, seen.Not)
+		_, is := Nearest(f, chosen.Folders, chosen.Not)
+		_, around := Nearest(f, on, not)
+		// One that says the same as the folder around it stays if a person chose it: it can get another place.
+		if yes := h.has(f) && nextOn(had, was, is); yes && (!around || slices.Contains(chosen.Folders, f)) {
+			on = append(on, f)
+		} else if !yes && (around || slices.Contains(chosen.Not, f)) {
+			not = append(not, f)
+		}
+	}
+	return on, not
+}
+
+// nextMade is the same for the folders that got their name on a phone. Each has one yes for all that is
+// chosen in it.
+func (h Half) nextMade(v View, seen, chosen []string) {
+	for name, ids := range h.Made {
+		round, yes := ids[v.ID]
+		yes = yes && round >= v.Since
+		in := slices.DeleteFunc(slices.Clone(chosen), func(f string) bool { return !AnyIn(name, f) })
+		if len(in) == 0 || slices.ContainsFunc(in, func(f string) bool { return !nextOn(yes, slices.Contains(seen, f), true) }) {
+			delete(ids, v.ID)
+		} else if !yes {
+			ids[v.ID] = v.Round
+		}
+	}
+}
+
+// has reports whether a name is that of a folder here, or of one around it or in it.
+func (h Half) has(folder string) bool {
+	return slices.ContainsFunc(h.Names, func(n string) bool { return AnyIn(n, folder) || AnyIn(folder, n) })
+}
+
+func (h Half) knows(w Who) bool {
+	return slices.ContainsFunc(h.Accounts, func(x Who) bool { return x.Kind == w.Kind && x.Name == w.Name })
+}
+
+// rules are the choices that a page shows for a tool.
+func (v View) rules() Rules {
+	r := Rules{Computers: v.Computers, Direct: v.Direct, Folders: v.Folders, Not: v.Not, Who: v.Who, Actions: map[string]Choice{}}
+	for _, a := range v.Actions {
+		if r.Actions[a.Sum] = a.Use; a.Fresh {
+			r.Actions[a.Sum] = Off
+		}
+	}
+	return r
 }
 
 // Half is what one computer allows.
@@ -166,26 +296,19 @@ func (h Half) On(v View, computer string) (on On) {
 		return on
 	}
 	on.Direct = y.Direct && slices.Contains(v.Direct, computer)
-	here := func(f string) bool {
-		return slices.ContainsFunc(h.Names, func(n string) bool {
-			_, in := inName(f, n)
-			_, around := inName(n, f)
-			return in || around
-		})
-	}
 	for _, f := range v.Folders {
-		if _, yes := Nearest(f, y.Folders, y.Not); !yes && here(f) {
+		if _, yes := Nearest(f, y.Folders, y.Not); !yes && h.has(f) {
 			on.Folders = append(on.Folders, f)
 		}
 	}
 	for _, f := range y.Not { // off then, and on now by the folder around it
-		if _, yes := Nearest(f, v.Folders, v.Not); yes && here(f) && !slices.Contains(on.Folders, f) {
+		if _, yes := Nearest(f, v.Folders, v.Not); yes && h.has(f) && !slices.Contains(on.Folders, f) {
 			on.Folders = append(on.Folders, f)
 		}
 	}
 	for _, w := range v.Who {
 		more := slices.DeleteFunc(slices.Clone(w.Models), func(m string) bool { return Has(y.Who, w.Kind, w.Name, m) })
-		if len(more) > 0 && slices.ContainsFunc(h.Accounts, func(x Who) bool { return x.Kind == w.Kind && x.Name == w.Name }) {
+		if len(more) > 0 && h.knows(w) {
 			on.Who = append(on.Who, Who{w.Kind, w.Name, more})
 		}
 	}
@@ -204,28 +327,27 @@ func (h Half) On(v View, computer string) (on On) {
 	return on
 }
 
-// Renamed gives the yeses another name for a folder and what is in it. On a phone nobody says yes
-// for this computer: then only what was off keeps up, and the new name waits.
-func (h Half) Renamed(from, to string, phone bool) (tools map[string]Yes, changed bool) {
-	tools = map[string]Yes{}
-	for id, y := range h.Tools {
-		all := func(names []string, keep bool) (out []string) {
-			for _, f := range names {
-				g := f
-				if rest, in := inName(from, f); in && !keep {
-					g, changed = to+rest, true
-				}
-				if !slices.Contains(out, g) {
-					out = append(out, g)
-				}
+// renamed gives the yeses another name for a folder and what is in it. From a phone only what was off
+// keeps up, and the new name waits.
+func (h Half) renamed(from, to string, phone bool) {
+	all := func(names []string) (out []string) {
+		for _, f := range names {
+			if rest, in := inName(from, f); in {
+				f = to + rest
 			}
-			return out
+			if !slices.Contains(out, f) {
+				out = append(out, f)
+			}
 		}
-		y.Folders, y.Not = all(y.Folders, phone), all(y.Not, false)
-		y.Folders = slices.DeleteFunc(y.Folders, func(f string) bool { return slices.Contains(y.Not, f) })
-		tools[id] = y
+		return out
 	}
-	return tools, changed
+	for id, y := range h.Tools {
+		if y.Not = all(y.Not); !phone {
+			y.Folders = all(y.Folders)
+		}
+		y.Folders = slices.DeleteFunc(slices.Clone(y.Folders), func(f string) bool { return slices.Contains(y.Not, f) })
+		h.Tools[id] = y
+	}
 }
 
 // AnyIn reports whether any of these names is that of this folder, or of one in it.

@@ -166,24 +166,16 @@ func (a *App) toolNow(ctx context.Context, id string, seen int) (v toolbox.View,
 	return v, http.StatusOK, nil
 }
 
-// setTool sends what a person chose for a tool in this window. If nothing waited here before, or this
-// computer gets its tick with it, that is also the yes of this computer. That yes is what the person
-// chose, and not what the server says of it. Without the tick the yes goes. A change of one thing is
-// no yes to the rest: what waits goes on waiting, also if that is only work directly here, and what
-// does not show as waiting, because it is for a folder or account that is not here or because the
-// switch covers it, does not come along.
+// setTool sends what a person chose for a tool in this window, and takes over in the yes of this computer
+// what they changed by that. Work directly here has to wait until nothing else does.
 func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbox.View, code int, err error) {
 	was, code, err := a.toolNow(ctx, id, q.Seen)
 	if err != nil {
 		return v, code, err
 	}
 	me, link := a.ownID(), a.toolLink()
-	half := a.toolHalf()
-	on := half.On(was, me)
-	y, has := half.Of(id, was.At, was.Since)
-	waits := was.Looked && (on.Is == toolbox.IsWaits || on.Is == toolbox.IsMore)
-	direct := slices.Contains(q.Direct, me)
-	if direct && !on.Direct && waits {
+	on := a.toolHalf().On(was, me)
+	if was.Looked && (on.Is == toolbox.IsWaits || on.Is == toolbox.IsMore) && !on.Direct && slices.Contains(q.Direct, me) {
 		return v, http.StatusConflict, errToolWaits
 	}
 	if code, err := a.toolAsk(ctx, http.MethodPost, "/api/tools/"+url.PathEscape(id), q, &v); err != nil {
@@ -191,25 +183,7 @@ func (a *App) setTool(ctx context.Context, id string, q toolbox.Rules) (v toolbo
 	}
 	// The rules can already count when this fails. Then the tool stays here as it was, and the page says
 	// what waits.
-	now := (*toolbox.Yes)(nil)
-	switch {
-	case !slices.Contains(q.Computers, me):
-	case waits:
-		if y.Direct = y.Direct && direct; has {
-			now = &y
-		}
-	default:
-		if x := toolbox.YesTo(v, q, direct); !was.Looked || on.Is == toolbox.IsOff || direct && !on.Direct {
-			now = &x // switched on here, with all that the page shows of it
-		} else if has {
-			x = y.Changed(was, q, direct)
-			now = &x
-		}
-		if a.keep(func(c *Config) { c.saysYesByPhone(v, q.Folders) }) != nil {
-			return v, http.StatusInternalServerError, errToolYes
-		}
-	}
-	if err := a.yesHere.set(link, id, now); err != nil {
+	if a.saysYes(link, toolbox.Act{Computer: me, Tool: was, Chose: q}) != nil {
 		return v, http.StatusInternalServerError, errToolYes
 	}
 	go a.tellTools(context.Background())
@@ -229,9 +203,7 @@ func (a *App) useHere(ctx context.Context, id string, q toolbox.Rules) (code int
 	if !v.Looked || !slices.Contains(v.Computers, a.ownID()) {
 		return http.StatusConflict, toolbox.ErrOld
 	}
-	y, has := a.toolHalf().Of(id, v.At, v.Since)
-	y = toolbox.YesTo(v, q, has && y.Direct)
-	if a.yesHere.set(a.toolLink(), id, &y) != nil || a.keep(func(c *Config) { c.saysYesByPhone(v, v.Folders) }) != nil {
+	if a.saysYes(a.toolLink(), toolbox.Act{Computer: a.ownID(), Tool: v, UseHere: true}) != nil {
 		return http.StatusInternalServerError, errToolYes
 	}
 	go a.tellTools(context.Background())
@@ -248,18 +220,11 @@ func (a *App) allTools(ctx context.Context, on bool) (code int, err error) {
 	if err != nil {
 		return code, err
 	}
-	if on {
-		if a.keep(func(c *Config) {
-			for _, x := range p.Tools {
-				if !x.On[p.Me].Direct {
-					c.saysYesByPhone(x.View, x.Folders)
-				}
-			}
-		}) != nil {
-			return http.StatusInternalServerError, errToolYes
-		}
+	x := toolbox.Act{Computer: p.Me, Switch: &on}
+	for _, t := range p.Tools {
+		x.Tools = append(x.Tools, t.View)
 	}
-	if a.yesHere.change(a.toolLink(), func(f *toolFile) bool { f.All, f.Asked = on, true; return true }) != nil {
+	if a.saysYes(a.toolLink(), x) != nil {
 		return http.StatusInternalServerError, errToolYes
 	}
 	go a.tellTools(context.Background())

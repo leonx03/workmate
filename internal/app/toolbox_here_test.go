@@ -137,9 +137,7 @@ func TestToolWithoutAYesHere(t *testing.T) {
 	if p.isHere().Is != toolbox.IsOff || p.atHand(unchanged) != 0 {
 		t.Error("it is still on without a tick")
 	}
-	if err := p.app.yesHere.set(p.app.toolLink(), v.ID, nil); err != nil {
-		t.Fatal(err)
-	}
+	keepYes(t, p.app, v.ID, nil)
 	v = o.sets(func(r *toolbox.Rules) { r.Computers = []string{o.id, p.app.ownID()} })
 	if got := p.isHere(); got.Is != toolbox.IsWaits || p.atHand(unchanged) != 0 {
 		t.Errorf("%+v", got)
@@ -243,9 +241,7 @@ func TestTheSwitchForOtherComputers(t *testing.T) {
 	p := newPresses(t)
 	v, _ := p.adds("Notes")
 	p.starts("c", "think")
-	if err := p.app.yesHere.set(p.app.toolLink(), v.ID, nil); err != nil {
-		t.Fatal(err)
-	}
+	keepYes(t, p.app, v.ID, nil)
 	if got := p.page(); got.All || got.Asked {
 		t.Errorf("%+v", got)
 	}
@@ -363,12 +359,9 @@ func TestToolOnAComputerThatIsLinkedAgain(t *testing.T) {
 	if again.ID == was.ID || again.At != was.At {
 		t.Errorf("%s %s", again.ID, was.ID)
 	}
-	if err := p.app.yesHere.change(p.app.toolLink(), func(f *toolFile) bool {
-		f.Tools = map[string]toolbox.Yes{was.ID: toolbox.YesTo(was, shownAs(was), false)}
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
+	y := p.app.toolHalf().Next(yesToAll(p.app, was, shownAs(was))).Tools[was.ID]
+	keepYes(t, p.app, again.ID, nil)
+	keepYes(t, p.app, was.ID, &y)
 	if got := p.isHere(); got.Is != toolbox.IsWaits {
 		t.Errorf("a yes for the one of before: %+v", got)
 	}
@@ -605,9 +598,9 @@ func TestAYesBeforeAnotherAccount(t *testing.T) {
 			p.says200("/app/tools/all", map[string]bool{"on": true})
 		},
 		"an older app": func(p *presses, v toolbox.View) { // it writes the number of the sign-in that it sees
-			y := toolbox.YesTo(v, shownAs(v), false)
+			y := p.app.toolHalf().Next(yesToAll(p.app, v, shownAs(v))).Tools[v.ID]
 			y.Sums, y.Uses = slices.Collect(maps.Keys(y.Uses)), nil
-			ok(p.t, p.app.yesHere.set(p.app.toolLink(), v.ID, &y))
+			keepYes(p.t, p.app, v.ID, &y)
 		},
 	} {
 		for _, same := range []bool{true, false} {
@@ -668,7 +661,7 @@ func TestToolsAndANewNameForAFolder(t *testing.T) {
 	folders := func(name string) []string { return []string{"other", name} }
 	keeps := func(name string) {
 		t.Helper()
-		ok(t, x.app.yesHere.set(x.app.toolLink(), "a", &toolbox.Yes{At: "x", Folders: folders(name), Not: []string{name + "/part"}, Uses: map[string]toolbox.Choice{"s": toolbox.Once}}))
+		keepYes(t, x.app, "a", &toolbox.Yes{At: "x", Folders: folders(name), Not: []string{name + "/part"}, Uses: map[string]toolbox.Choice{"s": toolbox.Once}})
 	}
 	keeps(from)
 	if got := x.app.toolHalf().Names; !slices.Contains(got, from) {
@@ -687,7 +680,10 @@ func TestToolsAndANewNameForAFolder(t *testing.T) {
 	if h.All = true; h.Lets(o, s) != toolbox.Off {
 		t.Error("a name from a phone gives a tool")
 	}
-	ok(t, x.app.keep(func(c *Config) { c.saysYesByPhone(toolbox.View{ID: "a"}, []string{to}) }))
+	on := true
+	ok(t, x.app.saysYes(x.app.toolLink(), toolbox.Act{Computer: "pc", Switch: &on, Tools: []toolbox.View{{ID: "a", Computers: []string{"pc"}, Folders: []string{to}}}}))
+	on = false
+	ok(t, x.app.saysYes(x.app.toolLink(), toolbox.Act{Computer: "pc", Switch: &on}))
 	if h = x.app.toolHalf(); h.Lets(o, s) != toolbox.Off { // the yes itself is still for the old name
 		t.Error("the switch is off, and the yes was for another name")
 	}
