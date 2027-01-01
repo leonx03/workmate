@@ -58,7 +58,7 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 	screens, update, joins := s.desks.waits(), s.updates.get(), s.devices.joining()
 	for i := range list {
-		list[i].Unheard = s.unstopped(list[i].ID)
+		list[i].Unheard, list[i].Keeps = s.unstopped(list[i].ID), s.keepsFor(list[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -160,7 +160,8 @@ func (x *tooled) starts(account, text string) {
 		return code == 200
 	})
 	x.id = made.ID
-	x.goes()
+	// A turn that ends by itself can be over before anybody looks.
+	eventually(x.t, "it is at work, or was", func() bool { return x.app.opt.Agent.Working(x.id) || x.count(wire.Done) > 0 })
 }
 
 func (x *tooled) goes() {

@@ -12,7 +12,8 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Session** | A conversation with an agent and the work that it does. The server keeps it, so another computer or model can go on with it. |
 | **Waiting message** | A message that a person sent while the agent works, and that the model has not read yet. It can be changed or removed until then. **Send now** lets the model read it at once: the agent lets go of its step. |
 | **Coordinator** | The session that leads all work in a folder and the folders in it, through other sessions. Only a person starts one. |
-| **Lead** | The session that brings one goal to its end, step by step, with a list of tasks and a session for each. It was called manager before, and is still stored under that name. |
+| **Steps** | What a session says that it will do, does and has done, as one block in its conversation. The agent keeps it with the tool `keep_tasks`; Workmate never ticks one off. What Focus counts are actions. |
+| **Lead** | The session that brings one goal to its end, step by step, with a list of steps and a session for each. It was called manager before, and is still stored under that name. |
 | **Supervisor** | A session that has other sessions work for it: a coordinator or a lead. Those sessions are its threads. The page does not use this word; it names the role. |
 | **Missed question** | A question of a thread that nobody answered in 10 minutes. The step was left out. **Ask again** lets the thread ask it once more, and approves nothing. |
 | **Locked** | A session at rest that Workmate lets do nothing, or not all, before a person says something there: it has a missed question, or had 40 messages in a row without a person. **Go on** ends that, and approves nothing. |
@@ -26,3 +27,4 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Wide yes** | A yes of a person with which one session uses the desktop of its computer in every program that Workmate allows, until it is taken back or the session ends. It is only in memory. The page does not use this word; it says that the session may use the computer. |
 | **Direct** | A session that works on the computer itself, without a wall. Workmate asks or refuses, but a command that runs can reach what you can. |
 | **Given back** | What was asked of a session, and the state of a lead, that Workmate gives to the agent again after its conversation was shortened or began anew. The conversation shows it as one line. |
+| **State** | What a lead or a coordinator keeps outside its conversation. Of a lead: what was asked, its steps, decisions, what not to do again, and what comes after. It shows above the conversation. |

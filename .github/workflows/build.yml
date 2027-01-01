@@ -197,6 +197,12 @@ jobs:
         # That is short, so it needs no part of its own, and once is enough.
         if: strategy.job-index == 0
         run: NODE_PATH=$(npm root -g) node check/sound.js
+      - name: Scroll
+        # What somebody reads never moves. That differs between browsers, so this one looks in WebKit too.
+        if: strategy.job-index == 0
+        run: |
+          npx playwright install --with-deps webkit
+          NODE_PATH=$(npm root -g) node check/scroll.js
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "look-${{ matrix.part }}", path: look/, if-no-files-found: ignore}
@@ -411,7 +417,7 @@ jobs:
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.
         if: ${{ !cancelled() && needs.green.outputs.run == '' }}
-        env: {WORKMATE_TEST_DESKTOP: 1}
+        env: {WORKMATE_TEST_DESKTOP: 1, WORKMATE_TEST_INSTALL: 1, WORKMATE_TEST_BUILT: "${{ github.workspace }}\\bin", WORKMATE_TEST_NEXT: "${{ runner.temp }}\\release"}
         shell: bash
         run: |
           go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk 2>&1 | tee desktop.txt
@@ -420,6 +426,9 @@ jobs:
           go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check 2>&1 | tee both.txt
           # For both kinds of yes: DeskDive, and the mouse and keyboard of Workmate itself.
           for kind in one_program the_computer; do grep -q -- "--- PASS: TestDesk/a_yes_for_$kind " both.txt; done
+          # And the program that people download, in which a step waits for a yes.
+          go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealDesk$' -v ./cmd/workmate 2>&1 | tee real.txt
+          grep -q -- '--- PASS: TestRealDesk ' real.txt
   windows-through:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}

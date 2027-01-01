@@ -4,9 +4,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"io/fs"
 	"net/http"
 	"os"
@@ -48,6 +52,7 @@ type madeUp struct {
 	class  []string               // of all windows
 	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
 	during func()                 // happens while the next picture is taken
+	glass  func() *image.RGBA     // the whole screen, for who looks at each pixel; then the picture comes from it
 
 	starts   func() // happens while a driver starts
 	deaf     bool   // nothing can notice a person
@@ -180,7 +185,7 @@ func (m *madeUp) Hands(_ context.Context, who DeskPerson, may desk.May) (DeskDri
 	return &madeUpHands{m.begins(), who, may, from}, nil
 }
 func (d *madeUpHands) State(ctx context.Context) (string, error) {
-	if d.who.Last().After(d.from) {
+	if !d.who.Last().Before(d.from) {
 		return desk.Paused, nil
 	}
 	return d.madeUpDriver.State(ctx)
@@ -237,11 +242,36 @@ func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
 		d.m.during()
 		d.m.during = nil
 	}
+	if d.m.glass != nil {
+		return shrunk(d.m.glass()), nil
+	}
 	p := desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}
 	if d.m.screen != nil {
 		p.JPEG = d.m.screen(d.m)
 	}
 	return p, nil
+}
+
+// Pixels gives what is on the glass, in two strips. Without one each picture is a colour of its own.
+func (d *madeUpDriver) Pixels(_ context.Context, part desk.Rect, each func([]byte) error) error {
+	if err := d.halt(); err != nil {
+		return err
+	}
+	all := image.NewRGBA(image.Rect(0, 0, part.Width, part.Height))
+	d.m.set(func() {
+		if d.m.glass != nil {
+			draw.Draw(all, all.Rect, d.m.glass(), image.Pt(part.X, part.Y), draw.Src)
+			return
+		}
+		b := []byte(screenText)
+		if d.m.screen != nil {
+			b = d.m.screen(d.m)
+		}
+		sum := sha256.Sum256(b)
+		draw.Draw(all, all.Rect, image.NewUniform(color.RGBA{sum[0], sum[1], sum[2], 255}), image.Point{}, draw.Src)
+	})
+	half := part.Height / 2 * all.Stride
+	return errors.Join(each(all.Pix[:half]), each(all.Pix[half:]))
 }
 
 // Closer gives the part of 40 x 20 around a place, twice as large.
@@ -289,7 +319,7 @@ func (d *madeUpDriver) Close() {
 
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
-	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
+	deskWait, deskPeek, deskBlink = 300*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond
 	addrsEvery, deskAgain = 40*time.Millisecond, 40*time.Millisecond
 }
 
@@ -364,7 +394,7 @@ func (c *deskCase) state(session string) (d wire.Desktop) {
 
 func (c *deskCase) press(session, do string) {
 	c.t.Helper()
-	if code, text := c.do(c.phone, "POST", "/api/sessions/"+session+"/desk", map[string]string{"do": do}, nil); code != 204 {
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+session+"/desk", map[string]any{"do": do, "wait": c.state(session).Wait}, nil); code != 204 {
 		c.t.Fatal(do, code, text)
 	}
 }
@@ -677,7 +707,7 @@ func TestWindowApprovesInAPause(t *testing.T) {
 	}
 }
 
-// cardSteps are those for which DeskDive wants a click at the computer.
+// cardSteps are those that a person has to approve with a yes for one program.
 func cardSteps() []map[string]any {
 	key := func(keys ...string) map[string]any { return map[string]any{"do": "key", "keys": keys} }
 	return []map[string]any{key("enter"), key("delete"), key("backspace"), key("ctrl", "w"), key("alt", "f4"), {"do": "type", "text": "one\ntwo\nshutdown now\n"}}
@@ -690,7 +720,7 @@ func TestWideNeedsNoCard(t *testing.T) {
 	r.m.set(func() { r.m.cards = true }) // of a DeskDive, if one starts
 	r.press(r.id, wire.DeskAll)
 	r.may("given", true)
-	if got := get(t, r.start("notes")); !got.ok || !strings.Contains(got.text, "No key and no text waits for a click") {
+	if got := get(t, r.start("notes")); !got.ok || !strings.Contains(got.text, "No key and no text waits for a yes") {
 		t.Fatalf("%+v", got)
 	}
 	steps := cardSteps()
@@ -710,32 +740,45 @@ func TestWideNeedsNoCard(t *testing.T) {
 	}
 }
 
-// TestOrdinaryKeepsItsCard: with a yes for one program it is DeskDive that works, and nothing
-// happens before a click on its card.
+// TestOrdinaryKeepsItsCard: with a yes for one program nothing of these steps happens before a yes
+// of its own. It is a card of Workmate that asks. Where Workmate cannot notice a person it is still
+// that of DeskDive.
 func TestOrdinaryKeepsItsCard(t *testing.T) {
-	c := newDesk(t)
-	c.begin(1, 10)
-	c.m.set(func() { c.m.cards = true })
-	wait := int64(0)
-	for i, s := range cardSteps() {
-		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s}})
-		eventually(t, "it waits for a click", func() bool { d := c.state(c.id); return d.State == wire.DeskReview && d.Wait > wait })
-		wait = c.state(c.id).Wait
-		c.press(c.id, wire.DeskSkip)
-		if got := get(t, out); !strings.Contains(got.text, skipped) {
-			t.Errorf("%v: %+v", s, got)
-		}
-		c.m.set(func() {
-			if len(c.m.steps) != 0 || c.m.hands != 0 || c.m.dives != i+2 {
-				t.Errorf("%v: done %v, with %d Hands and %d DeskDives", s, c.m.steps, c.m.hands, c.m.dives)
+	for name, deaf := range map[string]bool{"a card of Workmate": false, "a card of DeskDive": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newDesk(t)
+			c.m.set(func() { c.m.deaf = deaf })
+			c.begin(1, 10)
+			c.m.set(func() { c.m.cards = true })
+			wait := int64(0)
+			for i, s := range cardSteps() {
+				out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s}})
+				eventually(t, "it waits for a yes", func() bool { d := c.state(c.id); return d.State == wire.DeskReview && d.Wait > wait })
+				now := c.state(c.id)
+				if wait = now.Wait; (now.Press+now.Type == "") != deaf {
+					t.Errorf("%v: the page has %+v", s, now)
+				}
+				c.press(c.id, wire.DeskSkip)
+				if got := get(t, out); !strings.Contains(got.text, strings.TrimSuffix(skipped, ".")) {
+					t.Errorf("%v: %+v", s, got)
+				}
+				c.m.set(func() {
+					hands, dives := i+2, 0
+					if deaf {
+						hands, dives = 0, i+2
+					}
+					if len(c.m.steps) != 0 || c.m.hands != hands || c.m.dives != dives {
+						t.Errorf("%v: done %v, with %d Hands and %d DeskDives", s, c.m.steps, c.m.hands, c.m.dives)
+					}
+				})
+			}
+			if !deaf && !c.m.somebody.marks() {
+				t.Error("what another program does counts as input of Workmate")
 			}
 		})
 	}
-	if c.m.somebody.marks() {
-		t.Error("what DeskDive does counts as a person")
-	}
-	if !strings.Contains(deskTool.Description, "With a yes for one program, the keys Enter") || !strings.Contains(deskTool.Description, "no key and no text waits for a click") {
-		t.Error("the tool does not say when a click is needed")
+	if !strings.Contains(deskTool.Description, "With a yes for one program, the keys Enter") || !strings.Contains(deskTool.Description, "no key and no text waits for a yes") || strings.Contains(deskTool.Description, "at the computer itself") {
+		t.Error("the tool does not say when a yes is needed")
 	}
 }
 
@@ -961,11 +1004,33 @@ func TestAPersonAtTheComputer(t *testing.T) {
 	quietFor(t, 2*inTime)
 	c := newDesk(t)
 	c.begin(1, 10)
+	for _, state := range []string{desk.Paused, desk.Stuck} {
+		c.m.set(func() { c.m.state = state })
+		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+		eventually(t, "a pause", func() bool { d := c.state(c.id); return d.State == wire.DeskPaused && d.Itself })
+		c.press(c.id, wire.DeskResume)
+		if got := get(t, out); !got.ok || strings.Contains(got.text, "Did 1") {
+			t.Errorf("%s: %+v", state, got)
+		}
+		eventually(t, "it goes on", func() bool { return c.state(c.id).State == wire.DeskLive })
+	}
+	c.m.somebody.escapes()
+	eventually(t, "Escape twice ends it", func() bool { return c.a.desks.of(c.id) == nil })
+	if n := len(c.m.done()); n != 0 {
+		t.Errorf("%d steps while a person was at it", n)
+	}
+}
+
+// TestAPersonWhomOnlyDeskDiveNotices: it says so itself, and has a bar of its own.
+func TestAPersonWhomOnlyDeskDiveNotices(t *testing.T) {
+	c := newDesk(t)
+	c.m.set(func() { c.m.deaf = true })
+	c.begin(1, 10)
 	step := func(state string) chan result {
 		c.m.set(func() { c.m.state = state })
 		return c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
 	}
-	for _, x := range []struct{ state, shows string }{{desk.Paused, wire.DeskPaused}, {desk.Stuck, wire.DeskPaused}, {desk.Reviewing, wire.DeskReview}} {
+	for _, x := range []struct{ state, shows string }{{desk.Paused, wire.DeskPaused}, {desk.Stuck, wire.DeskStuck}, {desk.Reviewing, wire.DeskReview}} {
 		out := step(x.state)
 		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
 		c.m.set(func() { c.m.state = "running" }) // with its own bar
@@ -1040,9 +1105,8 @@ func TestSignFollowsTheTask(t *testing.T) {
 		t.Errorf("after Go on: %+v", got)
 	}
 	same(signUses)
-	c.m.set(func() { c.m.state = desk.Reviewing })
-	out = act()
-	same(signCard)
+	out = c.use(c.id, map[string]any{"do": "act", "steps": cardSteps()[:1]})
+	same(signStep)
 	c.press(c.id, wire.DeskStop)
 	get(t, out)
 	gone()
@@ -1055,6 +1119,11 @@ func TestSignFollowsTheTask(t *testing.T) {
 	out = act()
 	same(signWaits)
 	c.press(c.id, wire.DeskResume)
+	get(t, out)
+	c.m.set(func() { c.m.state = desk.Reviewing })
+	out = act()
+	same(signCard)
+	c.press(c.id, wire.DeskSkip)
 	get(t, out)
 	c.a.notice(c.id, wire.Event{Kind: wire.Done})
 	gone()
@@ -1296,15 +1365,15 @@ func TestAYesForTheRestOfTheSession(t *testing.T) {
 		{"the switch", func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
 		{"never", func() { c.right("c", wire.No); c.right("c", wire.Asks) }},
 		{"Escape twice between two steps", func() {
-			c.m.set(func() { c.m.state = desk.Stopped })
+			c.m.somebody.escapes()
 			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
 		}},
 		{"Escape twice and the end of the turn", func() {
-			c.m.set(func() { c.m.state = desk.Stopped })
+			c.m.somebody.escapes()
 			c.a.notice(c.id, wire.Event{Kind: wire.Done})
 		}},
 		{"Escape twice and stop", func() {
-			c.m.set(func() { c.m.state = desk.Stopped })
+			c.m.somebody.escapes()
 			get(t, c.use(c.id, map[string]any{"do": "stop"}))
 		}},
 	} {
@@ -1721,9 +1790,14 @@ func TestNoStepWhileNobodyCanWatch(t *testing.T) {
 func TestThePageShowsThePauseAgain(t *testing.T) {
 	quietFor(t, 2*inTime)
 	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
-		for _, x := range []struct{ state, shows, after string }{{desk.Paused, wire.DeskPaused, wire.DeskPaused}, {desk.Stuck, wire.DeskPaused, wire.DeskPaused}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused}} {
-			t.Run(name+", "+x.state, func(t *testing.T) {
+		for _, x := range []struct {
+			state, shows, after string
+			deaf                bool // so it is DeskDive that works
+		}{{desk.Paused, wire.DeskPaused, wire.DeskPaused, false}, {desk.Stuck, wire.DeskPaused, wire.DeskPaused, false},
+			{desk.Paused, wire.DeskPaused, wire.DeskPaused, true}, {desk.Stuck, wire.DeskStuck, wire.DeskStuck, true}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused, true}} {
+			t.Run(fmt.Sprintf("%s, %s, without a hook %v", name, x.state, x.deaf), func(t *testing.T) {
 				c := newDesk(t)
+				c.m.set(func() { c.m.deaf = x.deaf })
 				c.begin(1, 10)
 				task := c.a.desks.of(c.id)
 				c.m.set(func() { c.m.state = x.state })
@@ -1740,7 +1814,7 @@ func TestThePageShowsThePauseAgain(t *testing.T) {
 					t.Errorf("before Go on: %d replies, %d steps", len(out), len(c.m.done()))
 				}
 				c.press(c.id, wire.DeskResume)
-				if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 1") || len(c.m.done()) != 0 {
+				if got := get(t, out); !got.ok || strings.Contains(got.text, "Did 1") || len(c.m.done()) != 0 {
 					t.Errorf("after Go on: %+v", got)
 				}
 			})
@@ -1785,9 +1859,8 @@ func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
 	t.Cleanup(func() { deskLone = was })
 	c := newDesk(t)
 	c.begin(1, 10)
-	c.m.set(func() { c.m.state = desk.Reviewing }) // a click at the computer would let the step happen
-	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
-	eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": cardSteps()[:1]})
+	eventually(t, "it waits for a yes", func() bool { return c.state(c.id).State == wire.DeskReview })
 	back := c.silent(true)
 	at := time.Now()
 	eventually(t, "DeskDive is gone", func() bool { return c.m.running() == 0 })
@@ -1837,10 +1910,11 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	}
 }
 
-// TestATaskGoesOnAfterAStepThatWaited: only that step ends when another window
+// TestATaskGoesOnAfterAStepThatWaited for a click on the card of DeskDive: only that step ends when another window
 // comes to the front, and the model looks again first.
 func TestATaskGoesOnAfterAStepThatWaited(t *testing.T) {
 	c := newDesk(t)
+	c.m.set(func() { c.m.deaf = true })
 	c.begin(1, 10)
 	for _, s := range []map[string]any{{"do": "type", "text": "a long text"}, {"do": "key", "keys": []string{"enter"}}} {
 		c.m.set(func() { c.m.state = desk.Reviewing })

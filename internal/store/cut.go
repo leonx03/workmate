@@ -113,6 +113,7 @@ type told struct {
 func (s *session) begin(msg wire.Event, sure bool) {
 	halt := s.halts[CommandID(msg)]
 	delete(s.halts, CommandID(msg))
+	s.hearsStruck(msg)
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
 		s.now.turns = append(s.now.turns, msg.Seq)
@@ -240,7 +241,7 @@ func (s *session) end(ev wire.Event, beside bool) {
 		w.Seq = s.waitSeq(ev, w)
 		s.wait = &w
 	}
-	stopped := s.alone != nil && s.alone.stop != ""
+	stopped := s.alone != nil && s.alone.stop != "" || s.stoppedLead()
 	s.alone = nil
 	if s.now != nil && s.now.halt {
 		s.stopped(s.now)
@@ -298,7 +299,7 @@ func (s *session) leaves(ev wire.Event) {
 		s.cut = list[n-1]
 		s.cut.prior = list[:n-1]
 		s.behindIt = true
-	} else if s.later != nil {
+	} else if s.later != nil && !s.stoppedLead() {
 		s.cut, s.later, s.behindIt = s.later, nil, true
 	}
 }
@@ -511,7 +512,8 @@ func (s *session) stop() {
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
 // so does one that may begin to. A turn that the agent began by itself has no message to name, so
-// that Stop has an ID of its own, until the app says that it has it.
+// that Stop has an ID of its own, until the app says that it has it. A lead keeps it also if it only
+// waits, because what comes back would let it go on.
 func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	return s.halt(id, by, func(ses *session) []string { return ses.stoppable(false) })
 }
@@ -535,7 +537,12 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	halt := wire.Event{Kind: wire.Halt, By: by, Names: names(ses)}
+	halt, lead := wire.Event{Kind: wire.Halt, By: by, Names: names(ses)}, ses.sum.Role == wire.Lead
+	for _, name := range ses.toldNow() {
+		if !slices.Contains(halt.Names, name) {
+			halt.Names = append(halt.Names, name)
+		}
+	}
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}
@@ -549,10 +556,10 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 			return nil, nil
 		}
 	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
-		if halt.ID == "" {
+		if halt.ID == "" && !(lead && ses.sum.Halter == "") {
 			return nil, nil
 		}
-		halt.Alone = true
+		halt.Alone = !lead
 	}
 	return ses.addLocked([]wire.Event{halt})
 }
@@ -714,7 +721,7 @@ func (s *session) overLimit(problem string) *begun {
 	if b == nil {
 		b = s.alone
 	}
-	if b == nil || b.msg.Kind != wire.User || b.halt || s.sum.Parked || s.turned != nil && s.turned.Halted {
+	if b == nil || b.msg.Kind != wire.User || b.halt || s.stoppedLead() || s.sum.Parked || s.turned != nil && s.turned.Halted {
 		return nil
 	}
 	over := *b
@@ -1034,7 +1041,7 @@ func (s *Store) GoOnParked(id string, full ...wire.AtLimit) ([]wire.Event, error
 
 // AfterUpdate tells the agent of a session without a turn what was ended for an
 // update. A turn that goes on heard it already. If its account is used up, that waits:
-// full says how.
+// full says how. A lead that was stopped does not hear it, because it would go on with that.
 func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -1042,7 +1049,7 @@ func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if ses.last == nil || ses.sum.Archived || ses.sum.Parked {
+	if ses.last == nil || ses.sum.Archived || ses.sum.Parked || ses.stoppedLead() {
 		return nil, nil
 	}
 	if len(full) > 0 {

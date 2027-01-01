@@ -1077,6 +1077,15 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 				look("from a phone by the "+name+" name", "", func(f wire.Folder) bool { return k.is(f) == wire.No })
 			}
 			// The window hears that it cannot be now for what is not about its rules, or about all folders at once.
+			// The app writes down by itself which models an account has, once its look at that is over. Here the
+			// look gets no answer and ends after half a minute, so on a slow computer that comes right in between.
+			// Done here first, there is nothing left to write.
+			a.remember()
+			for _, f := range a.Config().Folders {
+				if r := f.Who["c"]; (r.Use == "" || r.Use == wire.Yes) && len(f.Known["c"]) == 0 {
+					t.Fatalf("it does not know the models at %s", f.Path)
+				}
+			}
 			was := asText(a.Config().Folders, "")
 			history := a.History(1000)
 			for name, p := range names {
@@ -1397,7 +1406,8 @@ func TestANarrowingInAMove(t *testing.T) {
 				}
 			}
 			code, out := x.moves()
-			if code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && step == "held" && out.More) { // it came just before the last look
+			// It came just before the last look, or between what a person saw and the press.
+			if early := step == "before" || step == "held"; code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && early && out.More) {
 				x.is(x.from, x.to)
 				code, out = x.moves()
 			}

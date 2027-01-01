@@ -929,7 +929,7 @@ func (w *world) supervises(computer wire.Computer) {
 		}
 	}
 
-	keeper := begin(wire.Lead, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
+	keeper := begin(wire.Lead, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}],"lines":[{"part":"decided","text":"The door stays blue.","why":"It was asked."}]}`)
 	w.waitEvent(keeper, wire.Done, 1)
 	for _, s := range w.state().Sessions {
 		if s.ID == keeper && len(s.Tasks) != 3 {

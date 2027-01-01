@@ -1,7 +1,8 @@
 // A person on a phone approves the use of the desktop, watches it live and in
-// full screen, and stops it. With "wide" they let the session use the computer instead.
+// full screen, and stops it. With "wide" they let the session use the computer instead, and with
+// "card" they approve one step that waits for a yes, in full screen, and skip the next one.
 const {chromium, devices} = require('playwright');
-const [, , at, id, both, wide] = process.argv, must = (ok, what) => { if (!ok) throw new Error('not so: ' + what); console.log('✓ ' + what) };
+const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok, what) => { if (!ok) throw new Error('not so: ' + what); console.log('✓ ' + what) };
 (async () => {
   const browser = await chromium.launch(), context = await browser.newContext({...devices['Pixel 7'], viewport: {width: 390, height: 780}}), p = await context.newPage(), errors = [];
   p.setDefaultTimeout(15000); p.on('pageerror', e => errors.push(e.message));
@@ -34,6 +35,24 @@ const [, , at, id, both, wide] = process.argv, must = (ok, what) => { if (!ok) t
     await p.getByText('May use pc until the session ends').waitFor();
     await over(n);
     must(await p.getByRole('button', {name: 'Take back'}).isVisible(), 'the same yes under the question counts too, and stays');
+    must(!errors.length, 'no errors in the page' + errors.join());
+    return browser.close();
+  }
+  if (how === 'card') {
+    const title = p.locator('.desk > b'), high = () => p.locator('.desk img').evaluate(i => i.naturalHeight), key = name => p.locator('.desk').getByRole('button', {name, exact: true});
+    await say(both);
+    await p.locator('.ask').getByRole('button', {name: 'Approve for 10 minutes'}).click();
+    await title.getByText('Press Enter in Text Editor?').waitFor(); await p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalHeight > 400 });
+    await p.locator('.now', {hasText: 'Waits for you'}).waitFor();
+    await p.getByRole('button', {name: 'Full screen'}).click(); await p.locator('.cmp').waitFor({state: 'hidden'});
+    const before = await high(); // the picture is higher by one line after each step
+    await p.waitForTimeout(1500);
+    must(await high() === before && await key('Approve this step').isVisible(), 'Enter waits for a yes on the phone, with the picture, and nothing is pressed');
+    await key('Approve this step').click();
+    await title.getByText('Type this in Text Editor?').waitFor(); await p.waitForFunction(n => document.querySelector('.desk img').naturalHeight === n, before + 1);
+    must((await p.locator('.desk pre').innerText()).replace(/\s+/g, ' ') === 'one↵ two', 'after the yes that one step is done, and the text of the next one stands there in whole');
+    await key('Skip this step').click();
+    await title.waitFor({state: 'detached'}); await p.locator('.now', {hasText: 'Ready'}).waitFor();
     must(!errors.length, 'no errors in the page' + errors.join());
     return browser.close();
   }

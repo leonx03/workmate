@@ -84,6 +84,8 @@ type session struct {
 	told   map[wire.Fault]bool
 	checks map[pull]checks       // of its pull requests, as they were last
 	knows  map[wire.Checked]bool // of a lead: the ends of checks that it was told of
+	news   []news                // of a lead: what it was told by messages that wait
+	untell map[int64]bool        // by place: those of them that a Stop named
 	parts  parts                 // which steps are of a subagent
 	short  bool                  // see Shortened
 	kept   Kept
@@ -117,6 +119,9 @@ type session struct {
 	stirs   stirs                       // since when something goes on here
 	listed  int64                       // place of the newest list of steps
 	closed  map[int64]shutList          // by the place of a message that made a list one line, and by that where its turn began
+
+	lead    *leading       // of a lead; see LeadState
+	pressed map[int64]bool // by place: what a person pressed in that state
 
 	presses // on messages that wait
 	mixed   // whether another session has a part in what the agent does
@@ -319,6 +324,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.goesOn(ev)
 	s.choose(ev)
 	s.stir(ev)
+	s.leads(ev)
 	state := s.sum.State
 	s.ending = nil
 	switch ev.Kind {
@@ -331,12 +337,19 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
-		s.keepsWhose(ev)
-		s.turnsTo(ev)
+		if ev.OfState() { // it is no work, so it changes nothing of whose this is
+			if s.pressed == nil {
+				s.pressed = map[int64]bool{}
+			}
+			s.pressed[ev.Seq] = true
+		} else {
+			s.keepsWhose(ev)
+			s.turnsTo(ev)
+		}
 		if ev.Cut == "" {
 			s.counts(ev.Seq, ev.From == "")
 		}
-		if ev.Cut == "" && !ev.ByWorkmate() {
+		if ev.Cut == "" && !ev.ByWorkmate() && !ev.OfState() {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
 			}
@@ -347,38 +360,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Cut == "" {
 			s.begins = append(s.begins, place{ev.Seq, ev.At})
 		}
-		if ev.About > 0 {
-			if s.heard == nil {
-				s.heard, s.upto = map[string]int64{}, map[string]int64{}
-			}
-			s.heard[ev.From], s.upto[ev.From] = ev.About, ev.Upto
-		}
-		if ev.Waits > 0 {
-			if s.waited == nil {
-				s.waited = map[string]int64{}
-			}
-			s.waited[ev.From] = ev.Waits
-		}
+		s.hearsNews(ev)
 		for _, x := range ev.Under {
 			if s.under == nil {
 				s.under = map[string]int64{}
 			}
 			s.under[x.Session] = x.Seq
-		}
-		for _, f := range ev.Faults {
-			if s.told == nil {
-				s.told = map[wire.Fault]bool{}
-			}
-			s.told[f] = true
-		}
-		for _, c := range ev.Checks {
-			if s.knows == nil {
-				s.knows = map[wire.Checked]bool{}
-			}
-			s.knows[c] = true
-		}
-		for i := range s.lands {
-			s.lands[i].told = s.lands[i].told || slices.Contains(ev.Lands, s.lands[i].ID)
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			// Parked goes on first. And if this waits behind a turn that ended on a limit,
@@ -540,6 +527,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 						s.reopens(p.Seq, ev.Seq)
 					}
 				}
+				if ev.OK && !s.halts[ev.ID] && s.stoppedLead() && p.Kind == wire.User && p.Cut == "" && !p.ByWorkmate() && !p.OfState() {
+					s.sum.Halter = "" // somebody wrote this before it was stopped, and it goes on with it
+				}
 				s.begin(p, ev.OK)
 				s.now.unsure = halted && !knows && first
 				if s.turns == 0 {
@@ -657,6 +647,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		for _, name := range ev.Names {
 			s.halting(name)
+			if msg, waits := s.waitsFor(name); waits && msg.ByWorkmate() {
+				if s.untell == nil {
+					s.untell = map[int64]bool{}
+				}
+				s.untell[msg.Seq] = true
+			}
 		}
 		s.stop()
 		s.landNone(stoppedLand)
@@ -669,7 +665,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		halted := s.now != nil && s.now.halt
 		ends := s.endsReplies(ev)
 		beside, own := s.isBeside(ev)
-		undone := s.undoes(ev)
+		undone := s.withoutPresses(s.undoes(ev))
 		if s.now != nil && s.now.unsure { // now it is certain
 			s.reopens(s.now.msg.Seq, ev.Seq)
 		}
@@ -1943,7 +1939,7 @@ func (s *Store) HistoryFor(own bool, id string, before int64, size int, above []
 	if err != nil {
 		return "", nil
 	}
-	parts, used, never := []string{}, 0, s.Never(id)
+	parts, used, never, struck := []string{}, 0, s.Never(id), s.LeadState(id).Struck
 	full := false
 	for _, ev := range slices.Backward(evs) {
 		if ev.Kind == wire.Compacted && ev.OK && ev.Text != "" {
@@ -1953,8 +1949,11 @@ func (s *Store) HistoryFor(own bool, id string, before int64, size int, above []
 			parts, full = append(parts, "Summary of what came before: "+ev.Text), false
 			break
 		}
-		if full || slices.Contains(skip, ev.Seq) || never[ev.Seq] {
+		if full || slices.Contains(skip, ev.Seq) || never[ev.Seq] || ev.OfState() {
 			continue // when full it still looks for a summary
+		}
+		if _, off := struck[OfMessage(ev.Seq)]; off {
+			continue
 		}
 		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
 		if who == "" {
@@ -1963,6 +1962,9 @@ func (s *Store) HistoryFor(own bool, id string, before int64, size int, above []
 		text := ev.Text
 		if !own {
 			text = ToldOutside(ev, text)
+		}
+		if ev.Cut != "" {
+			text = s.WithoutStruck(id, text)
 		}
 		for _, f := range ev.Files {
 			text += "\n[added file: " + f.Name + "]"
