@@ -164,7 +164,8 @@ type scripted struct {
 	mu    sync.Mutex
 	full  []int // of the requests that are no summary, from 1
 	last  int
-	wait  func(n int) // before the answer to such a request, so that no test depends on how fast it goes
+	does  func(body, last string) (tool, input string) // the step of Claude Code for a request with that last message, or nothing to end; without it, last says so
+	wait  func(n int)                                  // before the answer to such a request, so that no test depends on how fast it goes
 	n     int
 	asked []sentTo
 }
@@ -238,6 +239,13 @@ func (m *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send("response.completed", map[string]any{"response": map[string]any{"id": "resp_" + id, "usage": map[string]any{"input_tokens": used, "output_tokens": 20, "total_tokens": used + 20}}})
 		return
 	}
+	tool, input := "Bash", `{"command":"echo step","description":"a step"}`
+	if m.does != nil && !sums {
+		if tool = ""; len(q.Tools) > 0 {
+			tool, input = m.does(string(body), last)
+		}
+		ends = tool == ""
+	}
 	text, stop := "I go on.", "tool_use"
 	if sums {
 		text, stop = "<summary>A made-up summary.</summary>", "end_turn"
@@ -250,8 +258,8 @@ func (m *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	send("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": text}})
 	send("content_block_stop", map[string]any{"index": 0})
 	if stop == "tool_use" {
-		send("content_block_start", map[string]any{"index": 1, "content_block": map[string]any{"type": "tool_use", "id": "toolu_" + id, "name": "Bash", "input": map[string]any{}}})
-		send("content_block_delta", map[string]any{"index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": `{"command":"echo step","description":"a step"}`}})
+		send("content_block_start", map[string]any{"index": 1, "content_block": map[string]any{"type": "tool_use", "id": "toolu_" + id, "name": tool, "input": map[string]any{}}})
+		send("content_block_delta", map[string]any{"index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": input}})
 		send("content_block_stop", map[string]any{"index": 1})
 	}
 	send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 20}})
