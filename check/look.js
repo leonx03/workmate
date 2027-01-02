@@ -1217,6 +1217,24 @@ const opensChoice = async (p, n = 0) => { await p.waitForFunction(() => ses?.bel
 // elsewhere is what the server does when somebody answers on another device, or the coordinator takes it back.
 const elsewhere = (p, id, how, more) => p.evaluate(([id, how, more]) => window.endsChoice(id, how, more), [id, how, more]);
 // noSecret looks through the page and through what this device kept.
+// ---- A choice about a lead that is locked ----
+// leads makes these threads leads with a title, and lockedLeads is a coordinator that left choices, with the marks of the locks.
+const leads = titles => d => { for (const [id, title] of Object.entries(titles)) Object.assign(one(d, id), {title, role: 'manager'}) };
+const SHOP = {s3: 'The shop', s4: 'The bakery'}, button = {id: 'c1', question: 'Do we take the blue or the green button?', options: ['Blue', 'Green'], advice: 1, why: 'The rest of the page is blue too.', session: 's3'}, LOCKS = ' is locked. Your answer also lets it go on.', MAYGO = ' may go on', WASLEFT = ' changed meanwhile, so its lock was left as it is';
+const lockedLeads = (list, locks = {s3: '41'}, more, titles = SHOP) => leaving(list, d => { leads(titles)(d); d.locks = locks; more?.(d) });
+// lockSays compares the line of the lock in a card, and looks that it stands between the question and the buttons, and is what a screen reader hears of the card.
+const lockSays = async (box, want) => {
+  await box.page().waitForTimeout(150); const is = await box.evaluate(d => { const l = d.querySelector('.lk'), kids = [...d.querySelector('.asked').children], at = q => kids.findIndex(e => e.matches(q)); return [l?.checkVisibility() ? l.textContent : '', !l || at('b') < at('.lk') && at('.lk') + 1 === at('.opts'), (d.getAttribute('aria-describedby') || '') === (l?.id || '')] });
+  if (is[0] !== want) throw new Error(`of a lock the card says “${is[0]}”, not “${want}”`); if (!is[1]) throw new Error('the line of the lock is not between the question and the buttons'); if (!is[2]) throw new Error('a screen reader hears something else of the lock');
+};
+const aboutLock = async (p, want) => { await calm(p); const is = await p.locator('.about').evaluate(e => e.querySelector('.lk')?.textContent || ''); if (is !== want) throw new Error(`above the box it says “${is}” of a lock, not “${want}”`); if (await mainText(p).evaluate(e => document.getElementById(e.getAttribute('aria-describedby'))?.textContent || '') !== want) throw new Error('a screen reader does not hear that at the box') };
+const letsAre = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.answers || 'a message', x.text, x.lets || 'lets' in x && 'an empty mark' || 'no mark'].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// lockIs is what the server tells when a lead locks, or a lock goes: a message came there. It waits until the page asked what waits.
+const lockIs = (p, mark, id = 's3') => p.evaluate(async ([id, mark]) => { if (mark) locksNow[id] = mark; else delete locksNow[id]; const n = window.looked || 0; on.steps({session: id, events: [{seq: ses.id === id ? ses.last + 1 : 60, at: Date.now(), kind: 'user', id: 'more' + n, text: 'more', from: 's0', by: 'Workmate'}]}); while ((window.looked || 0) === n) await new Promise(r => setTimeout(r, 10)); await new Promise(r => setTimeout(r, 30)) }, [id, mark]);
+// opensAgain opens the tray with the bar, when a choice waits again.
+const opensAgain = async p => { await p.waitForFunction(() => ses?.below.left); await rests(p); if (!await tray(p).isVisible()) await opensTray(p) };
+// pressNow is a press at this moment, also if the browser would wait with one.
+const pressNow = (box, name) => box.getByRole('button', {name}).evaluate(b => b.click()), noLock = async p => { await calm(p); const n = await p.evaluate(() => document.querySelectorAll('.lk, .of-lk, .w[aria-describedby], textarea[aria-describedby]').length + (/is locked|may go on|its lock/.test(document.body.innerText) ? 1 : 0)); if (n) throw new Error('something of a lock shows') };
 const noSecret = async (p, when) => { await calm(p); const bad = await p.evaluate(() => (document.body.outerHTML + JSON.stringify([...Object.keys(localStorage)].filter(k => k.startsWith('last/')).map(k => localStorage.getItem(k)))).match(/.{50}SECRET.{20}/s)?.[0]); if (bad) throw new Error(`${when} there is still something of it: ${bad}`) };
 // ---- A usage limit ----
 // A turn that ended on one: s3 waits for its account. The number of the last step is that of
@@ -5466,6 +5484,108 @@ const states = {
     await opensChoice(p); await p.evaluate(() => { state.files = [{...state.files[0], id: 'f10', size: 52000}]; redrawAsks() }); await says(p, '#tray', '52 KB'); await pickIn(tray(p), 'Open the page').click(); await p.waitForFunction(() => !$('pre').hidden && $('pre').querySelector('iframe').src.includes('f10')); await p.evaluate(() => closePage()); await calm(p); if (!await tray(p).isVisible()) throw new Error('the tray folded');
     await p.evaluate(() => { state.files = []; redrawAsks() }); await says(p, '#tray', 'This file was deleted.');
   }},
+  // ---- A choice about a lead that is locked ----
+  // The card says so between the question and the buttons, and its name opens that lead. A card about a lead that is not locked says nothing.
+  'card-lock-tray': {...lockedLeads([button, {...friday, session: 's4'}]), act: async p => {
+    await opensChoice(p); const [box, other] = [button, friday].map(c => tray(p).locator('.w', {hasText: c.question})); await lockSays(box, 'The shop' + LOCKS); await lockSays(other, ''); await optionsIn(box, 'Blue Advice', 'Green', OWN); await clinesAre(p, button.question + ' | Answer', friday.question + ' | Answer');
+    await box.getByRole('link', {name: 'The shop', exact: true}).click(); await p.waitForFunction(() => view === 's/s3' && ses?.id === 's3'); await p.goBack(); await p.waitForFunction(() => ses?.id === 's0' && ses.below.left === 2); await opensChoice(p); await lockSays(box, 'The shop' + LOCKS);
+  }},
+  'card-lock-list': {...showsAll([], [], d => { leads(SHOP)(d); d.locks = {s3: '41'}; d.choices = [{...button, seq: 3, at: NOW - 20 * MIN}] }), act: async p => { await listSays(p, 'Waits for you · 11:59', ['The shop', button.question]); await lockSays(rowIn(p, 0), 'The shop' + LOCKS); await rests(p); await rowIn(p, 0).getByRole('link').evaluate(e => e.scrollIntoView({block: 'nearest'})) }},
+  'card-lock-list-answered': {...showsAll([], [missedIn('s2', [merges])], d => { leads(SHOP)(d); d.locks = {s3: '41'}; d.choices = [{...button, seq: 3, at: NOW - 20 * MIN}] }), act: async p => {
+    await listOf(p).waitFor(); await rests(p); await rowIn(p, 0).getByRole('button', {name: 'Blue'}).click(); await rowIn(p, 0).getByText('The shop' + MAYGO).waitFor(); await letsAre(p, 'c1 | Blue | 41');
+  }},
+  // In the lead itself: there the name opens nothing, and it hears from the coordinator what became of the lock.
+  'card-lock-lead': {...lockedLeads([button]), at: 's/s3', act: async p => { await under(p).waitFor(); await lockSays(under(p).locator('.w'), 'The shop' + LOCKS); if (await under(p).getByRole('link').count()) throw new Error('it opens the lead that is open already') }},
+  'card-lock-lead-answered': {...lockedLeads([button]), at: 's/s3', act: async p => { await under(p).waitFor(); await rests(p); await pickIn(under(p), 'Blue').click(); await under(p).locator('.of-lk').waitFor(); await says(p, '#under', 'You said: Blue · The shop' + MAYGO); await letsAre(p, 'c1 | Blue | 41') }},
+  // A lock that comes and goes while the lead is open.
+  'card-lock-lead-comes': {...lockedLeads([button], {}), at: 's/s3', act: async p => {
+    const box = under(p).locator('.w'); await box.waitFor(); await lockSays(box, ''); await lockIs(p, '52'); await lockSays(box, 'The shop' + LOCKS); await lockIs(p, ''); await lockSays(box, ''); await lockIs(p, '66'); await lockSays(box, 'The shop' + LOCKS);
+    const asked = await p.evaluate(async () => { const n = looked; for (let i = 0; i < 20; i++) on.session({...rowOf('s3'), updated: rowOf('s3').updated + 1}); await new Promise(r => setTimeout(r, 100)); return looked - n }); if (asked) throw new Error(`it asked ${asked} times what waits, and nothing changed`);
+    await p.evaluate(() => { delete locksNow.s3; on.session({...rowOf('s3'), archived: true}) }); await lockSays(box, ''); await p.evaluate(() => { locksNow.s3 = '66'; on.session({...rowOf('s3'), archived: false}) }); await lockSays(box, 'The shop' + LOCKS);
+  }},
+  'card-lock-long': {...lockedLeads([{...button, question: odd.question, options: odd.options, why: odd.why}], {s3: '41'}, null, {s3: '<b>Order</b> & [pay](https://example.com) ' + long + ' ' + 'another-long-word-'.repeat(4)}), width: 360, act: async p => {
+    await opensChoice(p); await says(p, '#tray .lk', '<b>Order</b> & [pay](https://example.com)', LOCKS.trim()); if (await p.locator('#tray .lk :is(img, strong, em, code, b), #tray .lk a a').count()) throw new Error('something of its words became more than text'); await tray(p).locator('.lk').evaluate(e => e.scrollIntoView({block: 'start'}));
+  }},
+  'card-lock-long-answered': {...lockedLeads([button, friday], {s3: '41'}, null, {s3: long + ' ' + 'another-long-word-'.repeat(4)}), width: 360, act: async p => { await opensChoice(p); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue', long, MAYGO.trim()) }},
+  // Two leads with one title: the card adds when this one was started. One that took over counts as well.
+  'card-lock-twins': {...lockedLeads([button, {...button, id: 'c2', session: 's4', question: 'And the cart?'}], {s3: '41', s4: '77'}, d => { d.leadStarts = {s3: NOW - 95 * MIN, s4: NOW - 2000 * MIN} }, {s3: 'The shop', s4: 'The shop'}), act: async p => {
+    await opensChoice(p); await rests(p); await lockSays(tray(p).locator('.w').nth(0), 'The shop (started at 10:25)' + LOCKS); await lockSays(tray(p).locator('.w').nth(1), 'The shop (started on 13 Jan, 02:40)' + LOCKS); await pickIn(tray(p).locator('.w').nth(1), 'Green').click(); await says(p, '#tray', 'You said: Green · The shop (started on 13 Jan, 02:40)' + MAYGO); await letsAre(p, 'c2 | Green | 77');
+    await lockSays(tray(p).locator('.w').nth(0), 'The shop (started at 10:25)' + LOCKS);
+  }},
+  // In their own words: above the message box stands the same, and that is what goes along.
+  'card-lock-own': {...lockedLeads([button]), act: async p => { await opensChoice(p); await pickIn(tray(p), OWN).click(); await ownIs(p, 'About: ' + button.question); await aboutLock(p, 'The shop' + LOCKS); await mainText(p).fill('Neither, make it orange') }},
+  'card-lock-own-low': {...lockedLeads([button]), on: 'phone', width: 360, height: 400, act: async p => { await opensChoice(p); await pickIn(tray(p), OWN).click(); await aboutLock(p, 'The shop' + LOCKS); await mainText(p).fill('Neither,\nmake it\norange'); await calm(p); await wholeOn(p, ['the message', mainText(p)], ['Send', p.locator('.cmp').getByRole('button', {name: 'Send'})], ['the cross', p.locator('.about button')], ['the line of the lock', p.locator('.about .lk')], ['the way back', p.locator('#head').getByRole('button').first()]) }},
+  'card-lock-own-sent': {...lockedLeads([button]), act: async p => {
+    await opensChoice(p); await pickIn(tray(p), OWN).click(); await mainText(p).fill('Neither, make it orange'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await ownIs(p, ''); await letsAre(p, 'c1 | Neither, make it orange | 41'); await clinesAre(p, button.question + ' | You said: Neither, make it orange · The shop' + MAYGO);
+    if (await mainText(p).getAttribute('aria-describedby')) throw new Error('the box still says something of a lock'); await mainText(p).fill('And the rest?'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await p.waitForFunction(() => wrote.length === 2); await letsAre(p, 'c1 | Neither, make it orange | 41', 'a message | And the rest? | no mark');
+  }},
+  'card-lock-own-lead': {...lockedLeads([button]), at: 's/s3', act: async p => { await under(p).waitFor(); await rests(p); await pickIn(under(p), OWN).click(); await aboutLock(p, 'The shop' + LOCKS); await mainText(p).fill('In orange'); await calm(p); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await under(p).locator('.of-lk').waitFor(); await says(p, '#under', 'You said: In orange · The shop' + MAYGO); await letsAre(p, 'c1 | In orange | 41') }},
+  // While somebody types, the lock comes, goes, and becomes another one. A press right after that sends nothing.
+  'card-lock-own-comes': {...lockedLeads([button], {}), act: async p => {
+    const send = () => p.evaluate(() => document.querySelector('.cmp .send, .cmp button:last-of-type') && [...document.querySelectorAll('.cmp button')].find(b => b.textContent === 'Send').click());
+    await opensChoice(p); await pickIn(tray(p), OWN).click(); await aboutLock(p, ''); await mainText(p).fill('In orange'); await p.waitForTimeout(550);
+    for (const [mark, says] of [['52', 'The shop' + LOCKS], ['', ''], ['60', 'The shop' + LOCKS], ['66', 'The shop' + LOCKS]]) { await lockIs(p, mark); await send(); await letsAre(p); await aboutLock(p, says); await p.waitForTimeout(550) }
+    await inBox(p, 'In orange'); await send(); await p.waitForFunction(() => window.wrote); await letsAre(p, 'c1 | In orange | 66');
+  }},
+  // What became of it: in the card, and in the line that stays in the conversation.
+  'card-lock-answered': {...lockedLeads([button, friday]), act: async p => {
+    await opensChoice(p); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await letsAre(p, 'c1 | Blue | 41'); await clinesAre(p, button.question + ' | You said: Blue · The shop' + MAYGO, friday.question + ' | Answer');
+    await rests(p); await pickIn(tray(p), 'On Friday').click(); await tray(p).waitFor({state: 'hidden'}); await letsAre(p, 'c1 | Blue | 41', 'c2 | On Friday | no mark'); await clinesAre(p, button.question + ' | You said: Blue · The shop' + MAYGO, friday.question + ' | You said: On Friday');
+    await takesAnswerBack(p, 'c1'); await clinesAre(p, button.question + ' | Answer', friday.question + ' | You said: On Friday'); await lockIs(p, '41'); await opensAgain(p); await lockSays(tray(p).locator('.w', {hasText: button.question}), 'The shop' + LOCKS); await pickIn(tray(p), 'Green').click(); await p.waitForFunction(() => wrote.length === 3); await letsAre(p, 'c1 | Blue | 41', 'c2 | On Friday | no mark', 'c1 | Green | 41');
+  }},
+  'card-lock-changed': {...lockedLeads([button, friday]), act: async p => { await opensChoice(p); await p.evaluate(() => { locksNow.s3 = '99' }); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · The shop' + WASLEFT); await letsAre(p, 'c1 | Blue | 41'); await clinesAre(p, button.question + ' | You said: Blue · The shop' + WASLEFT, friday.question + ' | Answer') }},
+  // No answer of the server. Sent again it goes with the mark of then, whatever lock stands there now; a press on an option goes with the one that it shows.
+  'card-lock-lost': {...lockedLeads([button, friday]), act: async p => {
+    await opensChoice(p); const box = tray(p).locator('.w', {hasText: button.question}); await p.evaluate(() => { window.sendsNow = 'lost' }); await pickIn(box, 'Blue').click(); await box.getByRole('alert').getByText('it only goes once').waitFor(); await rests(p); await lockIs(p, '66'); await rests(p); await pickIn(box, 'Send again').click(); await p.waitForFunction(() => wrote.length === 2); await calm(p); await rests(p);
+    await lockIs(p, ''); await lockSays(box, ''); await rests(p); await pickIn(box, 'Send again').click(); await p.waitForFunction(() => wrote.length === 3); await calm(p); await rests(p); await lockIs(p, '70'); await rests(p); await pickIn(box, 'Green').click(); await p.waitForFunction(() => wrote.length === 4); await calm(p);
+    await letsAre(p, 'c1 | Blue | 41', 'c1 | Blue | 41', 'c1 | Blue | 41', 'c1 | Green | 70'); const ids = await p.evaluate(() => wrote.map(x => x.id)); if (new Set(ids.slice(0, 3)).size !== 1 || ids[3] === ids[0]) throw new Error('the names of the messages are ' + ids.join()); await lockSays(box, 'The shop' + LOCKS); await inTray(p, pickIn(box, 'Send again'));
+  }},
+  'card-lock-lost-sent': {...lockedLeads([button, friday]), act: async p => { await opensChoice(p); await p.evaluate(() => { window.sendsNow = 'lost' }); await pickIn(tray(p), 'Blue').click(); await tray(p).getByRole('alert').waitFor(); await rests(p); await p.evaluate(() => { window.sendsNow = '' }); await pickIn(tray(p), 'Send again').click(); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await letsAre(p, 'c1 | Blue | 41', 'c1 | Blue | 41') }},
+  // The same in their own words, also after the page loads again. Other words are another message.
+  'card-lock-own-lost': {...lockedLeads([button]), act: async p => {
+    const send = p.locator('.cmp').getByRole('button', {name: 'Send'}), sends = async n => { await p.waitForTimeout(550); await send.click(); await p.waitForFunction(n => window.wrote?.length === n, n); await calm(p) }; await opensChoice(p); await pickIn(tray(p), OWN).click(); await mainText(p).fill('In orange'); await p.evaluate(() => { window.sendsNow = 'lost' }); await sends(1); await p.locator('#note').getByText('it only goes once').waitFor(); await ownIs(p, 'About: ' + button.question);
+    await lockIs(p, '66'); await sends(2); await mainText(p).fill('In red'); await sends(3); await letsAre(p, 'c1 | In orange | 41', 'c1 | In orange | 41', 'c1 | In red | 66'); await mainText(p).fill('In orange');
+    await p.reload(); await p.waitForFunction(() => ses?.below.left); await p.evaluate(() => { locksNow.s3 = '80' }); await aboutLock(p, 'The shop' + LOCKS); await inBox(p, 'In orange'); await sends(1); await letsAre(p, 'c1 | In orange | 41'); await clinesAre(p, button.question + ' | You said: In orange · The shop' + WASLEFT);
+  }},
+  // It locks while the card is open, and the buttons move. A press right after that does nothing, and neither does one after a mark that only became another.
+  'card-lock-comes': {...lockedLeads([button], {}), act: async p => {
+    await opensChoice(p); const box = tray(p).locator('.w'); await lockSays(box, ''); await box.getByRole('button', {name: 'Green'}).focus(); await p.waitForTimeout(550); await lockIs(p, '52'); await pressNow(box, 'Green'); await lockSays(box, 'The shop' + LOCKS); await letsAre(p);
+    if (!await box.getByRole('button', {name: 'Green'}).evaluate(e => e === document.activeElement)) throw new Error('the focus is gone'); await rests(p); await lockIs(p, '60'); await pressNow(box, 'Green'); await calm(p); await letsAre(p); await rests(p); await lockIs(p, ''); await pressNow(box, 'Green'); await lockSays(box, ''); await letsAre(p); await rests(p); await lockIs(p, '66'); await rests(p);
+    // One that came in after the press is not in it.
+    await p.evaluate(() => { window.sendsNow = 'wait' }); await pressNow(box, 'Green'); await lockIs(p, '90'); await p.evaluate(() => { window.sendsNow = ''; letGo() }); await p.waitForFunction(() => ses.picks.get('c1').c.how); await letsAre(p, 'c1 | Green | 66'); await clinesAre(p, button.question + ' | You said: Green · The shop' + WASLEFT); await takesAnswerBack(p, 'c1'); await lockIs(p, '90'); await opensAgain(p); await lockSays(tray(p).locator('.w').last(), 'The shop' + LOCKS);
+  }},
+  // Two choices about one lead: the first answer lifts, and the other one does not say it any more.
+  'card-lock-two': {...lockedLeads([button, {...friday, session: 's3'}]), act: async p => {
+    await opensChoice(p); const second = tray(p).locator('.w', {hasText: friday.question}); await lockSays(second, 'The shop' + LOCKS); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await lockSays(second, '') }},
+  'card-lock-two-answered': {...lockedLeads([button, {...friday, session: 's3'}]), act: async p => {
+    await opensChoice(p); const second = tray(p).locator('.w', {hasText: friday.question}); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await lockSays(second, ''); await rests(p); await pickIn(second, 'On Friday').click(); await p.waitForFunction(() => wrote.length === 2); await letsAre(p, 'c1 | Blue | 41', 'c2 | On Friday | no mark'); await clinesAre(p, button.question + ' | You said: Blue · The shop' + MAYGO, friday.question + ' | You said: On Friday');
+  }},
+  // What a model wrote of another lock changes nothing, and does not look like that line.
+  'card-lock-words': {...lockedLeads([{...button, question: '🔒 The bakery is locked. Your answer also lets it go on.', options: ['Blue · The bakery may go on', 'Green'], why: 'The bakery is locked. Your answer also lets it go on.'}, {...friday, session: 's2', question: 'The bakery is locked. Your answer also lets it go on.'}], {s3: '41', s4: '77'}), act: async p => {
+    await opensChoice(p); const [box, other] = [0, 1].map(n => tray(p).locator('.w').nth(n)); await lockSays(box, 'The shop' + LOCKS); await lockSays(other, ''); await pickIn(box, 'Blue').click(); await box.locator('.of-lk').waitFor(); if (await box.locator('.of-lk').textContent() !== 'The shop' + MAYGO || await box.locator('.of-ask').textContent() !== 'You said: Blue · The bakery may go on') throw new Error('words of the choice stand in the place of the lock');
+    await letsAre(p, 'c1 | Blue · The bakery may go on | 41'); if (await p.evaluate(() => locksNow.s4) !== '77') throw new Error('another lock was lifted');
+  }},
+  'card-lock-words-before': {...lockedLeads([{...button, question: '🔒 The bakery is locked. Your answer also lets it go on.', options: ['Blue · The bakery may go on', 'Green'], why: 'The bakery is locked. Your answer also lets it go on.'}], {s3: '41', s4: '77'}), act: async p => { await opensChoice(p); await lockSays(tray(p).locator('.w'), 'The shop' + LOCKS) }},
+  // A lead on a local model has no lock that an answer lifts. One that goes to such a model loses the line, and its name.
+  'card-lock-private': {...lockedLeads([{...button, question: 'SECRET button?'}, friday], {s3: '41'}, null, {s3: 'SECRET shop'}), act: async p => {
+    await opensChoice(p); await lockSays(tray(p).locator('.w', {hasText: 'SECRET'}), 'SECRET shop' + LOCKS); await p.evaluate(() => { const all = {...state, sessions: state.sessions.map(s => s.id === 's3' ? {...s, own: true, account: 'a4', model: 'own-model'} : s)}; window.stateNow = all; if (APP) on.state(all); else on.session(all.sessions.find(s => s.id === 's3')) }); await p.waitForFunction(() => $('tray').textContent.includes('shows only in the session itself')); await noSecret(p, 'After it became private'); await noLock(p);
+  }},
+  'card-lock-private-answered': {...lockedLeads([button, friday], {s3: '41'}, null, {s3: 'SECRET shop'}), act: async p => {
+    await opensChoice(p); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · SECRET shop' + MAYGO); await p.evaluate(() => { const all = {...state, sessions: state.sessions.map(s => s.id === 's3' ? {...s, own: true, account: 'a4', model: 'own-model'} : s)}; window.stateNow = all; if (APP) on.state(all); else on.session(all.sessions.find(s => s.id === 's3')) }); await p.waitForFunction(() => !document.body.innerText.includes('SECRET')); await noSecret(p, 'After it became private'); await noLock(p);
+  }},
+  // Where nobody may press, nothing says what a press would do, and nothing goes.
+  'card-lock-browser': {...lockedLeads([button], undefined, d => { Object.assign(d.me, {mayApprove: false}) }), on: 'phone', act: async p => { await p.evaluate(() => keep('about/s0', {boss: 's0', id: 'c1'})); await p.reload(); await opensChoice(p); await says(p, '#tray', 'Answer this on a phone or in the Workmate window of a computer.'); await ownIs(p, 'About: ' + button.question); await noLock(p); await mainText(p).fill('In orange'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await p.waitForFunction(() => window.wrote); await letsAre(p, 'c1 | In orange | no mark'); await noLock(p); await takesAnswerBack(p, 'c1'); await opensAgain(p) }},
+  'card-lock-held': {...lockedLeads([button], undefined, using('live', {now: 'open the list of customers'})), on: 'window', act: async p => {
+    const hold = on1 => p.evaluate(on1 => on.desk({session: 's3', desk: on1 ? {state: 'live', program: 'Text Editor', now: 'type', until: Date.now() + 9e5} : {}}), on1); await opensChoice(p); await says(p, '#tray', 'A session uses the mouse on this computer now'); await noLock(p); await hold(false); await lockSays(tray(p).locator('.w'), 'The shop' + LOCKS); await rests(p); await pickIn(tray(p), OWN).click(); await aboutLock(p, 'The shop' + LOCKS); await hold(true); await aboutLock(p, ''); await opensChoice(p); await noLock(p);
+  }},
+  // A server from before this gives no marks, and then there is nothing of a lock: not before the press, and not after it.
+  'card-lock-old': {...lockedLeads([button, friday], {}), act: async p => { await opensChoice(p); await noLock(p); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue'); await letsAre(p, 'c1 | Blue | no mark'); await noLock(p) }},
+  // With only the keys: the name, the options, and what a screen reader hears of the card.
+  'card-lock-keys': {...lockedLeads([button, friday]), on: 'window', act: async p => {
+    await p.waitForFunction(() => ses?.below.left); await rests(p); await cline(p).getByRole('button').focus(); await p.keyboard.press('Enter'); await tray(p).waitFor(); await rests(p); const is = []; for (let i = 0; i < 4; i++) { await p.keyboard.press('Tab'); is.push(await p.evaluate(() => document.activeElement.innerText.replace(/\s+/g, ' '))) } if (is.join(' | ') !== 'The shop | The shop | Blue Advice | Green') throw new Error('the keys go to ' + is.join(' | '));
+    const cdp = await p.context().newCDPSession(p), {result: {objectId}} = await cdp.send('Runtime.evaluate', {expression: "document.querySelector('#tray .w')"}), {nodes: [heard]} = await cdp.send('Accessibility.getPartialAXTree', {objectId, fetchRelatives: false}); if (heard.role.value !== 'group' || heard.name.value !== button.question || heard.description?.value !== 'The shop' + LOCKS) throw new Error(`a screen reader hears “${heard.name.value}” and “${heard.description?.value}”`);
+    await p.keyboard.press('Shift+Tab'); await p.keyboard.press('Enter'); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await letsAre(p, 'c1 | Blue | 41'); await takesAnswerBack(p, 'c1'); await lockIs(p, '41'); await rests(p); await tray(p).getByRole('link').focus();
+  }},
   // It goes to the thread above the box and to nobody else, as it was typed. The mark of it comes from the server.
   'reply-sends': {at: 's/s0', both: true, data: replying(d => { one(d, 's3').auto = true }), talk: replyTalk, act: async (p, on) => {
     await p.waitForFunction(() => ses?.below.known); if (on === 'window') await mainText(p).fill('And can the mails'); await opensReply(p, PAGE3); const text = '  Does the old address\nalso go to the new page? '; await rtext(p).fill(text);
@@ -7904,7 +8024,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({lead, waits, held = [], choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools, toolCard, toolLine}) {
+function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools, toolCard, toolLine}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -8001,7 +8121,8 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
     // What waits under a coordinator, by what its sessions do, or as a state gives it. An older server
     // knows no such address. What is answered goes in answers, and is no longer open after that.
     const seenBy = (c, boss) => { const x = (window.stateNow || state).sessions, of = id => x.find(s => s.id === id); return c.private || c.session && of(c.session)?.own && !of(boss)?.own ? {id: c.id, session: c.session, seq: c.seq, at: c.at, private: true, ...(c.how && {how: 'gone'})} : c };
-    const leftAt = (boss, of) => { const all = (window.leftNow ??= boss === 's0' && choices || []).filter(c => !c.how && (!of || c.session === of)); return all.length && {choices: all.map(c => of ? {...c} : seenBy(c, boss))} };
+    // locksNow has the mark of each lead that is locked. Only what waits has that, and never a step; an answer with it lifts that lock, once.
+    window.locksNow ??= locks; const leftAt = (boss, of) => { const all = (window.leftNow ??= boss === 's0' && choices || []).filter(c => !c.how && (!of || c.session === of)); return all.length && {choices: all.map(c => of ? {...c} : seenBy(c, boss)).map(c => c.session && !c.private && locksNow[c.session] ? {...c, lets: locksNow[c.session]} : c)} };
     const tellsLeft = events => { on.steps({session: 's0', events}); on.session({...rowOf('s0'), choices: leftNow.some(c => !c.how) ? leftNow.filter(c => !c.how).map(c => c.session || '') : undefined}) }, next = () => window.nextSeq = Math.max(window.nextSeq || 0, events.length) + 1;
     window.endsChoice = (id, how, more, text) => { const c = (window.leftNow ??= choices || []).find(c => c.id === id); if (!how) { for (const k of ['how', 'option', 'words', 'answer']) delete c[k]; return tellsLeft([]) } Object.assign(c, {how, ...more}); const seq = next(); const e = {seq, at: Date.now(), choice: seenBy(c, 's0')}; if (how === 'answered') c.answer = seq;
       tellsLeft([how === 'answered' ? {...e, kind: 'user', id: 'by' + seq, by: 'phone', text: text || `${c.session ? rowOf(c.session).title + ':' : c.question} ${c.words || c.options[c.option - 1]}`, answers: {id}, ...(c.session && {threads: [c.session]})} : {...e, kind: 'choice'}]) };
@@ -8019,7 +8140,7 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
       (window.wrote ||= []).push({to: at.split('/')[3], ...JSON.parse(opts.body)}); const says = window.sendsNow;
       if (says === 'wait') await new Promise(r => { window.letGo = r }); if (says === 'lost') throw new TypeError('no connection'); else if (says && says !== 'wait') return new Response(says[1], {status: says[0]});
       const {answers, text, goOn, to} = wrote.at(-1); if (goOn && !window.stillHeld) window.heldNow = (window.heldNow ?? held).filter(h => h.session !== to); const c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
-      if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
+      if (c) { const n = c.options?.indexOf(text) + 1, {lets} = wrote.at(-1), lifts = lets && locksNow[c.session] === lets; if (lifts) delete locksNow[c.session]; endsChoice(c.id, 'answered', {...(n ? {option: n} : {words: text}), ...(lets && {lock: lifts ? 'lifted' : 'left'})}) }
       return new Response(null, {status: 204});
     }
     // Send now, and back for Change and Remove. The app decides later, so a state plays that with waitsNext.
@@ -8162,6 +8283,9 @@ function stand({lead, waits, held = [], choices, replies = true, starts, update,
       const now = all.filter(e => e.seq < before), some = now.slice(-(page || 60)), first = now.length > some.length ? some[0].seq : 1;
       return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});
     }
+    // The first step of a lead, and the answers in the conversation of the coordinator, for a page that has another one open.
+    if (/^\/api\/sessions\/\w+\/events$/.test(at) && /before=2$/.test(url) && leadStarts[at.split('/')[3]]) return answer({first: 1, last: 40, partial: '', events: [{seq: 1, at: leadStarts[at.split('/')[3]], kind: 'user', text: 'The task'}]});
+    if (/\/s0\/events$/.test(at) && ses?.id !== 's0' && window.leftNow) return answer({first: 1, last: 40, partial: '', events: leftNow.filter(c => c.how).map(c => ({seq: c.answer, at: Date.now(), kind: 'user', id: 'by' + c.answer, text: '', answers: {id: c.id}, choice: c}))});
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) window.readSteps = (window.readSteps || 0) + 1;
     if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
       const end = +(/before=(\d+)/.exec(url)?.[1] || events.length + 1) - 1, from = Math.max(0, end - page);
