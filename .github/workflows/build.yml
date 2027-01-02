@@ -289,15 +289,41 @@ jobs:
           grep -q -- '--- PASS: TestInstall ' install.txt
         env: {WORKMATE_TEST_INSTALL: 1}
         shell: bash
+  linux-together:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # The same as windows-together, and here the server in Docker is replaced too. The app runs
+    # as root, as else its network goes around the made-up one on this computer. Its window is on
+    # a screen that nobody sees, and the test reads and presses it as a program for blind people.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
+      - name: Packages
+        run: sh check/build.sh packages xvfb dbus-x11 at-spi2-core
+      - name: A release, from the look to the new app and server
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          go test -c -tags "check,$(cat cmd/workmate/tags)" -o "$RUNNER_TEMP/together.test" ./check
+          cd check
+          sudo env PATH="$PATH" HOME=/root GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            WORKMATE_TEST_INSTALL=1 WORKMATE_TEST_LISTEN=1 WORKMATE_TEST_TAGS=1 \
+            xvfb-run -a dbus-run-session -- "$RUNNER_TEMP/together.test" -test.timeout 35m -test.run '^TestTogether$' -test.v 2>&1 |
+            grep --line-buffered -vE '^20' | tee together.txt
+          grep -q -- '--- PASS: TestTogether ' together.txt
   # Green only when all parts are. On main, parts may be left out if the job green says so,
   # and then all of them but the build.
   linux:
-    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-image, linux-release, linux-install]
+    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-image, linux-release, linux-install, linux-together]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }} ${{ needs.linux-install.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success success' || 'success skipped skipped skipped skipped skipped skipped' }}"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }} ${{ needs.linux-install.result }} ${{ needs.linux-together.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success success success' || 'success skipped skipped skipped skipped skipped skipped skipped' }}"
       # For the job green, once this is on main. The files in a commit have one name, which
       # GitHub knows of each commit, so the name of the commit is enough.
       - run: echo "$GITHUB_SHA" > tested.txt
