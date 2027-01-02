@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,12 +30,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
 	internet "github.com/leonx03/workmate/internal/outward"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -286,12 +289,14 @@ func over(id string, end laid.End, why talk.Reason) wire.KeyChange {
 
 var threeTexts = []string{"A key change worked.", "A key change did not work.", "A key change needs you."}
 
+const driveText = "A drive is almost full."
+
 var threadTexts = []string{"A thread worked.", "A thread did not work.", "A thread needs you."}
 
 // Whatever a computer says of a key change, only these texts can come of it, and nothing that goes
 // out tells one key change from another.
 func TestOnlyThreeTextsGoOut(t *testing.T) {
-	if got := noticeTexts[1:]; !slices.Equal(got, slices.Concat(threeTexts, threadTexts)) {
+	if got := noticeTexts[1:]; !slices.Equal(got, slices.Concat(threeTexts, threadTexts, []string{driveText})) {
 		t.Fatalf("%q", got)
 	}
 	states := []string{wire.KeyAsked, wire.KeyAtWork, wire.KeyWaits, wire.KeyHolds, wire.KeyAlone, wire.KeyClears, wire.KeyRevokes, wire.KeyOver, "", "a state that nobody made"}
@@ -362,7 +367,7 @@ func TestOnlyThreeTextsGoOut(t *testing.T) {
 			t.Errorf("the worker does not know %q", text)
 		}
 	}
-	if n := strings.Count(string(b), "'A "); n != 6 {
+	if n := strings.Count(string(b), "'A "); n != len(noticeTexts)-1 {
 		t.Errorf("the worker has %d texts", n)
 	}
 }
@@ -572,8 +577,9 @@ func TestWhoCanAskForNotices(t *testing.T) {
 	}
 }
 
-// As long as no key can be changed anywhere, nothing of this can be reached.
-func TestNoNoticesWithoutAKeyChange(t *testing.T) {
+// Without a keeper or a vault there are only notices about drives, and a page hears that. One that
+// gets notices still hears of those about keys while the computer with them is off.
+func TestNoticesWithoutAKeyChange(t *testing.T) {
 	k := newKeyNet(t, true)
 	look := func() string {
 		t.Helper()
@@ -583,19 +589,24 @@ func TestNoNoticesWithoutAKeyChange(t *testing.T) {
 		}
 		return strings.TrimSpace(text)
 	}
-	if text := look(); text != "{}" {
-		t.Errorf("without a vault: %s", text)
+	about := func(when, want string) {
+		t.Helper()
+		if text := look(); !strings.Contains(text, `"about":`+want) || !strings.Contains(text, `"key":`) {
+			t.Errorf("%s: %s", when, text)
+		}
 	}
-	if code, _ := k.said("phone", "", "POST", "/api/notices", newBrowser("the-phone").asks()); code != 409 {
-		t.Errorf("without a vault: %d", code)
-	}
-	if _, err := os.Stat(filepath.Join(k.srv.opt.Dir, noticesFile)); err == nil {
-		t.Error("there is a key already")
-	}
+	about("without a vault", `["drives"]`)
 	k.tellAll()
-	if text := look(); !strings.Contains(text, `"key"`) {
-		t.Errorf("with a vault: %s", text)
+	about("with a vault", `["keys","drives"]`)
+	k.srv.forgetKeys(k.pc)
+	about("gone before anybody asked", `["drives"]`)
+	if code, text := k.said("phone", "", "POST", "/api/notices", newBrowser("the-phone").asks()); code != 204 {
+		t.Errorf("without a vault: %d %s", code, text)
 	}
+	about("switched on without a vault", `["drives"]`)
+	k.tellAll()
+	k.srv.forgetKeys(k.pc)
+	about("on, and the computer with the vault is off", `["keys","drives"]`)
 }
 
 // Who was removed or may not approve any more gets nothing, and the server has nothing of it.
@@ -953,4 +964,259 @@ type broken struct{}
 
 func (broken) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("the line to %s broke", r.URL)
+}
+
+// dipNet has a computer with made-up drives and no keeper or vault, and a phone that gets notices.
+type dipNet struct {
+	*drivesNet
+	push *pushNet
+}
+
+func newDipNet(t *testing.T) *dipNet {
+	t.Helper()
+	d := &dipNet{drivesNet: newDrivesNet(t)}
+	d.push = &pushNet{keyNet: &keyNet{net: d.net}, push: newPushService(t), phone: newBrowser("the-phone")}
+	d.push.push.leadTo(d.srv)
+	d.push.switchOn("phone", d.push.phone)
+	return d
+}
+
+func (d *dipNet) restart() {
+	d.t.Helper()
+	d.drivesNet.restart(nil)
+	d.push.net = d.net
+	d.push.push.leadTo(d.srv)
+}
+
+// looked is a person who looked at the phone, so that the limits on notices hold nothing back.
+func (d *dipNet) looked() {
+	d.t.Helper()
+	if code := d.do("phone", "", "POST", "/api/notices/shown", map[string]any{"tab": "t", "shown": true}); code != 204 {
+		d.t.Fatal(code)
+	}
+}
+
+func (d *dipNet) none(when string, n int) {
+	d.t.Helper()
+	time.Sleep(60 * time.Millisecond)
+	if got := len(d.push.push.all()); got != n {
+		d.t.Fatalf("%s: %d notices came, and not %d", when, got, n)
+	}
+}
+
+func TestOneNoticeForEachDipOfADrive(t *testing.T) {
+	d := newDipNet(t) // with a tablet that did not ask for any
+	d.tells(roomy)
+	d.tells(getting)
+	d.none("under the first limit", 0)
+	d.tells(almost)
+	x := d.push.came(1)[0]
+	if text := d.push.reads(x); text != driveText {
+		t.Errorf("it says %q", text)
+	}
+
+	still := func(when string, does func()) {
+		t.Helper()
+		d.looked()
+		does()
+		d.none(when, 1)
+	}
+	less := almost
+	less.Free -= 2 << 30
+	still("with less room", func() { d.tells(less) })
+	still("closed by a person", func() { d.mustClose(wire.AlmostFull); d.tells(almost) })
+	still("the drive was away", func() { d.tells(); d.tells(almost) })
+	still("after a new link", func() { d.relink(wire.Hello{Drives: []wire.Drive{almost}}) })
+	still("after a new start of the app", func() { d.relink(wire.Hello{}); d.tells(almost) })
+	still("after a restart of the server", func() { d.restart(); d.relink(wire.Hello{Drives: []wire.Drive{almost}}) })
+	still("after both", func() { d.restart(); d.relink(wire.Hello{}); d.tells(almost) })
+	// 11 GB is above the limit, and no end of it: see store.Level. An app that starts calls it so.
+	still("around the limit", func() { d.relink(wire.Hello{}); d.tells(driveWith("C:", wire.GettingFull, 11)); d.tells(almost) })
+
+	d.looked()
+	d.tells(getting) // 20 GB
+	d.none("with room again", 1)
+	d.tells(almost)
+	d.push.came(2)
+	d.looked()
+	d.tells(roomy)
+	d.restart()
+	d.looked()
+	d.relink(wire.Hello{Drives: []wire.Drive{almost}}) // it got there while the server was off
+	d.push.came(3)
+}
+
+// What goes out tells no drive from another, and not that it is about a drive.
+func TestANoticeOfADriveNamesNothing(t *testing.T) {
+	d := newDipNet(t)
+	secret := driveWith("made-up-drive", wire.AlmostFull, 7)
+	secret.On = []wire.OnDrive{{What: wire.OnFolder, Folder: "/made-up/folder"}}
+	d.tells(secret)
+	x := d.push.came(1)[0]
+	if text := d.push.reads(x); text != driveText {
+		t.Errorf("it says %q", text)
+	}
+	d.srv.notify(map[notice]bool{noticeNeeds: false})
+	key := d.push.came(2)[1]
+	if fmt.Sprint(x.header) != fmt.Sprint(key.header) || len(x.body) != len(key.body) || x.path != key.path {
+		t.Errorf("%v with %d bytes, and one about a key %v with %d", x.header, len(x.body), key.header, len(key.body))
+	}
+	kept := d.push.kept()
+	x.header.Del("Authorization") // the same as of the other one
+	for _, name := range []string{"made-up-drive", "/made-up/folder", d.pc, "almost", "drive"} {
+		if strings.Contains(fmt.Sprint(x.header), name) || strings.Contains(kept, name) {
+			t.Errorf("%q is in %v or in %s", name, x.header, kept)
+		}
+	}
+}
+
+func TestDrivesThatGetLowTogetherGiveOneNotice(t *testing.T) {
+	second := driveWith("D:", wire.AlmostFull, 5)
+	t.Run("two drives", func(t *testing.T) {
+		d := newDipNet(t)
+		d.tells(almost, second)
+		d.push.came(1)
+		d.looked()
+		d.tells(second, almost)
+		d.none("the same two", 1)
+		d.tells(almost, driveWith("D:", "", 500))
+		d.tells(almost, second)
+		d.push.came(2) // the second one alone again
+	})
+	t.Run("two computers", func(t *testing.T) {
+		d := newDipNet(t)
+		other := d.join("other", "other-key")
+		d.connect("other", "other-key", wire.Hello{})
+		var both sync.WaitGroup
+		for peer, key := range map[string]string{"pc": "key", "other": "other-key"} {
+			both.Go(func() { d.do(peer, key, "POST", "/api/app/disk", []wire.Drive{almost}) })
+		}
+		both.Wait()
+		d.push.came(1)
+		d.srv.mu.Lock()
+		told := d.srv.drives.kept.Told
+		if told[d.pc]["C:"] == "" || told[other]["C:"] == "" {
+			t.Errorf("it knows %v", told)
+		}
+		d.srv.mu.Unlock()
+		d.looked()
+		d.tells(almost)
+		d.none("once more", 1)
+	})
+}
+
+// A session can fill and empty a drive all day.
+func TestADriveCannotMakeAPhoneSoundAllDay(t *testing.T) {
+	d := newDipNet(t)
+	dips := func(n int, person bool) {
+		for range n {
+			if person {
+				d.looked()
+			}
+			d.tells(almost)
+			d.tells(roomy)
+		}
+	}
+	dips(5, false)
+	d.push.came(1)
+	dips(2*mostAsked, true)
+	d.push.came(mostAsked)
+	d.srv.notify(map[notice]bool{noticeNeeds: false}) // what a person needs has its own place
+	d.push.came(mostAsked + 1)
+}
+
+// What is low before anybody asks for notices is no news to who asks later.
+func TestADriveThatWasLowGivesNoNotice(t *testing.T) {
+	d := newDrivesNet(t)
+	p := &pushNet{keyNet: &keyNet{net: d.net}, push: newPushService(t), phone: newBrowser("the-phone")}
+	p.push.leadTo(d.srv)
+	d.tells(almost)
+	p.switchOn("phone", p.phone)
+	d.tells(almost)
+	p.no(0)
+	d.tells(roomy)
+	d.tells(almost)
+	p.came(1)
+}
+
+// If it cannot be kept that it went, it goes only when this server saw the drive get there. So a
+// server that starts again and again on a full disk makes no phone sound.
+func TestANoticeOfADriveOnADiskThatTakesNothing(t *testing.T) {
+	d := newDipNet(t)
+	d.tells(roomy)
+	undo := store.Refuse(func(path string) error {
+		if strings.Contains(filepath.Base(path), drivesFile) {
+			return errors.New("full")
+		}
+		return nil
+	})
+	defer func() { undo() }()
+	d.tells(almost)
+	d.push.came(1)
+	for range 3 {
+		d.looked()
+		d.tells(almost)
+		d.relink(wire.Hello{Drives: []wire.Drive{almost}})
+	}
+	d.none("while it runs", 1)
+	for range 3 {
+		d.restart()
+		d.relink(wire.Hello{Drives: []wire.Drive{almost}})
+		d.tells(almost)
+	}
+	d.none("after each start", 1)
+	undo()
+	d.looked()
+	d.tells(almost)
+	d.none("once the disk takes it again", 1)
+	d.restart()
+	d.relink(wire.Hello{Drives: []wire.Drive{almost}})
+	d.none("and after one more start", 1)
+}
+
+func TestANoticeOfTheDriveOfTheServer(t *testing.T) {
+	var free atomic.Int64
+	free.Store(500)
+	p := &pushNet{keyNet: &keyNet{}, push: newPushService(t), phone: newBrowser("the-phone")}
+	dir := t.TempDir()
+	open := func() *Server {
+		s, err := New(Options{Dir: dir, DriveOf: func(string) (string, store.Disk, error) {
+			return "/made-up", store.Disk{Free: free.Load() << 30, Total: 1000 << 30}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		p.net = &net{t: t, srv: s}
+		p.push.leadTo(s)
+		p.until("it looked at the start", func() bool { return len(drivesAt(s, "")) == 1 })
+		return s
+	}
+	s := open()
+	phone, _ := s.devices.meet(wire.Peer{ID: "phone", Name: "phone"}, "phone", "")
+	if err := s.devices.approve(phone.ID); err != nil {
+		t.Fatal(err)
+	}
+	q := p.phone
+	if err := s.notices.put(phone.ID, noticeTo{Address: q.address, Key: q.key.PublicKey().Bytes(), Auth: q.auth}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		free int64
+		want int
+	}{{29, 0}, {9, 1}, {7, 1}, {11, 1}, {9, 1}, {13, 1}, {9, 2}} {
+		free.Store(x.free)
+		s.notices.opened(phone.ID)
+		s.lookOwnDrive()
+		p.came(x.want)
+	}
+	if text := p.reads(p.push.all()[0]); text != driveText {
+		t.Errorf("it says %q", text)
+	}
+	s.Close()
+	s = open()
+	if _, on := s.notices.to(phone.ID); !on {
+		t.Fatal("the phone does not get them any more")
+	}
+	p.no(2)
 }

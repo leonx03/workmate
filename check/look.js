@@ -1436,8 +1436,12 @@ const onKey = (...texts) => async p => { for (const t of texts) await p.locator(
 const pressKey = (p, name) => p.getByRole('button', {name, exact: true}).click();
 const saysWord = async (p, want) => { await p.waitForFunction(() => window.keyWords?.length); const all = await p.evaluate(() => window.keyWords.map(w => JSON.parse(w))), sort = x => JSON.stringify(Object.fromEntries(Object.entries(x).sort())); if (all.length !== 1 || sort(all[0]) !== sort(want)) throw new Error('it says ' + JSON.stringify(all)) };
 // Notices: what the server says of them, and in way what the browser can do or does wrong.
-const onBell = more => d => { onKeys([])(d); d.bell = {key: 'B' + 'A'.repeat(86), way: 'good', ...more} };
+const onBell = more => d => { onKeys([])(d); d.bell = {key: 'B' + 'A'.repeat(86), way: 'good', about: ['keys', 'drives'], ...more} }, driveBell = more => d => { onBell({about: ['drives'], ...more})(d); d.keychanges = d.app.vaults = undefined }; // without a keeper or a vault
 const bell = p => p.locator('[data-k="notices"]'), atBell = async (p, text) => { const it = p.locator('.it', {hasText: 'Notices about key changes'}); await it.getByText(text).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) };
+const drivesBell = async (p, text) => {
+  await p.locator('.it', {hasText: 'Notices about drives'}).getByText(text).waitFor(); await says(p, 'main', 'A notice says only this, and never which drive or computer it is about:', 'A drive is almost full.');
+  if (/A (key change|thread) (worked|did|needs)|which key/.test(await p.locator('main').innerText())) throw new Error('it promises notices that cannot come'); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'}));
+};
 const noBell = async p => { await p.getByText('Sound on this device').waitFor(); await p.waitForTimeout(100); if (await p.getByText('Notices', {exact: false}).count()) throw new Error('it shows something of notices') };
 // saysNot looks that no text of the question says how the old key is, where nobody saw that.
 const saysNot = async (p, ...texts) => { const all = await p.locator('main .pg').textContent(); for (const t of texts) if (all.includes(t)) throw new Error('it says “' + t + '”') };
@@ -8022,7 +8026,7 @@ const states = {
   // Without the door nothing says that there could be any, also not by its address, and nobody asks for it.
   ...Object.fromEntries(['shut', 'older'].flatMap(k => ['settings', 'privates', 'p/new'].map(at => [`privates-hidden-${k}-${at.replace('/', '-')}`, {at, data: d => { onPriv({asks: [privAsks()]})(d); for (const x of [d.me, d.app]) if (k === 'shut') x.privates = false; else delete x.privates; if (k === 'older') delete d.app.privatesLeft }, act: async p => { const is = await noPriv(p); if (at !== 'settings' && is) throw new Error('it stays on ' + is) }}]))),
   'privates-settings': {at: 'settings', data: onPriv({}, d => { d.app.ticks = [] }), act: async p => { await p.locator('[data-k=privpart]').scrollIntoViewIfNeeded(); await p.getByText('And a private thread can work on it.').first().waitFor(); await p.getByRole('button', {name: 'Open private threads'}).click(); await onKey('There are none now.')(p); await p.goBack(); await p.locator('[data-k=privpart]').scrollIntoViewIfNeeded() }},
-  'privates-notices': {at: 'settings', on: 'phone', data: d => { onPriv()(d); onBell({mark: '0102030405060708', has: true})(d) }, act: async p => { const it = p.locator('.it', {hasText: 'Notices about key changes and threads'}); await it.waitFor(); for (const t of ['A key change worked.', 'A thread worked.', 'A thread did not work.', 'A thread needs you.']) await p.getByText(t, {exact: true}).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) }},
+  'privates-notices': {at: 'settings', on: 'phone', data: d => { onPriv()(d); onBell({mark: '0102030405060708', has: true, about: ['keys', 'threads', 'drives']})(d) }, act: async p => { const it = p.locator('.it', {hasText: 'Notices about key changes, threads and drives'}); await it.waitFor(); for (const t of ['A key change worked.', 'A thread worked.', 'A thread did not work.', 'A thread needs you.']) await p.getByText(t, {exact: true}).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) }},
   // A computer that was removed clears up itself what is left there.
   'privates-left': {at: '', on: 'window', both: true, note: true, data: onPriv({}, d => { d.app.link = 'waiting'; d.app.privates = true; d.app.privatesLeft = 2; d.me.waiting = true; d.me.privates = false }), act: async p => {
     await p.locator('main').getByText('Something of 2 private threads is left here').waitFor(); await p.evaluate(() => { window.privNo = 'their sandboxes could not be removed now; start Docker and try it again' }); await p.locator('main').getByRole('button', {name: 'Clear it up'}).click(); await p.locator('#note').getByText('their sandboxes could not be removed now').waitFor(); if (await p.evaluate(() => window.privCleared) !== 1) throw new Error('it did not ask');
@@ -8055,13 +8059,19 @@ const states = {
     await to('Why tasks waited')(p);
   }}])),
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
-  // Notices on this device: only where a key can be changed, and nothing is asked before a click.
+  // Notices on this device: nothing is asked before a click. An older server has none where no key can be changed.
   'notices-hidden': {at: 'settings', data: d => { onBell({mark: undefined, key: undefined})(d); d.keychanges = undefined }, act: async p => { await noBell(p) }},
   'notices-hidden-old': {at: 'settings', on: 'phone', data: d => { onKeys([])(d); d.bell = 'old' }, act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p) }},
   'notices-hidden-window': {at: 'settings', on: 'window', data: onBell(), act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('the window asks for them') }},
   'notices-hidden-barred': {at: 'settings', on: 'phone', data: d => { onBell()(d); d.me.mayApprove = false }, act: async p => { await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('a device that may not approve asks for them') }},
+  // Without a keeper or a vault there are only those about drives, and nothing says that there are others.
+  'notices-drives': {at: 'settings', on: 'phone', both: true, data: driveBell(), act: p => drivesBell(p, 'Off. The browser asks you too')},
+  'notices-drives-on': {at: 'settings', on: 'phone', data: driveBell(), act: async p => { await drivesBell(p, 'Off.'); await bell(p).click(); await drivesBell(p, 'On, in this browser.') }},
+  'notices-drives-wide': {at: 'settings', on: 'phone', width: 1000, height: 780, data: driveBell(), act: p => drivesBell(p, 'Off.')}, // a browser on a large screen
+  'notices-drives-window': {at: 'settings', on: 'window', data: driveBell(), act: async p => { await noBell(p); await p.getByText('Sound on this device').evaluate(e => e.scrollIntoView({block: 'start'})); if (await p.evaluate(() => window.belled)) throw new Error('the window asks for them') }},
+  'notices-older': {at: 'settings', on: 'phone', data: onBell({about: undefined}), act: async p => { await atBell(p, 'Off.'); if (await p.getByText('A drive is almost full.').count()) throw new Error('an older server sends none about drives') }},
   'notices-off': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
-    await atBell(p, 'Off. The browser asks you too'); for (const t of ['A key change worked.', 'A key change did not work.', 'A key change needs you.', 'goes through the company that made this phone or browser', 'cannot read the text', 'and when']) await says(p, '.pg', t);
+    await atBell(p, 'Off. The browser asks you too'); for (const t of ['A key change worked.', 'A key change did not work.', 'A key change needs you.', 'A drive is almost full.', 'never which key, service, session, drive or computer it is about', 'goes through the company that made this phone or browser', 'cannot read the text', 'and when']) await says(p, '.pg', t);
     const did = await p.evaluate(() => [window.belled, window.askedYou, window.started]); if (JSON.stringify(did) !== '[["GET"],null,null]') throw new Error('it does something before a click: ' + JSON.stringify(did));
   }},
   'notices-on': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
@@ -8075,7 +8085,7 @@ const states = {
   'notices-busy': {at: 'settings', on: 'phone', data: onBell({way: 'wait'}), act: async p => { await bell(p).click(); await atBell(p, 'Switching on…'); if (await bell(p).isEnabled()) throw new Error('it can go twice') }},
   ...Object.fromEntries(Object.entries({http: 'did not come over https', iphone: 'only works from the Home Screen', none: 'This browser cannot show notices.', denied: 'This browser refuses notices of Workmate.'}).map(([way, text]) => ['notices-cannot-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await atBell(p, text); if (await bell(p).count()) throw new Error('it can be switched on') }}])),
   ...Object.fromEntries(Object.entries({refused: 'This browser refuses notices of Workmate.', dismissed: 'The browser did not get a yes', fails: 'could not be signed up at the push service'}).map(([way, text]) => ['notices-wrong-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await bell(p).click(); await atBell(p, text); if (await p.evaluate(() => window.belled.some(b => b !== 'GET'))) throw new Error('the server hears of it') }}])),
-  'notices-wrong-server': {at: 'settings', on: 'phone', data: onBell({no: 'no key can be changed on a computer of this server, so there is nothing to notice'}), act: async p => { await bell(p).click(); await atBell(p, 'No key can be changed on a computer of this server'); if (await p.evaluate(() => window.wayNow)) throw new Error('the browser stays signed up') }},
+  'notices-wrong-server': {at: 'settings', on: 'phone', data: onBell({no: 'this is not the push service of a browser that Workmate knows'}), act: async p => { await bell(p).click(); await atBell(p, 'This is not the push service of a browser that Workmate knows'); if (await p.evaluate(() => window.wayNow)) throw new Error('the browser stays signed up') }},
   'notices-failed': {at: 'settings', on: 'phone', data: onBell({mark: '0102030405060708', failed: true, has: true}), act: p => atBell(p, 'The last one did not arrive')},
   // What a phone shows, drawn from what the worker really asks of the browser.
   'notices-shown': {at: '', on: 'phone', act: async p => {
@@ -8083,14 +8093,14 @@ const states = {
       const on = {}, shown = [], opened = [], tell = async (kind, more) => { let all = []; on[kind]({waitUntil: x => all.push(x), ...more}); await Promise.all(all) };
       const has = {addEventListener: (k, f) => { on[k] = f }, skipWaiting: () => {}, registration: {showNotification: async (title, more) => { shown.push([title, more]) }}, clients: {matchAll: async () => window.openNow || [], openWindow: async to => { opened.push(to) }}};
       new Function(...Object.keys(has), source)(...Object.values(has));
-      for (const t of ['A key change needs you.', 'A key change did not work.', 'A key change worked.', 'Another text', 'A key change worked. ', '{"title": "x", "url": "https://bad.example"}', '']) await tell('push', {data: {text: () => t}});
+      for (const t of ['A key change needs you.', 'A key change did not work.', 'A key change worked.', 'A drive is almost full.', 'Another text', 'A key change worked. ', '{"title": "x", "url": "https://bad.example"}', '']) await tell('push', {data: {text: () => t}});
       await tell('push', {data: null}); const notification = {close: () => { opened.push('closed') }, data: 'https://bad.example', tag: 'https://bad.example'};
       await tell('notificationclick', {notification}); window.openNow = [{url: 'https://workmate.example/api/files/x/page', focus: () => opened.push('a file')}, {url: 'https://workmate.example/#s/1', focus: () => opened.push('the page')}]; await tell('notificationclick', {notification});
       document.body.innerHTML = ''; document.body.style.cssText = 'display:block;padding:90px 14px;background:#26323a;font:16px system-ui'; // no colours of Workmate: this is the phone
       for (const [title, {body}] of shown) { const e = document.createElement('div'), b = document.createElement('b'), s = document.createElement('div'); e.style.cssText = 'margin-bottom:10px;padding:14px 16px;border-radius:18px;background:#e9eef1;color:#111'; b.textContent = title; s.textContent = body; e.append(b, s); document.body.append(e) }
       return [shown.map(([t, m]) => [t, m.body, m.icon]), opened];
     }, fs.readFileSync(path.join(__dirname, '..', 'web', 'worker.js'), 'utf8'));
-    const want = [['A key change needs you.', 'A key change did not work.', 'A key change worked.'].map(t => ['Workmate', t, '/icon-192.png']), ['closed', '/', 'closed', 'the page']]; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
+    const want = [['A key change needs you.', 'A key change did not work.', 'A key change worked.', 'A drive is almost full.'].map(t => ['Workmate', t, '/icon-192.png']), ['closed', '/', 'closed', 'the page']]; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
   }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
@@ -8226,7 +8236,7 @@ function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, re
     if (at === '/api/notices') {
       const does = opts?.method || 'GET'; (window.belled ||= []).push(does + (opts?.body ? ' ' + opts.body : ''));
       if (!bell || bell === 'old') return new Response('404 page not found', {status: 404});
-      if (does === 'GET') return answer({key: bell.key, mark: bell.mark, failed: bell.failed});
+      if (does === 'GET') return answer({key: bell.key, about: bell.about, mark: bell.mark, failed: bell.failed});
       if (does === 'POST' && bell.no) return new Response(bell.no, {status: 409});
       bell.mark = does === 'POST' ? '0102030405060708' : undefined; return new Response(null, {status: 204});
     }

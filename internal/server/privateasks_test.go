@@ -879,8 +879,11 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 			t.Errorf("%s: %d", c.who, code)
 		}
 	}
-	if code, text := n.text("phone", "POST", "/api/notices", map[string]string{"address": "https://fcm.googleapis.com/x", "key": "x", "auth": "x"}); code != http.StatusConflict || !strings.Contains(text, errNoNotices.Error()) {
-		t.Errorf("notices for these threads alone: %d %s", code, text)
+	if code, text := n.text("phone", "POST", "/api/notices", map[string]string{"address": "https://fcm.googleapis.com/x", "key": "x", "auth": "x"}); code != http.StatusBadRequest {
+		t.Errorf("made-up keys: %d %s", code, text)
+	}
+	if _, text := n.text("phone", "GET", "/api/notices", nil); strings.Contains(text, "threads") || !strings.Contains(text, `"about":["drives"]`) {
+		t.Errorf("notices for these threads: %s", text)
 	}
 	if _, err := n.srv.NewPrivate(store.PrivateAbout{Computer: pc, Account: "o", Model: "zebramodel"}); !errors.Is(err, errPrivateShut) {
 		t.Errorf("the server itself: %v", err)

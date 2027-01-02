@@ -25,8 +25,9 @@ const (
 	ownDriveNews = 1 << 30 // a smaller change of a low drive is no news, as in the app
 )
 
-// drives is what a person hid or closed about the drives of each computer, and the drive with the
-// data of this server. How full those of a computer are is with its link, so that goes when it does.
+// drives is what a person hid or closed about the drives of each computer, of which of them a notice
+// went, and the drive with the data of this server. How full those of a computer are is with its
+// link, so that goes when it does.
 type drives struct {
 	path    string
 	writing sync.Mutex // held while the file is written; taken before mu of the server
@@ -45,6 +46,10 @@ type drivesKept struct {
 	// once that computer tells another level, and not because the computer or the drive is away. For
 	// the drive of this server the computer is "".
 	Closed map[string]map[string]string `json:"closed,omitempty"`
+
+	// The same for the notice that one is almost full, whether anybody gets notices or not. It is
+	// forgotten only once there is so much room that the next time is a new one.
+	Told map[string]map[string]string `json:"told,omitempty"`
 }
 
 func openDrives(path string, linked func(computer string) bool) (k drivesKept, err error) {
@@ -54,12 +59,14 @@ func openDrives(path string, linked func(computer string) bool) (k drivesKept, e
 	} else if errors.Is(err, fs.ErrNotExist) {
 		err = nil
 	}
-	if k.Closed == nil {
-		k.Closed = map[string]map[string]string{}
-	}
-	for id := range k.Closed {
-		if id != "" && !linked(id) {
-			delete(k.Closed, id)
+	for _, all := range []*map[string]map[string]string{&k.Closed, &k.Told} {
+		if *all == nil {
+			*all = map[string]map[string]string{}
+		}
+		for id := range *all {
+			if id != "" && !linked(id) {
+				delete(*all, id)
+			}
 		}
 	}
 	return k, err
@@ -89,9 +96,60 @@ func (s *Server) saveDrives() error {
 	return err
 }
 
-func (s *Server) saveDrivesLater() {
-	if err := s.saveDrives(); err != nil { // it is tried again with the next news
+func (s *Server) saveDrivesLater() error {
+	err := s.saveDrives()
+	if err != nil { // it is tried again with the next news
 		log.Printf("storage: %v", err)
+	}
+	return err
+}
+
+// markDrive keeps the level of a drive in a list of drivesKept. Drives that are away make room.
+func markDrive(all map[string]map[string]string, computer, drive, level string, now []wire.Drive) {
+	of := all[computer]
+	if of == nil {
+		of = map[string]string{}
+		all[computer] = of
+	}
+	if _, is := of[drive]; !is && len(of) >= mostDrives {
+		for name := range of {
+			if !slices.ContainsFunc(now, func(x wire.Drive) bool { return x.Name == name }) {
+				delete(of, name)
+			}
+		}
+	}
+	of[drive] = level
+}
+
+// dipsLocked marks each drive that went under the second limit as told, and says whether there is
+// one. saw is whether this server itself knew one of them above that limit. It needs mu.
+func (d *drives) dipsLocked(computer string, was, now []wire.Drive) (dips, saw bool) {
+	for _, x := range now {
+		_, told := d.kept.Told[computer][x.Name]
+		switch {
+		case x.Level == wire.AlmostFull && !told:
+			markDrive(d.kept.Told, computer, x.Name, x.Level, now)
+			d.unsaved, dips = true, true
+			saw = saw || slices.ContainsFunc(was, func(y wire.Drive) bool { return y.Name == x.Name && y.Level != wire.AlmostFull })
+		// An app or server that starts has forgotten the level, and calls a drive that is just above
+		// the limit only getting full. That is no end of it.
+		case told && x.Level != wire.AlmostFull && store.Level(store.Disk{Free: x.Free, Total: x.Total}, wire.AlmostFull) != wire.AlmostFull:
+			delete(d.kept.Told[computer], x.Name)
+			d.unsaved = true
+		}
+	}
+	if of := d.kept.Told[computer]; of != nil && len(of) == 0 {
+		delete(d.kept.Told, computer)
+	}
+	return dips, saw
+}
+
+// tellDips gives the notice of what dipsLocked found, after that was written down. If the disk takes
+// nothing, which is just when somebody has to know, it goes only if this server saw the drive get
+// there: so a start of the server or an app never gives it again.
+func (s *Server) tellDips(dips, saw bool) {
+	if err := s.saveDrivesLater(); dips && (err == nil || saw) {
+		s.notify(map[notice]bool{noticeDrive: true})
 	}
 }
 
@@ -135,21 +193,21 @@ func (s *Server) drivesLocked(computer string) (now []wire.Drive, there bool) {
 func (s *Server) hearDrives(computer string, now []wire.Drive) {
 	s.latest.Lock() // no older state may come after it
 	s.mu.Lock()
-	there := true
+	was, there := s.drivesLocked(computer)
+	var dips, saw bool
 	if computer == "" {
 		s.drives.own = now
 	} else if l := s.computers[computer]; l != nil {
 		l.hello.Drives = now
-	} else {
-		there = false
 	}
 	if there {
 		s.drives.openLocked(computer, now)
+		dips, saw = s.drives.dipsLocked(computer, was, now)
 		s.pushDrivesLocked(computer)
 	}
 	s.mu.Unlock()
 	s.latest.Unlock()
-	s.saveDrivesLater()
+	s.tellDips(dips, saw)
 }
 
 // pushDrivesLocked needs latest and mu.
@@ -229,20 +287,9 @@ func (s *Server) closeDrive(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this is not so any more for this drive", http.StatusConflict)
 		return
 	}
-	shut := d.kept.Closed[q.Computer]
-	if shut == nil {
-		shut = map[string]string{}
-		d.kept.Closed[q.Computer] = shut
-	}
-	if shut[q.Drive] != q.Level {
-		if len(shut) >= mostDrives { // of drives that are away
-			for name := range shut {
-				if !slices.ContainsFunc(now, func(x wire.Drive) bool { return x.Name == name }) {
-					delete(shut, name)
-				}
-			}
-		}
-		shut[q.Drive], d.unsaved = q.Level, true
+	if d.kept.Closed[q.Computer][q.Drive] != q.Level {
+		markDrive(d.kept.Closed, q.Computer, q.Drive, q.Level, now)
+		d.unsaved = true
 	}
 	s.mu.Unlock()
 	if err := s.saveDrives(); err != nil {
@@ -265,9 +312,11 @@ func (s *Server) closeDrive(w http.ResponseWriter, r *http.Request, c caller) {
 // forgetDrives is for a computer that was removed.
 func (s *Server) forgetDrives(computer string) {
 	s.mu.Lock()
-	if s.drives.kept.Closed[computer] != nil {
-		delete(s.drives.kept.Closed, computer)
-		s.drives.unsaved = true
+	for _, all := range []map[string]map[string]string{s.drives.kept.Closed, s.drives.kept.Told} {
+		if all[computer] != nil {
+			delete(all, computer)
+			s.drives.unsaved = true
+		}
 	}
 	s.mu.Unlock()
 	s.saveDrivesLater()

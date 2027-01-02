@@ -2,7 +2,8 @@
 // and a click opens Workmate. The same ones are in internal/server/push.go. It asks nothing, keeps
 // nothing, and has no part in how the page loads, so no old page can stay because of it.
 const TEXTS = ['A key change worked.', 'A key change did not work.', 'A key change needs you.',
-  'A thread worked.', 'A thread did not work.', 'A thread needs you.'];
+  'A thread worked.', 'A thread did not work.', 'A thread needs you.',
+  'A drive is almost full.'];
 
 // A new version takes over at once.
 addEventListener('install', () => skipWaiting());

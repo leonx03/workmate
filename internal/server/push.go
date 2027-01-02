@@ -51,11 +51,14 @@ const (
 	noticeThreadWorked
 	noticeThreadFailed
 	noticeThreadNeeds
+
+	noticeDrive // not which one, nor of which computer
 )
 
 // web/worker.js has the same ones, and shows nothing else.
 var noticeTexts = [...]string{noticeWorked: "A key change worked.", noticeFailed: "A key change did not work.", noticeNeeds: "A key change needs you.",
-	noticeThreadWorked: "A thread worked.", noticeThreadFailed: "A thread did not work.", noticeThreadNeeds: "A thread needs you."}
+	noticeThreadWorked: "A thread worked.", noticeThreadFailed: "A thread did not work.", noticeThreadNeeds: "A thread needs you.",
+	noticeDrive: "A drive is almost full."}
 
 // noticeOf says what a person hears of how a key change is, if anything. asked is for what a
 // session can bring about without a person.
@@ -517,7 +520,7 @@ const (
 	pushGone             // the browser does not want them any more
 )
 
-// post brings one of the three texts to a push service.
+// post brings one of the fixed texts to a push service.
 func (b *noticeBook) post(ctx context.Context, to noticeTo, what notice) pushAnswer {
 	u, err := pushAddress(to.Address)
 	if err != nil || what < 1 || int(what) >= len(noticeTexts) {
@@ -670,7 +673,6 @@ func (s *Server) sendNotice(device string, what notice) {
 
 var (
 	errNoticeWho  = errors.New("a computer that runs agents cannot ask for notices or see who gets them; use a phone")
-	errNoNotices  = errors.New("no key can be changed on a computer of this server, so there is nothing to notice")
 	errNoticeForm = errors.New("unreadable request")
 )
 
@@ -692,12 +694,19 @@ func (s *Server) keysSomewhere() bool {
 	return wire.KeyChangesOpen() && len(s.keys.all) > 0
 }
 
-// privatesSomewhere says the same of private threads that read files.
-func (s *Server) privatesSomewhere() bool {
-	return wire.PrivatesOpen(wire.PrivateReading) && slices.ContainsFunc(s.devices.list(), func(d wire.Device) bool {
-		l := s.linkOf(d.ID)
-		return l != nil && l.hello.Orders
-	})
+// noticesAbout says of what there can be notices here, so that a page does not promise others. A
+// computer with keys that is off now still counts while anybody gets notices of it.
+func (s *Server) noticesAbout() (about []string) {
+	s.notices.mu.Lock()
+	told := len(s.notices.kept.Told) > 0
+	s.notices.mu.Unlock()
+	if told || s.keysSomewhere() {
+		about = append(about, "keys")
+	}
+	if wire.PrivatesOpen(wire.PrivateReading) {
+		about = append(about, "threads")
+	}
+	return append(about, "drives")
 }
 
 // noticeMark is by what a page sees that the notices of its device come to this browser, and not
@@ -707,19 +716,15 @@ func noticeMark(address string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// readNotice says how it is for the device that asks, and nothing if there is no such thing here.
+// readNotice says how it is for the device that asks.
 func (s *Server) readNotice(w http.ResponseWriter, _ *http.Request, c caller) {
 	to, on := s.notices.to(c.id)
-	if !on && !s.keysSomewhere() && !s.privatesSomewhere() {
-		reply(w, map[string]any{})
-		return
-	}
 	key, err := s.notices.public()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	out := map[string]any{"key": base64.RawURLEncoding.EncodeToString(key)}
+	out := map[string]any{"key": base64.RawURLEncoding.EncodeToString(key), "about": s.noticesAbout()}
 	if on {
 		s.notices.mu.Lock()
 		out["mark"], out["failed"] = noticeMark(to.Address), s.notices.failed[c.id]
@@ -743,10 +748,6 @@ func readStrictly(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Server) askNotices(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct{ Address, Key, Auth string }
 	if !readStrictly(w, r, &q) {
-		return
-	}
-	if !s.keysSomewhere() && !s.privatesSomewhere() {
-		http.Error(w, errNoNotices.Error(), http.StatusConflict)
 		return
 	}
 	if _, err := pushAddress(q.Address); err != nil {
