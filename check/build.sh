@@ -9,6 +9,13 @@
 #
 # What it builds goes in bin, or in the folder OUT. With RELEASE=2026.12.28 the app and the
 # server know that they are that release. Without it they are own builds.
+#
+# For a test of the update only, and never for people:
+#
+#	OUT=FOLDER sh check/build.sh windows trial http://127.0.0.1:PORT/... NAME:KEY,...
+#
+# builds the app and what belongs to it, with that address and those public keys in the place
+# of the real ones, and looks at nothing. The same with linux.
 set -eu
 cd "$(dirname "$0")/.."
 out=${OUT:-bin}
@@ -17,6 +24,17 @@ if [ -n "$release" ]; then
   go run ./internal/release/make name "$release" # else it would count as an own build
 fi
 name=${release:+ -X github.com/leonx03/workmate/internal/server.Release=$release}
+trial=
+if [ "${2:-}" = trial ]; then
+  case ${3:-} in
+  http://127.0.0.1:*) ;;
+  *) echo "a trial looks for releases on this computer only" >&2; exit 2 ;;
+  esac
+  [ -n "${OUT:-}" ] && [ -n "${4:-}" ] || { echo "a trial needs a folder OUT and keys" >&2; exit 2; }
+  # Its own project in Docker too, so that it never meets the server of a person.
+  trial=" -X github.com/leonx03/workmate/internal/release.address=$3 -X github.com/leonx03/workmate/internal/release.keys=$4 -X github.com/leonx03/workmate/internal/replace.Project=workmate-install"
+  name="$name$trial"
+fi
 
 # For the size of the app only, see "Size" in the plan. Our own code gets no copies of small
 # functions in the place where they are called. Not in sift, which reads a text letter by
@@ -32,15 +50,17 @@ below() { # FILE LIMIT
   [ "$size" -lt "$2" ] || { echo "$1 is too large" >&2; exit 1; }
 }
 
-right_app() { # FILE, and workmate-release
+right_app() { # FILE, workmate-update, and workmate-release
   below "$1" 40000000
   [ "$(go version -m "$1" | sed -n 's/.*-tags=//p' | tr -d '\r')" = "$(tr -d '\r' < cmd/workmate/tags)" ] ||
     { echo "$1 is not built with the list in cmd/workmate/tags" >&2; exit 1; }
   go run ./internal/release/make holds "$release" "$1"
+  # It looks at GitHub and nowhere else, and both trust the keys of the source and no other.
+  go run ./internal/release/make fixed "$1" "$2"
   # The app has the same package in it, but nothing with which the owner releases. That it
   # is in the other program shows that this looks for the right name.
   inside='internal/release.(*Owner).Run'
-  grep -aqF "$inside" "$2" || { echo "$2 has no $inside" >&2; exit 1; }
+  grep -aqF "$inside" "$3" || { echo "$3 has no $inside" >&2; exit 1; }
   ! grep -aqF "$inside" "$1" || { echo "$1 has $inside in it, which is for the owner only" >&2; exit 1; }
 }
 
@@ -159,9 +179,10 @@ windows)
   go generate ./cmd/workmate
   CGO_ENABLED=0 go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$trial" -o "$out/workmate-update.exe" ./cmd/workmate-update
+  [ -z "$trial" ] || exit 0
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
-  right_app "$out/workmate.exe" "$out/workmate-release.exe"
+  right_app "$out/workmate.exe" "$out/workmate-update.exe" "$out/workmate-release.exe"
   below "$out/workmate-admin.exe" 8000000
   grep -aqF "$mark" "$out/workmate.exe" || { echo "$out/workmate.exe does not name its workmate-admin.exe" >&2; exit 1; }
   no_lookup "$out/workmate.exe"
@@ -170,12 +191,15 @@ linux)
   mkdir -p "$out"
   pack_page
   drop_methods linux
-  CGO_ENABLED=0 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
-  CGO_ENABLED=0 GOARCH=arm64 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
+  if [ -z "$trial" ]; then
+    CGO_ENABLED=0 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
+    CGO_ENABLED=0 GOARCH=arm64 go build -overlay "$page/page.json" -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
+  fi
   go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer$name" -o "$out/workmate" ./cmd/workmate
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$trial" -o "$out/workmate-update" ./cmd/workmate-update
+  [ -z "$trial" ] || exit 0
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release
-  right_app "$out/workmate" "$out/workmate-release"
+  right_app "$out/workmate" "$out/workmate-update" "$out/workmate-release"
   no_lookup "$out/workmate"
   right_server "$out/workmate-server"
   right_server "$out/workmate-server-arm64"
