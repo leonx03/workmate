@@ -1981,7 +1981,87 @@ const opensGiven = async p => { await p.locator('#log > .turnline > button').fir
 const givenAll = more => d => { crew('s1', 's2', 's3')(d); withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; const of = id => d.state.sessions.find(s => s.id === id); of('s1').along = [{tool: 't1', reads: true}]; of('s3').along = [{tool: 't1'}, {tool: 't3'}]; more?.(d) };
 const FARLINE = [LINE[0], {...LINE[2], phone: true}, {id: 't5', name: 'Calendar', on: false, sure: true, seq: 5, stops: ['computer']}];
 const withLine = (tools = LINE) => d => { withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; d.toolLine = {tools}; Object.assign(d.state.sessions[0], {title: 'The order button', state: 'idle', prs: []}) };
+// Drives that run low. The phone may approve, and the window of an app with its server elsewhere may not.
+const GIB = 2 ** 30, LONGPC = 'the-computer-in-the-room-under-the-roof-with-a-name-that-goes-on-and-on';
+const drive = (name, free, level, on = ['settings', 'temp'], more) => ({name, free: free * GIB, total: 931.5 * GIB, ...(level && {level}), on: on.map(x => /^[a-z]+$/.test(x) ? {what: x} : {what: 'folder', folder: x}), ...more});
+const gettingFull = more => drive('C:', 24.3, 'getting', ['settings', 'temp', 'wsl', 'apart'], more), almostFull = more => drive('C:', 9.2, 'almost', ['settings', 'temp', 'wsl', 'apart'], more);
+const withDrives = (c1, c2, server) => d => { const [a, b] = d.state.computers; a.drives = c1; if (c2) Object.assign(b, {online: true, seen: undefined, drives: c2}); if (server) d.state.drives = server };
+const threeDrives = withDrives([gettingFull(), drive('D:', 410, '', [root])], [drive('/', 6.4, 'almost', ['settings', 'temp']), drive('/mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone', 21, 'getting', ['/mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone/projects/website'])]);
+const driveRow = p => p.locator('#list [data-k=drives]'), driveBox = p => p.getByRole('dialog', {name: /^(Drive .* is (getting|almost) full|\d+ drives run low)$/});
+const driveSays = async (p, ...want) => { await driveRow(p).waitFor(); const t = (await driveRow(p).innerText()).replace(/\s*\n\s*/g, ' | '); if (t !== want.join(' | ')) throw new Error(`the row says “${t}”, not “${want.join(' | ')}”`) };
+const noDriveRow = async p => { await p.locator('#list .fo').first().waitFor(); await p.waitForTimeout(1300); if (await driveRow(p).count()) throw new Error('there is a row about a drive') };
+const noDriveBox = async (p, when) => { await p.waitForTimeout(1300); if (await driveBox(p).count()) throw new Error('the dialog is open ' + when) }; // it looks each second
+const driveOpens = async p => { await driveRow(p).click(); await driveBox(p).waitFor(); await p.waitForTimeout(550) };
+const drivesNow = (p, list, at = 'c1') => p.evaluate(([list, at]) => { moves(() => on.drives({computer: at, drives: list})); window.stateNow = structuredClone(state) }, [list, at]); // also for a page that connects again
+// drivesAnswer is the server: it keeps what was closed and tells the pages, or answers with no.
+const drivesAnswer = (p, no) => p.evaluate(no => { const real = fetch; window.shutDrives = []; window.fetch = async (u, o) => {
+  if (u !== '/api/drives/close') return real(u, o);
+  const q = JSON.parse(o.body); window.shutDrives.push(Object.values(q).join(' ')); if (no) return new Response(no[1], {status: no[0]});
+  const now = structuredClone(q.computer ? state.computers.find(c => c.id === q.computer).drives : state.drives); now.find(x => x.name === q.drive).closed = true; on.drives({computer: q.computer, drives: now}); return new Response(null, {status: 204});
+} }, no);
+const drivesHeard = async (p, ...want) => { await calm(p); const got = await p.evaluate(() => window.shutDrives.join(', ')); if (got !== want.join(', ')) throw new Error(`the server heard “${got}”, not “${want.join(', ')}”`) };
+const shutsDrive = async p => { await p.waitForTimeout(550); await driveBox(p).getByRole('button', {name: 'Close', exact: true}).click(); await driveBox(p).waitFor({state: 'detached'}) };
+const DRIVETODO = ['Delete sessions that are done.', 'Clear temporary files with the tool of the system.', 'Workmate deletes nothing by itself.'], WSLROOM = 'Room that you make inside WSL counts only after you make the disk of WSL smaller.';
+const driveStates = {
+  'drive-getting': {both: true, data: withDrives([gettingFull()]), act: async p => { await driveSays(p, 'Drive C: is getting full', '24 GB free · desktop'); await noDriveBox(p, 'under the first limit') }},
+  'drive-getting-open': {both: true, data: withDrives([gettingFull()]), act: async (p, on) => {
+    await driveOpens(p); await says(p, 'dialog[open]', 'Drive C: is getting full', '24 GB of 931 GB is free on desktop.', 'On it: the disk of WSL, the settings of Workmate, sessions without a folder and the temporary folder.', ...DRIVETODO, WSLROOM); await driveBox(p).getByRole('button', {name: 'Archived sessions'}).click({trial: true}); if (await driveBox(p).evaluate(d => d.scrollTop)) throw new Error('the button is out of sight');
+    if (await driveBox(p).getByRole('button', {name: /^Hide/}).count() !== (on === 'phone' ? 1 : 0)) throw new Error('hiding is offered to who may not, or not to who may');
+  }},
+  'drive-hidden': {on: 'phone', data: withDrives([gettingFull()]), act: async p => {
+    await drivesAnswer(p); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p, 'c1 C: getting'); await noDriveRow(p);
+    await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await drivesNow(p, [gettingFull({closed: true})]); await noDriveRow(p);
+  }},
+  'drive-hide-fails': {on: 'phone', data: withDrives([gettingFull()]), act: async p => { await drivesAnswer(p, [500, 'the disk of the server is full']); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await p.getByRole('alert').getByText('Not hidden. The disk of the server is full.').waitFor() }},
+  'drive-hide-late': {on: 'phone', data: withDrives([gettingFull()]), act: async p => { await drivesAnswer(p, [409, 'no']); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await p.getByRole('alert').getByText('This changed meanwhile, so nothing was hidden.').waitFor() }},
+  'drive-almost': {both: true, data: withDrives([almostFull()]), act: async p => {
+    await driveBox(p).waitFor(); await says(p, 'dialog[open]', 'Drive C: is almost full', '9.2 GB of 931 GB is free on desktop.', ...DRIVETODO, WSLROOM); if (await driveBox(p).getByRole('button', {name: /^Hide/}).count()) throw new Error('an almost full drive can be hidden');
+  }},
+  'drive-almost-closed': {both: true, data: withDrives([almostFull({closed: true})]), act: async p => { await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop'); await noDriveBox(p, 'though it was closed') }},
+  'drive-almost-once': {act: async (p, on, another) => {
+    await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await drivesHeard(p, ...on === 'phone' ? ['c1 C: almost'] : []); await noDriveBox(p, 'once more'); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop');
+    await drivesNow(p, [gettingFull()]); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); // a new dip
+    if (on === 'window') { const q = await another(); await q.waitForFunction(() => online); await drivesNow(q, [almostFull()]); await noDriveBox(q, 'at each load of a device that may not close it'); await q.close() }
+  }},
+  'drive-almost-missed': {act: async (p, on) => { // a page that slept did not hear that there was room in between
+    for (const answer of [undefined, [204, null], [409, 'no']]) { // with the news of the closing, without it, and late
+      await drivesAnswer(p, answer); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await noDriveBox(p, 'right after it was closed'); await drivesNow(p, [almostFull()]);
+      if (on === 'window') return noDriveBox(p, 'again on a device that may not close it');
+      await driveBox(p).waitFor(); await drivesNow(p, [drive('C:', 36, '')]); await driveBox(p).waitFor({state: 'detached'});
+    }
+    await drivesNow(p, [almostFull()]); await driveBox(p).waitFor();
+  }},
+  'drive-almost-later': {act: async (p, on) => { // not in the way of what somebody does
+    await p.evaluate(() => { window.unseen = true; Object.defineProperty(document, 'hidden', {get: () => window.unseen, configurable: true}) }); await drivesNow(p, [almostFull()]); await noDriveBox(p, 'on a page that nobody sees');
+    await p.evaluate(() => { const d = document.createElement('dialog'); d.id = 'other'; document.body.append(d); d.showModal(); window.unseen = false }); await noDriveBox(p, 'over another dialog');
+    await p.clock.setFixedTime(NOW + 5000); await p.evaluate(() => { window.unseen = true; document.getElementById('other').remove(); const f = document.createElement('input'); f.id = 'field'; document.body.append(f); f.focus() }); await p.keyboard.type('some words');
+    await p.clock.setFixedTime(NOW + 20000); await p.evaluate(() => { window.unseen = false }); await noDriveBox(p, 'while somebody types');
+    await p.clock.setFixedTime(NOW + 40000); await driveBox(p).waitFor(); await p.evaluate(() => document.getElementById('field').remove());
+  }},
+  'drive-almost-elsewhere': {act: async p => { await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await drivesNow(p, [almostFull({closed: true})]); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop') }},
+  'drive-almost-over': {act: async p => { await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await drivesNow(p, [drive('C:', 36, '')]); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p); await noDriveRow(p) }},
+  'drive-almost-unkept': {on: 'phone', act: async (p, on, another) => {
+    await drivesAnswer(p, [500, 'the disk of the server is full']); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await drivesHeard(p, 'c1 C: almost'); await noDriveBox(p, 'though it was closed here');
+    if (await p.locator('#note').isVisible()) throw new Error('there is a bar at the top'); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop');
+    const q = await another(); await q.waitForFunction(() => online); await drivesNow(q, [almostFull()]); await noDriveBox(q, 'at the next load'); await q.close();
+  }},
+  'drive-alone': {on: 'window', data: onlyHere(withDrives([almostFull()])), act: async p => { await drivesAnswer(p); await driveBox(p).waitFor(); await says(p, 'dialog[open]', '9.2 GB of 931 GB is free.'); await shutsDrive(p); await drivesHeard(p, 'c1 C: almost'); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free') }},
+  'drive-several': {both: true, data: threeDrives, act: async p => { await shutsDrive(p); await driveSays(p, 'Drive /', 'almost full', '6.4 GB free · laptop, and 2 more') }},
+  'drive-several-open': {both: true, data: threeDrives, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '3 drives run low', 'Drive / is almost full', 'Drive C: is getting full', 'Drive /mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone is getting full') }},
+  'drive-several-end': {data: threeDrives, act: async p => { await driveBox(p).waitFor(); await driveBox(p).evaluate(d => { d.scrollTop = d.scrollHeight }) }},
+  'drive-server': {data: withDrives([drive('C:', 300, '')], null, [drive('/', 8, 'almost', ['server'])]), act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '8.0 GB of 931 GB is free on the server.', 'On it: the data of the server of Workmate.') }},
+  'drive-long': {both: true, data: d => { withDrives([gettingFull()])(d); d.state.computers[0].name = LONGPC }, act: p => says(p, '#list [data-k=drives]', 'the-computer-in-the-room-under-the-roof', '…')},
+  'drive-long-open': {data: d => { const at = '/mnt/' + 'x'.repeat(90); withDrives([], [drive(at, 9, 'almost', Array.from({length: 9}, (_, i) => at + '/project-' + i))])(d); d.state.computers[1].name = LONGPC }, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', LONGPC, '6 more folders') }},
+  'drive-hostile': {on: 'phone', data: d => { withDrives([drive('<img src=x onerror="document.title=1">\u202eC', 9, 'almost', ['<b>C:\\work</b>'])])(d); d.state.computers[0].name = '<i>desktop</i>' }, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '<img src=x onerror="document.title=1">U+202EC', '<b>C:\\work</b>', '<i>desktop</i>'); if (await p.locator('dialog img, dialog li b, #list [data-k=drives] :is(img, i)').count() || await p.title() === '1') throw new Error('a name became a part of the page') }},
+  'drive-off': {data: d => { withDrives([almostFull()])(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 9 * MIN}) }, act: async p => { await noDriveRow(p); await noDriveBox(p, 'for a computer that is off') }},
+  'drive-folded': {on: 'window', width: 1000, data: withDrives([almostFull({closed: true})]), act: async p => { await p.locator('#side.thin [data-k=drives]').click(); await driveBox(p).waitFor(); await shutsDrive(p) }},
+  'drive-archived': {data: withDrives([gettingFull()]), act: async p => { await driveOpens(p); await driveBox(p).getByRole('button', {name: 'Archived sessions'}).click(); await goes(p, 'archived', 'the button'); await driveBox(p).waitFor({state: 'detached'}) }},
+  'settings-drives': {at: 'settings', both: true, data: d => { withDrives([gettingFull({closed: true}), drive('D:', 410, '', [root])], [drive('/', 9.2, 'almost', ['settings'], {closed: true})], [drive('/', 52, '', ['server'])])(d); for (const c of d.state.computers) c.memory = {free: 9.5 * GIB, total: 32 * GIB, use: {s3: 0.6 * GIB}} }, act: async p => {
+    await says(p, 'main', 'Drives of desktop', '931 GB in all', '24 GB free', '410 GB free', 'Drives of laptop', 'almost full', 'Drives of the server'); await p.getByText('Memory of desktop').evaluate(e => e.scrollIntoView());
+  }},
+};
 const states = {
+  ...Object.fromEntries(Object.entries(driveStates).map(([k, s]) => [k, {...s.on !== 'phone' && {width: 1200}, ...s}])), // in a smaller window the first column is folded
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
   'admin-on-time': {at: 's/s2', data: admin({sessions: {s2: {until: NOW + HOUR}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until 13:00. Switch it off'}).waitFor(); await oneLine(p) }},
@@ -7273,7 +7353,7 @@ const states = {
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   // ---- Tools ----
   ...Object.fromEntries(Object.entries({
-    empty: ['settings', {tools: []}, async (p, on) => { await p.getByRole('button', {name: 'Open the tools'}).click(); await says(p, 'main', 'A tool gives your sessions access to something outside Workmate', 'No tools yet', 'A new tool is off everywhere', ...on === 'phone' ? ['You add tools, and give them more, in the Workmate window on a computer.'] : []); await toolKeys(p, on === 'phone' ? '' : 'Add a tool') }],
+    empty: ['settings', {tools: []}, async (p, on) => { await p.getByRole('button', {name: 'Open the tools'}).click(); await p.locator('main').getByText('No tools yet').waitFor(); await says(p, 'main', 'A tool gives your sessions access to something outside Workmate', 'No tools yet', 'A new tool is off everywhere', ...on === 'phone' ? ['You add tools, and give them more, in the Workmate window on a computer.'] : []); await toolKeys(p, on === 'phone' ? '' : 'Add a tool') }],
     filled: ['tools', {tools: TOOLS}, async p => says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Off. Look at what it can do, and choose where it is on.', 'The service has new or changed actions, and those are off.')],
     'signed-out': ['tools', {tools: [aTool('t1', 'Notes', {state: 'signed-out'}), TOOLS[1]]}, async (p, on) => says(p, 'main', 'Signed out. No session can use it until you sign in again.')],
     'signed-out-one': ['tool/t1', {tools: [aTool('t1', 'Notes', {state: 'signed-out'})]}, async (p, on) => { await says(p, 'main', 'Signed out', on === 'phone' ? 'From here you can only take something away.' : 'No session can use it until you sign in again.'); if (on === 'window') { await toolPress(p, 'Sign in again'); await toolSent(p, 'POST /app/tools/t1/sign') } }],
@@ -7785,6 +7865,15 @@ const states = {
   // How it ended.
   ...Object.fromEntries(Object.entries({done: [{end: 3, new: '7f3a9c21'}, 'revoked, and the service has it no more'], kept: [{end: 2}, 'still worked when Workmate looked'], unchecked: [{end: 4, card: 'pay'}, 'not checked: look at it at the service'], refused: [{end: 1, card: '', vault: ''}, 'none was made or changed'], failed: [{end: 10, why: 'the new key does not work'}, 'Try it at the service'], left: [{end: 8, left: true, name: 'workmate-7f3a9c21', why: 'the vault refuses'}, 'workmate-7f3a9c21'], stays: [{end: 11, why: 'the old key is still there'}, 'was not revoked'], nothing: [{end: 12, why: 'the vault refuses'}, 'nobody saw how it is'], begun: [{end: 5, why: 'the vault refuses'}, 'Workmate did nothing with it'], hand: [{end: 12, card: 'pay', step: 4, why: 'a person threw the new key away'}, 'Revoke it at the service yourself'], fails: [{end: 12, step: 8, why: 'the new key does not work'}, 'in the vault, but the service did not take it any more'], 'fails-early': [{end: 12, step: 7, why: 'the new key does not work'}, 'in the vault, but the service did not take it any more'], stays7: [{end: 12, card: 'pay', step: 7, why: 'it was stopped'}, 'in the vault, but nobody saw it work any more'], gone: [{end: 4, why: 'the service does not have the old key any more'}, 'and the service does not have the old one any more'],
     unread: [{end: 0, card: '', vault: '', left: true, unread: 'Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there, and do not remove one that something uses.'}, 'put that file aside']}).map(([k, [more, text]]) => ['keychange-over-' + k, {at: KEYPAGE, both: k === 'done' || k === 'failed', on: ['done', 'failed'].includes(k) ? undefined : 'phone', data: onKeys([keyIs('over', more)]), act: async p => { await onKey(text)(p); if (k === 'done') await p.getByText('What was cleared up, and what was not').click() }}])),
+  // A yes that waits is taken back on another device. What it was about looks different before the answer comes, and the page still says that the yes did not count.
+  'keychange-revoke-taken': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: theKeys[0]})]), act: async (p, on) => {
+    const no = 'the yes that was still waiting was taken back, so it did not count and nothing was done', now = {n: 5, state: 'over', end: 2, old: undefined};
+    await p.evaluate(no => { const real = window.fetch; window.keyNo = no; window.fetch = (url, o) => o?.method === 'POST' && /keychanges$/.test(url) ? new Promise(r => { window.keyAnswers = () => r(real(url, o)) }) : real(url, o) }, on === 'phone' ? '' : no);
+    await p.getByRole('checkbox').check(); await p.getByRole('button', {name: 'Revoke the old key'}).click(); await p.waitForFunction(() => window.keyAnswers);
+    await comesTo(p, {...now, ...(on === 'phone' && {problem: no})}); await p.getByText('in the vault, and it worked when Workmate tried it').waitFor();
+    await p.evaluate(() => window.keyAnswers()); await p.getByRole('alert').getByText('The yes that was still waiting was taken back').waitFor();
+    if (await p.getByRole('alert').count() !== 1) throw new Error('it says so twice');
+  }},
   'keychange-problem': {at: KEYPAGE, data: onKeys([keyIs('waits', {step: 1, ask: 7, why: 'the vault refuses', problem: 'an agent works directly on this computer now; wait until it is done, or stop it first'})]), act: onKey('An agent works directly on this computer now; wait until it is done')},
   // Who may not see it, and what goes from the page then.
   'keychange-barred': {at: KEYPAGE, on: 'phone', data: d => { d.keychanges = 'a computer that runs agents cannot see or do this; use a phone, or the Workmate window of the computer with the key change' }, act: onKey('A computer that runs agents cannot see or do this')},
@@ -8348,6 +8437,7 @@ function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, re
       if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible, #log > .passed:visible').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
+      if (/^tools?(\/|$)/.test(s.at || '')) await p.locator('main').getByText('Looking…', {exact: true}).waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p, on, async () => { const q = await context.newPage(); q.setDefaultTimeout(8000); q.on('pageerror', e => wrong.push([id, e.message])); await opens(q); return q }); // another page of the same browser
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

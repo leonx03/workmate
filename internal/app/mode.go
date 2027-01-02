@@ -160,7 +160,8 @@ func (a *App) letInto(w work, f *wire.Folder) bool {
 }
 
 // named says what counts for a command, directly on the computer, because of the
-// other linked folders that it names, and which of those ask. It only knows the
+// other linked folders that it names, and which of those ask. A place in a copy counts
+// by who may work at that place in the folder that was copied. It only knows the
 // paths that stand in the text, so this is no wall.
 func (a *App) named(w work, act agent.Action) (to string, folders []*wire.Folder) {
 	list := a.rules(w)
@@ -186,6 +187,15 @@ func (a *App) named(w work, act agent.Action) (to string, folders []*wire.Folder
 				return wire.No, []*wire.Folder{f}
 			case wire.Asks:
 				to, folders = wire.Asks, append(folders, f)
+			}
+		}
+		in, more := a.inTwins(w, rules, real)
+		if in == wire.No {
+			return in, more
+		}
+		for _, f := range more {
+			if to = wire.Asks; !slices.Contains(folders, f) {
+				folders = append(folders, f)
 			}
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -261,5 +263,43 @@ func TestASubagentKeepsNoList(t *testing.T) {
 		}
 	}); !slices.Equal(list, []string{"push 4", "keep_tasks 5"}) {
 		t.Errorf("carried out: %q", list)
+	}
+}
+
+// A session starts however much is closed: what does not fit on the command line goes in a file.
+func TestALongListOfClosedPlaces(t *testing.T) {
+	for _, n := range []int{1, 40, 80, 2000} {
+		j := Job{Account: Account{Kind: wire.Claude}, Rules: filepath.Join(t.TempDir(), "closed", "s.json")}
+		for i := range n {
+			at := fmt.Sprintf("/home/somebody/projects/work/clients/client number %d", i)
+			j.Hidden = append(j.Hidden, at, strings.Replace(at, "work", "work/.workmate/a session", 1))
+			j.Copies = append(j.Copies, strings.Replace(at, "work", "work/.workmate/*", 1))
+		}
+		all := claudeArgs(j)
+		at := slices.Index(all, "--settings") + 1
+		starts := func(args []string) {
+			t.Helper()
+			if err := exec.Command(os.Args[0], append([]string{"-test.run=^$", "--"}, args...)...).Run(); err != nil {
+				t.Errorf("%d closed places: it does not start: %v", n, err)
+			}
+		}
+		got := fitting(j, all)
+		starts(got)
+		if short := lineOf(all) <= mostLine; short != slices.Equal(got, all) {
+			t.Errorf("%d closed places, %d characters: in a file %v", n, lineOf(all), short)
+		} else if b, err := os.ReadFile(j.Rules); !short && (got[at] != j.Rules || string(b) != all[at]) || short && !os.IsNotExist(err) {
+			t.Errorf("%d closed places: the file says %q, %v", n, b, err)
+		}
+		if n > 40 {
+			continue // without a file that is too long
+		}
+		j.Rules = ""
+		got = fitting(j, all)
+		starts(got)
+		for _, h := range j.Hidden {
+			if !strings.Contains(got[at], "Read(/"+h+"/**)") || !strings.Contains(got[at], "Edit(/"+h+"/**)") {
+				t.Errorf("without a file it does not hear of %s", h)
+			}
+		}
 	}
 }
