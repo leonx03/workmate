@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -31,8 +33,9 @@ type drives struct {
 	levels  map[string]string // by the ID of a drive
 	told    []wire.Drive      // what the server knows
 
-	mu  sync.Mutex
-	now []wire.Drive
+	mu     sync.Mutex
+	now    []wire.Drive
+	looked bool // or nobody knows yet how full they are
 
 	// For tests; nil is the system.
 	of   func(path string) (store.Drive, error)
@@ -150,8 +153,62 @@ func (a *App) lookDrives() []wire.Drive {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.now = now
+	d.now, d.looked = now, true
 	return now
+}
+
+// waitForDrive lets a new session that another session started wait while a drive here is almost
+// full: it starts while nobody looks. It comes before the line for memory, so it holds up nobody
+// there, and no vault, key change or model of a private thread: see onTheWay. waited reports that
+// time went by. It fails if a person or the end of the app stops it, or if its model went off.
+func (a *App) waitForDrive(ctx context.Context, c wire.Command, account agent.Account) (waited bool, err error) {
+	if !c.Parent || a.hasBegun(c) {
+		return false, nil
+	}
+	look := func() (why string, ok bool) {
+		why, looked := a.almostFull()
+		return why, looked && why == ""
+	}
+	if _, ok := look(); !ok {
+		waited = true
+		a.works.resting(c.Session, true)
+		a.update.leave(c.Session)
+		err = a.waitUntil(ctx, c.Session, "wait for room on the drive", look)
+		a.update.enter(ctx, c.Session)
+	}
+	// Its model can be off by now, also if only an earlier message of this session waited. With this
+	// lock none goes off between that look and the moment that the session counts again.
+	a.runs.using.RLock()
+	defer a.runs.using.RUnlock()
+	a.works.resting(c.Session, false)
+	if err == nil {
+		err = a.answers(account)
+	}
+	return waited, err
+}
+
+// hasBegun reports whether a session has its copy, or a conversation. One in a folder without git
+// never has a copy.
+func (a *App) hasBegun(c wire.Command) bool {
+	w := a.works.get(c.Session)
+	return w.Dir != "" || w.Box != "" || len(w.Copies) > 0 || c.Dir != "" || c.Agent != "" || len(w.Told) > 0
+}
+
+// almostFull says which drive is, the one with the least room if there are more, or nothing. Looked
+// is whether anybody looked yet since the app began.
+func (a *App) almostFull() (why string, looked bool) {
+	a.drives.mu.Lock()
+	defer a.drives.mu.Unlock()
+	var low *wire.Drive
+	for i, x := range a.drives.now {
+		if x.Level == wire.AlmostFull && (low == nil || x.Free < low.Free) {
+			low = &a.drives.now[i]
+		}
+	}
+	if low != nil {
+		why = fmt.Sprintf("Drive %s is almost full: %s is free of %s. A new session that another session started waits for that.", low.Name, inGB(uint64(low.Free)), inGB(uint64(low.Total)))
+	}
+	return why, a.drives.looked
 }
 
 // tellDrives looks at the drives, and tells the server if that is news.

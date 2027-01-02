@@ -1879,6 +1879,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 			}
 			c.Text += s.mayGoOn(sum, ev)
 			if store.ForAgent(ev.Kind) {
+				c.Parent = sum.Parent != "" && ev.Pressed != wire.PressedTake // that lead a person started
 				c.Joins = l.hello.Joins && store.MayJoin(ev) && !store.IsCommand(c.Text)
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
 					c.Text = store.TwiceText + c.Text

@@ -493,3 +493,49 @@ func TestTheServerLooksAtItsOwnDrive(t *testing.T) {
 		t.Error("in an app it looks too, and the app does that already")
 	}
 }
+
+// A new session waits for room on a drive only if another session started it. So that is said
+// with each message, and only from what the server keeps itself.
+func TestAMessageSaysWhetherAnotherSessionStartedIt(t *testing.T) {
+	p := newTide(t)
+	boss := p.gives("", wire.Coordinator, "d")
+	lead, kid := p.gives(boss, wire.Lead, "d"), p.gives(boss, "", "d")
+	for _, id := range []string{boss, lead, kid} {
+		p.ends(id)
+	}
+	p.got()
+	hears := func(what string, want bool) {
+		t.Helper()
+		if list := p.got(); len(list) != 1 || list[0].Parent != want {
+			t.Errorf("%s: the app gets %+v", what, list)
+		}
+	}
+	says := func(id string) {
+		t.Helper()
+		if code, text := p.do("phone", "POST", "/api/sessions/"+id+"/messages", map[string]any{"text": "go on", "parent": "x", "Parent": true}); code != http.StatusNoContent {
+			t.Fatal(code, text)
+		}
+	}
+	says(boss)
+	hears("one of a person", false)
+	says(kid)
+	hears("one of another session", true)
+	p.s.deliverAgain(kid)
+	hears("the same once more", true)
+	p.happen(kid, wire.Event{Kind: wire.User, ID: "x", Parent: ""}, wire.Event{Kind: wire.Text, Text: "x", Parent: "task"})
+	says(kid)
+	hears("after words of its app", true)
+
+	// What a page says of it does not count.
+	code, text := p.do("phone", "POST", "/api/sessions", map[string]any{"computer": p.pc, "folder": "/w", "account": "d", "model": "m", "place": wire.Direct, "text": "hello", "parent": boss, "Parent": true})
+	if code != http.StatusOK {
+		t.Fatal(code, text)
+	}
+	hears("a new one of a person", false)
+
+	// A lead that a person lets take over keeps its place under the coordinator, and a person waits for it.
+	if code, text := p.do("phone", "POST", "/api/sessions/"+lead+"/takeover", wire.TakeOver{ID: store.NewID(), Account: "d", Model: "m"}); code != http.StatusOK {
+		t.Fatal(code, text)
+	}
+	hears("one that a person let take over", false)
+}

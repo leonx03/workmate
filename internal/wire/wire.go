@@ -1412,6 +1412,7 @@ type Command struct {
 	On      bool     `json:"on,omitempty"`     // of a message: a turn that was cut off or stopped for an update goes on with it
 	Apart   bool     `json:"apart,omitempty"`  // the session has no linked folder; Folder is then its own one, as Apart says
 	Joins   bool     `json:"joins,omitempty"`  // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
+	Parent  bool     `json:"parent,omitempty"` // of a message: another session started this one. Only the server knows that; an older one does not say it
 	Twice   bool     `json:"twice,omitempty"`  // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
 	About   int64    `json:"about,omitempty"`  // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
