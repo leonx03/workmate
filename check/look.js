@@ -885,6 +885,25 @@ const hub = (says, not = []) => async p => {
   for (const name of not) if (await part.getByRole('button', {name, exact: true}).count()) throw new Error('it has a button ' + name);
   await toGitHub(p);
 };
+const GOESTHERE = ['Agents may push there without asking: agents and personal', 'With auto mode agents also push there without a question: own-model', 'Merging into the main branch of example/a-repository-with-a-name-that-is-really-too-long-for-a-phone was approved for good before, and counts here from now on: agents'];
+const linksAgain = d => { about(itself)(d); shut(2)(d); d.again = [{folder: notes, says: GOESTHERE}] };
+const linkHeard = p => p.evaluate(() => { if (window.linkedAgain) return; window.linkedAgain = []; const real = fetch; window.fetch = async (url, o) => { if (/^\/app\/folder\/(change|link|publish)$/.test(url) && o?.method === 'POST') window.linkedAgain.push(o.body); return real(url, o) } });
+// againBox is that question after a press. After Escape nothing went, and the button has the focus.
+const againBox = async (p, b) => {
+  await linkHeard(p); await b.click(); const box = p.locator('dialog[open]'); await box.getByRole('heading', {name: 'Link notes to GitHub again?'}).waitFor();
+  for (const t of GOESTHERE) await box.getByText(t + '.', {exact: true}).waitFor();
+  return box;
+}, againNo = async (p, b) => {
+  const box = await againBox(p, b); await p.keyboard.press('Escape'); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100);
+  if (await p.evaluate(() => window.linkedAgain.length)) throw new Error('a no links it'); if (!await b.evaluate(e => e === document.activeElement)) throw new Error('the focus is not on the button');
+};
+const pushesToo = d => { shut(2)(d); d.again = [{folder: notes, says: GOESTHERE}] }, linkOne = p => p.getByRole('button', {name: 'Link example/webshop', exact: true});
+const linkAsks = async p => { await press('Link a repository')(p); await againBox(p, linkOne(p)) }, createAsks = then => async p => { await creates()(p); await then(p, ghStep(p).getByRole('button', {name: 'Create and send', exact: true})) };
+const againAsks = async p => {
+  await p.evaluate(() => { if (window.linkedAgain) return; window.linkedAgain = []; const real = fetch; window.fetch = async (url, o) => { if (url === '/app/folder/change' && o?.method === 'POST') window.linkedAgain.push(o.body); return real(url, o) } });
+  await p.getByRole('button', {name: 'Link again', exact: true}).click(); const box = p.locator('dialog[open]'); await box.getByRole('heading', {name: 'Link notes to GitHub again?'}).waitFor();
+  for (const t of GOESTHERE) await box.getByText(t + '.', {exact: true}).waitFor();
+};
 // What would go to GitHub from a folder without git, from an empty one, and from one with git.
 const owners = [{name: 'example'}, {name: 'an-organisation-with-a-name-that-is-really-too-long', org: true}], thing = (name, files, bytes, why, more) => ({name, files, bytes, ...(why && {why}), ...more});
 const plenty = {mark: 'files 1', name: 'notes', owners, things: [thing('.env', 1, 900, 'Looks like a sign-in or a key.', {off: true}), thing('.gitignore', 1, 40), thing('a-file-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on.md', 1, 2100), thing('empty', 0, 0, 'Empty, and git keeps no empty folder.', {dir: true, off: true, never: true}),
@@ -1783,6 +1802,10 @@ const FEWER = tableOf(ruleRow('direct', 'yes', 'no'), ruleRow('account', 'yes', 
 const WIDER = tableOf(ruleRow('direct', 'no', 'yes', up), ruleRow('others', 'yes', 'no', up), ruleRow('account', 'no', 'yes', {account: 'a2', ...up}), ruleRow('run', 'ask', 'yes', {account: 'a1', ...up}), ruleRow('net', 'yes', 'ask', {account: 'a1'}), ruleRow('auto', 'no', 'yes', {account: 'a1', ...up}), ruleRow('account', 'no', 'ask', {later: true, ...up}));
 const OPENED = [ruleRow('local', 'yes', 'no', up), ruleRow('push', 'no', 'ask', {account: 'a1', ...up})], GITHUB = 'GitHub | not linked, because work is not linked | linked, like museum. What is made here can go to GitHub, also what was made while it was closed, more';
 const PUSHES = tableOf(ruleRow('local', 'yes', 'no', up), ruleRow('always', 'no', 'yes', {allow: 'land example/webshop', ...up}), ruleRow('push', 'no', 'yes', {account: 'a1', ...up}), ruleRow('auto', 'yes', 'yes', {account: 'a1', covers: ['issues', 'pulls', 'comments', 'labels', 'people'], ...up}));
+const READS = tableOf(ruleRow('read', 'no', 'yes', {later: true, ...up})), keepsReads = async p => {
+  await intoMuseum()(p); await keepsIt(p); await cells(p, 'Accounts that come', 'Accounts that come later'); await cells(p, 'Read it', 'Read it from a folder around it | no | yes, more');
+  await reads(['A local model that is added later may read this folder without a question, from the folder around it.', 'A local model that works in a folder around it may read this one without a question, more'])(p); await mayPress(p, true, 'Move, and allow more');
+};
 const LOT = d => { for (let i = 1; i < 9; i++) for (const l of [d.app.accounts, d.state.computers[0].accounts]) if (!l.some(a => a.id === 'm' + i)) l.push({...clone(accounts[0]), id: 'm' + i, name: ['studio', 'a-name-of-an-account-that-is-really-too-long', 'spare', 'evening', 'school', 'reading', 'second', 'third'][i - 1]}) };
 const MANY = tableOf(ruleRow('local', 'yes', 'no', up), ruleRow('direct', 'no', 'yes', up), ...[...accounts.map(a => a.id), 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'].flatMap((account, i) => [ruleRow('account', i % 3 ? 'ask' : 'no', 'yes', {account, ...up}), ruleRow('run', 'ask', i % 2 ? 'yes' : 'no', {account, ...i % 2 && up}), ...i % 4 ? [] : [ruleRow('always', 'yes', 'yes', {account, allow: 'run a-long-command-without-a-place-to-break --with-more', place: 'no'})]]));
 const asNotes = d => { d.state.notes = [['instructions', 'work', ''], ['skill', 'work', 'write-a-letter'], ['memory', 'work/clients', 'prices-of-spring'], ['instructions', 'museum', ''], ['memory', 'museum', 'opening-hours'], ['instructions', 'work/clients/webshop', ''], ['skill', '', 'for-everybody']].map(([kind, folder, name], i) => ({n: i + 1, kind, folder, name, about: '', by: 'phone', at: NOW})) };
@@ -1827,7 +1850,10 @@ const moving = {
   'move-reads': {at: mv(shop), on: 'window', height: 1300, width: 1000, data: toMuseum({along: PLENTY, table: tableOf(ruleRow('read', 'no', 'yes', {account: 'a4', ...up}), ruleRow('repo', 'no', 'yes', {account: 'a4', repo: 'example/paintings', ...up}), ruleRow('begin', 'no', 'yes', {account: 'a4', text: 'A session can begin here now. Until now it could not, because of what is closed in the repositories that it gets a copy of.', ...up}), ruleRow('run', 'ask', 'ask', {account: 'a4', unknown: true, ...up}), ruleRow('net', 'ask', 'yes', {account: 'a4', sleeps: true}))}), act: async p => { await intoMuseum()(p); await reads(['A local model that works in a folder around it may read this one without a question, more', 'Sessions in it can use this repository: example/paintings, more', 'for a model of which the name is not known', 'It only counts once something else allows it too.'], ['undefined'])(p) }},
   'move-many': {at: mv(shop), on: 'window', both: true, width: 360, height: 6000, data: d => { toMuseum({along: PLENTY, table: MANY})(d); LOT(d) }, act: async p => { await intoMuseum()(p); await reads(['a-name-of-an-account-that-is-really-too-long'], ['undefined'])(p); const w = await p.locator('.then').evaluate(e => [e.scrollWidth, e.clientWidth]); if (w[0] > w[1]) throw new Error('the table is wider than the page: ' + w) }},
   // The other rules, and what those do not cover.
-  'move-keep': {at: mv(shop), on: 'window', both: true, height: 1200, width: 1000, data: toMuseum({along: PLENTY, table: WIDER}, {keeps: {along: PLENTY}}), act: async p => { await intoMuseum()(p); await keepsIt(p); await p.getByRole('button', {name: /^Keep what counts now/, pressed: true}).waitFor(); await reads(['All that counts now stays the same.', 'also what comes from the choice for this computer', 'An account that is added later is not in it, and goes by museum.'], ['more there than'])(p); await mayPress(p, true, 'Move') }},
+  'move-keep': {at: mv(shop), on: 'window', both: true, height: 1200, width: 1000, data: toMuseum({along: PLENTY, table: WIDER}, {keeps: {along: PLENTY}}), act: async p => { await intoMuseum()(p); await keepsIt(p); await p.getByRole('button', {name: /^Keep what counts now/, pressed: true}).waitFor(); await reads(['All that counts now stays the same.', 'also what comes from the choice for this computer', 'An account that is added later is not in it, and goes by museum.', 'A local model that is added later may read this folder without a question, from the folder around it.'], ['more there than'])(p); await mayPress(p, true, 'Move') }},
+  // An own model that comes later reads it from the folder around it: a row of the table, and a line under it.
+  'move-keep-reads': {at: mv(shop), on: 'window', both: true, height: 1200, width: 1000, data: toMuseum({along: PLENTY, table: WIDER}, {keeps: {along: PLENTY, table: READS}}), act: keepsReads},
+  'move-keep-reads-narrow': {at: mv(shop), on: 'window', width: 390, height: 2000, data: toMuseum({along: PLENTY, table: WIDER}, {keeps: {along: PLENTY, table: READS}}), act: keepsReads},
   'move-keep-repos': {at: mv(shop), on: 'window', height: 1200, width: 1000, data: toMuseum({along: PLENTY, table: WIDER}, {keeps: {along: PLENTY, table: tableOf(ruleRow('repo', 'no', 'yes', {account: 'a1', repo: 'example/paintings', ...up}))}}), act: async p => { await intoMuseum()(p); await keepsIt(p); await reads(['Sessions in it can use this repository: example/paintings, more'])(p); await mayPress(p, true, 'Move, and allow more') }},
   'move-keep-back': {at: mv(shop), on: 'window', data: toMuseum({along: {}, table: WIDER}, {keeps: {along: {}}}), act: async p => { await intoMuseum()(p); await keepsIt(p); await p.getByRole('button', {name: /^Follow museum/}).click(); await p.locator('.then').waitFor(); await intoIt(p).selectOption(notes); await p.waitForFunction(n => window.moved?.at(-1) === 'look follow ' + n, notes); await calm(p) }},
   // What every model gets to know there, who can go on, and who loses it.
@@ -6454,6 +6480,17 @@ const states = {
   'folder-github-elsewhere-unlinked': {at: at(notes), data: d => { about({git: true, elsewhere: 'git.example.com:example/web'})(d); shut(2)(d) }, act: hub(['Not linked to GitHub', 'Was linked to git.example.com:example/web.'])},
   'folder-github-unlinked': {both: true, at: at(notes), data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Nothing can be pushed from here, also not by an earlier yes.', 'Was linked to ' + LONG], ['Unlink'])(p); await stoppedOpen(p) }},
   'folder-github-again': {at: at(notes), on: 'window', data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Was linked to'])(p); await asked([], [['Link again', '/app/folder/change ' + JSON.stringify({folder: notes, account: '', what: 'local', to: 'no'})]])(p); await toGitHub(p) }},
+  // Who goes there without a question stands in a question of its own. Changed meanwhile, it asks once more.
+  'folder-github-again-pushes': {at: at(notes), on: 'window', both: true, data: linksAgain, act: againAsks},
+  'folder-github-again-pushes-narrow': {at: at(notes), on: 'window', both: true, width: 390, height: 844, data: linksAgain, act: againAsks},
+  'folder-github-again-pushes-wide': {at: at(notes), on: 'window', width: 1440, data: linksAgain, act: againAsks},
+  'folder-github-again-yes': {at: at(notes), on: 'window', data: linksAgain, act: async p => {
+    await againAsks(p); const box = p.locator('dialog[open]'), sent = () => p.evaluate(() => window.linkedAgain), yes = () => box.getByRole('button', {name: 'Link again', exact: true}).click();
+    await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); if ((await sent()).length) throw new Error('a no links it');
+    await againAsks(p); await p.evaluate(l => { window.againNow = l }, [{folder: notes, says: ['Agents may push there without asking: agents']}]); await yes();
+    await box.getByText('Agents may push there without asking: agents.', {exact: true}).waitFor(); if ((await sent()).length) throw new Error('it links what nobody saw'); await yes(); await box.waitFor({state: 'detached'}); await calm(p);
+    const is = (await sent()).join(); if (is !== JSON.stringify({folder: notes, account: '', what: 'local', to: 'no'})) throw new Error('sent: ' + is); await toGitHub(p);
+  }},
   'folder-github-all-unlinked': {at: at(shop), data: shut(1), act: hub(['Not linked to GitHub', 'Was linked to example/webshop, '], ['Link a repository'])},
   'folder-github-unlinked-empty': {at: at(notes), data: d => { about({git: false, empty: true})(d); shut(2)(d) }, act: hub(['Not linked to GitHub'], ['Link again'])},
   'folder-github-unlinked-holds': {at: at(notes), on: 'window', data: d => { about({git: false, holds: true})(d); shut(2)(d) }, act: async p => { await hub(['Not linked to GitHub'], ['Link a repository'])(p); await p.getByRole('button', {name: 'Link again'}).waitFor() }},
@@ -6474,6 +6511,16 @@ const states = {
   }},
   'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
   // Linking a folder that has git.
+  // A repository for an unlinked folder links that again, so the same question comes before it.
+  'folder-link-pushes': {at: at(notes), on: 'window', both: true, data: pushesToo, act: linkAsks},
+  'folder-link-pushes-narrow': {at: at(notes), on: 'window', both: true, width: 390, height: 844, data: pushesToo, act: linkAsks},
+  'folder-link-pushes-no': {at: at(notes), on: 'window', data: pushesToo, act: async p => {
+    await press('Link a repository')(p); await againNo(p, linkOne(p)); const box = await againBox(p, linkOne(p)); await box.getByRole('button', {name: 'Link again', exact: true}).click(); await p.waitForFunction(() => window.linkedAgain.length); await calm(p);
+    const is = await p.evaluate(() => window.linkedAgain.join()); if (is !== JSON.stringify({folder: notes, account: '', what: 'repo', to: 'yes', repo: 'example/webshop'})) throw new Error('sent: ' + is);
+  }},
+  'folder-link-pushes-git': {at: at(notes), on: 'window', data: d => { about(itself)(d); pushesToo(d); d.fit = 'linked' }, act: async p => { await press('Link another')(p); await againNo(p, linkOne(p)) }},
+  'folder-create-pushes': {at: at(notes), on: 'window', data: d => { about(itself)(d); pushesToo(d); d.goes = branch }, act: createAsks(againNo)},
+  'folder-github-again-no': {at: at(notes), on: 'window', data: linksAgain, act: p => againNo(p, p.getByRole('button', {name: 'Link again', exact: true}))},
   'folder-link-git': {at: at(notes), on: 'window', both: true, data: about({git: true}), act: async p => { await press('Link a repository')(p); await p.getByText('No file and no branch here changes').waitFor(); await toGitHub(p) }},
   'folder-link-other': {at: at(notes), on: 'window', both: true, data: d => { about({git: true})(d); d.fit = 'other' }, act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await p.getByText('example/webshop holds other work').waitFor(); await toGitHub(p) }},
   'folder-link-empty': {at: at(notes), on: 'window', data: wants(branch, {fit: 'empty'}), act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); await toGitHub(p) }},
@@ -6509,6 +6556,9 @@ const states = {
   'folder-send-broke': {at: at(notes), on: 'window', both: true, data: sendsNow('send', {problem: LONG + ' is made, but the work did not get there. GitHub takes no workflow files from this sign-in. Run gh auth refresh -s workflow on this computer once, and send it again.'}), act: hub(['Not linked yet', 'gh auth refresh -s workflow'], ['Link again', 'Create on GitHub', 'Unlink'])},
   'folder-send-later': {at: at(notes), data: d => { sendsNow('send')(d); delete d.app.sends }, act: hub(['Not linked yet', 'Nothing is lost here.'], ['Link again', 'Unlink'])},
   'folder-send-again': {at: at(notes), on: 'window', data: d => { sendsNow('send')(d); delete d.app.sends; d.goes = branch }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it sends what nobody saw'); await toGitHub(p) }},
+  'folder-send-again-pushes': {at: at(notes), on: 'window', both: true, data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = branch; d.again = [{folder: notes, says: GOESTHERE}] }, act: async p => {
+    const b = p.getByRole('button', {name: 'Send again', exact: true}); await againNo(p, b); await againBox(p, b);
+  }},
   'folder-send-again-seen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = branch }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
   // Who can see it changed since, so the person sees that first.
   'folder-send-again-public': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = {...branch, public: true} }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Everybody on the internet can see it').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it went without a look'); await toGitHub(p) }},
@@ -6592,6 +6642,8 @@ const states = {
   'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
   'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
   // Sessions without a folder lose their place with the switch, the mode, or a linked folder around them. Each counts once.
+  'stop-put-back-pushes': {at: 'settings', on: 'window', data: d => { d.setup[0].before = d.app.folders; d.again = [{folder: notes, says: [GOESTHERE[0]]}] }, act: stopping('Put back', `notes is linked to GitHub again. ${GOESTHERE[0]}.`, 'Changes of the setup')},
+  'stop-own-rules-pushes': {at: 'settings', on: 'window', data: d => { d.again = [{folder: notes, says: [GOESTHERE[0]]}] }, act: stopping('Remove own rules', `notes is linked to GitHub again. ${GOESTHERE[0]}.`)},
   'stop-put-back-bare': {at: 'settings', on: 'window', data: withBare(d => { d.setup[0].before = d.app.folders; d.setup[0].mode = 'auto' }), act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
   'stop-put-back-bare-one': {at: 'settings', on: 'window', data: withBare(d => { d.state.sessions.find(s => s.id === 'n2bbbbbb').account = 'a4'; Object.assign(d.setup[0], {before: d.app.folders, mode: 'auto', apart: ['a1']}) }), act: stopping('Put back', 'This stops 1 running session.', 'Changes of the setup')},
   'stop-put-back-bare-stays': {at: 'settings', on: 'window', data: withBare(d => { Object.assign(d.setup[0], {before: d.app.folders, mode: 'auto', apart: ['a1', 'a4']}) }), act: stopping('Put back', 'Put the setup back to how it was before this change?', 'Changes of the setup')},
@@ -8153,7 +8205,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools, toolCard, toolLine}) {
+function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, again = [], only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates, tools, toolCard, toolLine}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -8329,6 +8381,7 @@ function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, re
     }
     if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
+    if (/^\/app\/(folder\/change|setup\/restore)$/.test(at) && (opts?.method || 'GET') === 'GET') return answer(window.againNow || again); // who pushes once a folder is linked again
     if (at === '/app/deleted') return answer(deleted || []);
     if (at === '/app/folder') return tells(/unsent/.test(url)) || new Promise(() => {});
     if (/^\/(app\/folder|api\/folders)\/models$/.test(at)) { // which models may work in a folder; modelling says what goes wrong

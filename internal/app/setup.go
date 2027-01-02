@@ -193,6 +193,86 @@ func (a *App) describes(old, now []wire.Folder) []string {
 	return append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
 }
 
+// A relinked is a folder that is linked to GitHub again, with what goes there without a question.
+type relinked struct {
+	Folder string   `json:"folder"`
+	Says   []string `json:"says"`
+}
+
+// relinks gives the folders that are linked again. The words for it are for a person alone: they can
+// name what is in a folder that the account of a session may not see.
+func (a *App) relinks(old, now []wire.Folder) []rights.Again {
+	return rights.Relinked(a.moves.here(old), a.moves.here(now), slices.Sorted(maps.Keys(a.setting().Accounts)))
+}
+
+// relinked gives those of which there is something to say, before a person lets that happen.
+func (a *App) relinked(list []rights.Again) []relinked {
+	out := []relinked{}
+	for _, x := range list {
+		if says := x.Says(a.accountName); len(says) > 0 {
+			out = append(out, relinked{x.Folder, says})
+		}
+	}
+	return out
+}
+
+// LinksAgain gives that for a change by a person in the window, without doing it.
+func (a *App) LinksAgain(c wire.Change) ([]relinked, error) {
+	old, now, err := a.wouldBe(c)
+	if err != nil {
+		return nil, err
+	}
+	return a.relinked(a.relinks(old, now)), nil
+}
+
+// wouldBe gives the folders before and after such a change.
+func (a *App) wouldBe(c wire.Change) (old, now []wire.Folder, err error) {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	old = a.Config().Folders
+	if c.What == wire.Local && c.Repo != "" { // what links a folder for one repository
+		now, err = a.linkedFor(a.moves.ruled(old, c.Folder), c.Repo)
+		return old, now, err
+	}
+	changes, err := a.changesHere(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	now, _, _, err = a.planned(changes, true)
+	return old, now, err
+}
+
+// linkedFor gives the folders as openFor leaves them, also if the folder does not lead to that
+// repository yet: it can still have to be made.
+func (a *App) linkedFor(path, repo string) ([]wire.Folder, error) {
+	changes := a.linksFor(path)
+	if !rights.Held(rights.Outer(a.Config().Folders, path)) {
+		now, _, _, err := a.planned(changes, true)
+		return now, err
+	}
+	link := wire.Change{Folder: path, What: wire.Local, To: wire.No}
+	now, _, _, err := a.planned(slices.DeleteFunc(changes, func(c wire.Change) bool { return c == link }), true)
+	if err != nil {
+		return nil, err
+	}
+	if now, _, err = rights.Apply(now, link); err != nil {
+		return nil, err
+	}
+	return rights.OnlyTo(rights.Fill(now, a.setting()), path, repo), nil
+}
+
+// RestoreLinksAgain gives it for putting back an earlier setup.
+func (a *App) RestoreLinksAgain(at int64) ([]relinked, error) {
+	a.setup.Lock()
+	old := a.Config().Folders
+	next, _, err := a.earlier(at)
+	a.setup.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return a.relinked(a.relinks(old, next.Folders)), nil
+}
+
 // once remembers what a look at a folder found, for as long as one change takes.
 func once(look func(path string) bool) func(path string) bool {
 	found := map[string]bool{}
@@ -504,8 +584,20 @@ func (a *App) sendCuts(ctx context.Context) {
 func (a *App) Restore(at int64) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	if err := a.moves.waits(); err != nil { // an earlier setup only knows one of its names
+	next, text, err := a.earlier(at)
+	if err != nil {
 		return err
+	}
+	if err := a.mayLeave(next.Folders); err != nil {
+		return err
+	}
+	return a.put(a.Config().Name, "", next, text)
+}
+
+// earlier works that out, and what changes by it, without doing it. The caller holds a.setup.
+func (a *App) earlier(at int64) (next setup, text []string, err error) {
+	if err := a.moves.waits(); err != nil { // an earlier setup only knows one of its names
+		return next, nil, err
 	}
 	for _, c := range a.History(1000) {
 		if c.At != at {
@@ -514,7 +606,7 @@ func (a *App) Restore(at int64) error {
 		cfg := a.Config()
 		now, err := a.sinceThen(rights.Clone(c.Before), c.After)
 		if err != nil {
-			return err
+			return next, nil, err
 		}
 		if !c.Asking {
 			keepOut(now, cfg.Accounts)
@@ -527,11 +619,8 @@ func (a *App) Restore(at int64) error {
 			// A disk that is not connected is no reason to unlink.
 			return err != nil && !(notThere(f.Path) && rights.Find(cfg.Folders, f.Path) != nil)
 		})
-		if err := a.mayLeave(now); err != nil {
-			return err
-		}
-		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, both(c.Apart, cfg.apart()), now}
-		text := []string{}
+		s := a.setting()
+		next = setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, both(c.Apart, cfg.apart()), now}
 		if c.Mode == "" { // from before there was a setting, so that stays
 			next.Folders = rights.Keep(now, s)
 		} else if c.Mode != cfg.Mode || c.Chosen != cfg.Chosen || c.Direct != cfg.Direct {
@@ -543,9 +632,10 @@ func (a *App) Restore(at int64) error {
 			text = append(text, a.saysApart(cfg.Apart, next.Apart))
 		}
 		next.Folders = a.shutClones(cfg.Folders, stillOnly(cfg.Folders, rights.Fill(next.Folders, s), s), s)
-		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
+		text = append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...)
+		return next, text, nil
 	}
-	return errors.New("this change is not in the history")
+	return next, nil, errors.New("this change is not in the history")
 }
 
 // mayLeave refuses a new list of folders if a session that is at work would lose
@@ -1254,7 +1344,15 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(text) == 0 {
 		return "nothing would change: it is like that already", true
 	}
-	detail := strings.Join(text, "\n") + because(q.Reason)
+	// Who goes to GitHub then is for the person alone, and not in what the agent hears.
+	saw := a.relinks(a.Config().Folders, now)
+	shown := slices.Clone(text)
+	for _, x := range a.relinked(saw) {
+		for _, t := range x.Says {
+			shown = append(shown, x.Folder+": "+t)
+		}
+	}
+	detail := strings.Join(shown, "\n") + because(q.Reason)
 	if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
 		"The user did not approve this change. Do not propose it again unless they ask."); no != "" {
 		return no, false
@@ -1270,7 +1368,8 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(held) > 0 && !slices.Equal(text, again) {
 		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
-	if !slices.Equal(text, again) || more && !wider { // what gives more has a question of its own
+	further := !slices.EqualFunc(a.relinks(a.Config().Folders, now), saw, rights.Again.Within)
+	if !slices.Equal(text, again) || further || more && !wider { // what gives more has a question of its own
 		return "the setup changed in the meantime; look at it again", false
 	}
 	if err := a.mayLeave(now); err != nil {

@@ -514,9 +514,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && !set && (hub(to) || free && all && there != no)))
 		c.put(wire.Auto, reading+" "+r, yesNo(free && all))
 		c.put(wire.Repo+" "+r, naming, yesNo(all && there != no))
-		if c.put(wire.Push+" "+r, sending, to); goes && to != no && !set {
-			c.put(wire.Push+" "+r, sending, yes)
-		}
+		c.put(wire.Push+" "+r, sending, sendsBy(f, account, to, set))
 	}
 	// Before the first message the app makes the copies, and that can refuse the start: without any of
 	// them, and in the sandbox also if a folder in one is closed to the model. Directly on the computer
@@ -672,14 +670,7 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 	ids[comes] = true // it can be an own model
 
 	// What was approved for good about the main branch counts in every folder that can push.
-	lands := []string{}
-	for _, g := range d.now {
-		for _, k := range g.Always[""] {
-			if repo, ok := strings.CutPrefix(k, kinds.Land); ok && !holds(lands, repo) {
-				lands = append(lands, repo)
-			}
-		}
-	}
+	lands := landed(d.now)
 	repos := []string{}
 	for _, r := range slices.Concat(gives(d.old, from), gives(d.now, to)) {
 		if !holds(repos, r) {
