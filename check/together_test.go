@@ -54,6 +54,12 @@ func TestTogether(t *testing.T) {
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
+		// What looks at the programs for people never lets one of these through.
+		look := exec.Command("go", "run", "./internal/release/make", "fixed", filepath.Join(dir, "workmate"), filepath.Join(dir, "workmate-update"))
+		look.Dir = ".."
+		if out, err := look.CombinedOutput(); err == nil || !strings.Contains(string(out), " the key ") {
+			t.Errorf("a build for a test could go to people: %v\n%s", err, out)
+		}
 		return dir
 	}
 	first, second, mine := trial("2000.01.01"), trial("2000.01.03"), trial("")

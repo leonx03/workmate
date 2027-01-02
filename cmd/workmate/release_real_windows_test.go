@@ -164,6 +164,12 @@ func (c *computer) trial(t *testing.T, hub *madeup.GitHub, version string, keys 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	// What looks at the programs for people never lets one of these through.
+	look := exec.Command("go", "run", "./internal/release/make", "fixed", filepath.Join(dir, programFile), filepath.Join(dir, "workmate-update.exe"))
+	look.Dir = root
+	if out, err := look.CombinedOutput(); err == nil || !strings.Contains(string(out), " the key ") {
+		t.Errorf("a build for a test could go to people: %v\n%s", err, out)
+	}
 	return dir
 }
 
