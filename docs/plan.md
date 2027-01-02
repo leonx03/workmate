@@ -1099,7 +1099,7 @@ It works in a [private thread](#the-sandbox-of-a-private-thread) of its own, onl
 | The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
 | A local model that a person lets choose | The names of the keys, when each was made and last used, the name that the person gave, and what the session wrote |
 | Diagnostics | How many are not over |
-| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes. While a device has [notices](#a-notice-on-a-phone) on, it writes down the random number of each key change, when it began, and which notice was given |
+| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes. While a device has [notices](#a-notice-on-a-phone) on, it writes down the random number of each key change, when it began, and which notice was given. What the thread hears stands in its conversation, in fixed words, with an ID that is a [sum of that number](#changing-a-key) |
 | The push service of a browser that has notices on | That this server sent a notice, and when |
 | The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
 
@@ -1138,6 +1138,8 @@ It works in a [private thread](#the-sandbox-of-a-private-thread) of its own, onl
 **An update** waits as long as a keeper is there, also while that one waits for a person. It holds no agent for that, and says that it waits for a key change, but not how far that is.
 
 **What the thread hears** can come later. If the server cannot give it now, or the session went on for too long without a person, the app tries it again for a day. A question that was sent once keeps its number, so there are never more than two, also if the server started again.
+
+**The thread hears each thing once**: that it began, each question, and the end. If the answer of the server got lost, the app sends it again, and the server sees that the thread has it. It sees that in the conversation itself, so also after a start: the message has an ID that is a sum of the computer, the random number of the key change and what was told. So that is on the disk in the same write as the message, or neither is, and then it still comes. A message from before the server did this has no such ID.
 
 **If the app cannot write its file**, what a keeper said still counts: a person sees that it holds the only copy, and can answer. `late` says that it is not written down, and the app tries that again by itself. A note is written before the keeper does what is in it, or it does not do that, and a word of a person that cannot be written down is refused.
 
