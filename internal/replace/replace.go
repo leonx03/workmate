@@ -63,7 +63,7 @@ Give -app and -new, or -replace and -back, or all four. What you leave out stays
 it is. Without -server it asks the app itself, if that is its own server.
 
 A command is a program and its words. Words with spaces stand between quotes, and no
-shell reads them. For more than one command, give a script.
+shell reads them. For more than one command, give a script, with its full path.
 
 It ends with 0 if the new version is there, 1 if it was called off, 2 if it cannot
 begin, and 5 if the old version is back. The same is in replace.json in the settings.

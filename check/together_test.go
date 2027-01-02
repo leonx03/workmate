@@ -49,7 +49,7 @@ func TestTogether(t *testing.T) {
 	trial := func(version string) string {
 		t.Helper()
 		dir := filepath.Join(w.dir, "built-"+version)
-		c := exec.Command("sh", "check/build.sh", "linux", "trial", hub.Address(), github.Public())
+		c := exec.Command("sh", ours("build.sh"), "linux", "trial", hub.Address(), github.Public())
 		c.Dir, c.Env = "..", append(os.Environ(), "RELEASE="+version, "OUT="+dir)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)

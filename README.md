@@ -98,7 +98,7 @@ Do this in a window of your own on the computer with the app, never from a sessi
    ```
 
    To see later which version it is, set `WORKMATE_COMMIT` to the commit before the last line.
-3. **Write down how the old server comes back**, in a file `back.cmd` on Windows, or `back.sh` on Linux:
+3. **Write down how the old server comes back**, in a file `back.cmd` on Windows, or `back.sh` on Linux, beside the new app:
 
    ```
    docker tag workmate-server:before workmate-server
@@ -108,10 +108,10 @@ Do this in a window of your own on the computer with the app, never from a sessi
 4. **Start it.** On Windows, on one line:
 
    ```
-   workmate-update -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c back.cmd"
+   C:\New\workmate-update.exe -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c C:\New\back.cmd"
    ```
 
-   On Linux the same, with `-back "sh back.sh"` and the paths there. A path with spaces stands between quotes; inside a command use single ones.
+   On Linux the same, with `-back "sh /home/me/new/back.sh"` and the paths there. Always give the full path of a file of your own: by its name alone, another one with that name can start. A path with spaces stands between quotes; inside a command use single ones.
    - **Only the app:** leave out `-replace` and `-back`.
    - **Only the server:** leave out `-app` and `-new`.
    - **The app is its own server:** give only `-app` and `-new`.
@@ -127,7 +127,7 @@ The old app stays beside the new one as `workmate.exe.before` or `workmate.befor
 Let your own build script put each new version ready. Give the same words as above, with `-ready` at the end:
 
 ```
-workmate-update -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c back.cmd" -ready
+C:\New\workmate-update.exe -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c C:\New\back.cmd" -ready
 ```
 
 This replaces nothing yet. The window of Workmate on this computer then has a button **Update** under the list, with two choices:
@@ -151,7 +151,7 @@ You do nothing for it until the button **Update** is there. The app [looks at Gi
 By hand you give its `release.signed`, with the files of the release beside it, and no commands:
 
 ```
-workmate-update -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready
+C:\New\workmate-update.exe -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready
 ```
 
 If your server runs in Docker on the same computer, it is replaced together with the app. That works only for a server that `docker compose up` made from `compose.yaml` of Workmate, as [above](#with-a-server), and that Docker Compose would make the same way again now. So if you change `compose.yaml` or `.env`, first run `docker compose up -d` yourself. If something does not fit, nothing is put ready and it says what. The way with your own commands still works then. If the new version does not work, the old server comes back by itself, and it stays in Docker as `workmate-server:before`. The volume with your data is never touched.

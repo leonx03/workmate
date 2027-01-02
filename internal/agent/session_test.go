@@ -32,7 +32,7 @@ func asAgent() {
 	}
 	if dir := os.Getenv(triesIn); dir != "" {
 		for name, how := range ways {
-			c := exec.Command(os.Args[0], append([]string{"look", filepath.Join(dir, name)}, how...)...)
+			c := exec.Command(thisProgram(), append([]string{"look", filepath.Join(dir, name)}, how...)...)
 			if name != "as it is" {
 				c.Env = bare()
 			}
@@ -59,7 +59,7 @@ func bare() []string {
 
 // looks writes down whether a session started this program.
 func looks(file string, how []string) int {
-	c := exec.Command(os.Args[0], "look", file)
+	c := exec.Command(thisProgram(), "look", file)
 	c.Env = bare()
 	switch {
 	case slices.Contains(how, "through"):
@@ -125,10 +125,19 @@ func TestAPersonIsNoSession(t *testing.T) {
 		t.Skip("a session runs this test")
 	}
 	file := filepath.Join(t.TempDir(), "x")
-	if out, err := exec.Command(os.Args[0], "look", file).CombinedOutput(); err != nil {
+	if out, err := exec.Command(thisProgram(), "look", file).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	if got := found(t, file); got != "false" {
 		t.Error(got)
 	}
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }

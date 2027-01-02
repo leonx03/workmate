@@ -12,7 +12,7 @@ import (
 // that is where the mark of an agent stands. It counts and ends all the same.
 func TestAnAgentThatOnlyJustStarted(t *testing.T) {
 	for range 200 {
-		c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+		c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 		c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=deaf")
 		g := newGroup(c, "test")
 		if err := g.start(); err != nil {

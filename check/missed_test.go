@@ -21,7 +21,7 @@ func TestMissedQuestion(t *testing.T) {
 		t.Skip("Playwright is not installed")
 	}
 	folder, phone, _ := small(t, server.NobodyTimes{Wait: 20 * time.Second, Look: 200 * time.Millisecond})
-	c := exec.Command("node", "page.js", phone, "missed", "", "", folder)
+	c := exec.Command("node", ours("page.js"), phone, "missed", "", "", folder)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	said, err := c.CombinedOutput()
 	t.Logf("%s", said)

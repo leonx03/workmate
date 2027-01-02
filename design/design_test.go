@@ -5,6 +5,7 @@ package design
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"testing"
 )
@@ -32,7 +33,11 @@ func TestBrandbook(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if out, err := exec.Command(node, "check.mjs").CombinedOutput(); err != nil {
+	check, err := filepath.Abs("check.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, check).CombinedOutput(); err != nil {
 		t.Fatalf("the brandbook and the page are not the same any more:\n%s", out)
 	}
 }

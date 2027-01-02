@@ -279,7 +279,7 @@ func TestALongListOfClosedPlaces(t *testing.T) {
 		at := slices.Index(all, "--settings") + 1
 		starts := func(args []string) {
 			t.Helper()
-			if err := exec.Command(os.Args[0], append([]string{"-test.run=^$", "--"}, args...)...).Run(); err != nil {
+			if err := exec.Command(thisProgram(), append([]string{"-test.run=^$", "--"}, args...)...).Run(); err != nil {
 				t.Errorf("%d closed places: it does not start: %v", n, err)
 			}
 		}

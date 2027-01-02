@@ -504,7 +504,7 @@ func obey(r *run, s talk.Say) {
 func (w *world) start(env ...string) (*run, *bufio.Reader, *bytes.Buffer) {
 	w.t.Helper()
 	dir := w.t.TempDir()
-	r := &run{w: w, cmd: exec.Command(os.Args[0])}
+	r := &run{w: w, cmd: exec.Command(thisProgram())}
 	r.cmd.Dir = dir
 	r.cmd.Env = append([]string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root, "TMP=" + dir, "TEMP=" + dir, "TMPDIR=" + dir, "HOME=" + dir}, env...)
 	stderr := &bytes.Buffer{}
@@ -1935,7 +1935,7 @@ func TestItDoesNotStart(t *testing.T) {
 		"nothing to do":         func(c *exec.Cmd) { c.Stdin = nil },
 		"a stop as first ":      func(c *exec.Cmd) { c.Stdin = strings.NewReader(`{"do":"stop"}`) },
 	} {
-		c := exec.Command(os.Args[0])
+		c := exec.Command(thisProgram())
 		c.Env = []string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root}
 		c.Stdin = strings.NewReader("{}\n") // one that did start would refuse this
 		set(c)
@@ -2701,4 +2701,13 @@ func TestABusyServiceAtStep8(t *testing.T) {
 			r.send(talk.Order{Do: talk.Again, To: s.N})
 		}).end)
 	})
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }

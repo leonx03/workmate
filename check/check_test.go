@@ -1081,7 +1081,7 @@ func (w *world) page(id string, phone *tsnet.Server) {
 	asks, did := make(chan string), make(chan bool)
 	turns := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { asks <- r.URL.Path; <-did })
 	window := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { w.window.ServeHTTP(rw, r) })
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder, w.web, serve(turns))
+	c := exec.Command("node", ours("page.js"), serve(through(phone)), serve(window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder, w.web, serve(turns))
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	var out []byte
 	var err error
@@ -1108,4 +1108,14 @@ func (w *world) page(id string, phone *tsnet.Server) {
 	if err != nil {
 		w.t.Fatal("the page: ", err)
 	}
+}
+
+// ours is the full path of a file in this folder. By its name alone another one with the same
+// name could start; see TestWhatIsOursStartsByItsPath.
+func ours(name string) string {
+	path, err := filepath.Abs(name)
+	if err != nil {
+		panic(err)
+	}
+	return filepath.ToSlash(path) // sh on Windows needs it so
 }

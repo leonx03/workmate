@@ -51,7 +51,7 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := exec.Command(os.Args[0], "-test.run", "^TestWindowsHoldsTheLimit$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestWindowsHoldsTheLimit$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_GREEDY=1")
 	in, _ := c.StdinPipe()
 	out, _ := c.StdoutPipe()
@@ -79,7 +79,7 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 // What an agent starts at once is in its job too, also if this program is late to make that.
 // Codex and Claude Code from npm are scripts, that do nothing but start the real program.
 func TestWhatStartsAtOnceEndsToo(t *testing.T) {
-	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=parent")
 	g := newGroup(c, "")
 	if err := g.start(); err != nil {
@@ -131,7 +131,7 @@ func TestTheFirstMeasureHoldsWhenTheStackMoves(t *testing.T) {
 	}
 	try := func(look string, from, to int) {
 		for depth := from; depth < to; depth += 3 { // it went wrong at a few depths in a row
-			c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstMeasureHoldsWhenTheStackMoves$")
+			c := exec.Command(thisProgram(), "-test.run", "^TestTheFirstMeasureHoldsWhenTheStackMoves$")
 			c.Env = append(os.Environ(), "WORKMATE_TEST_LOOK="+look, "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
 			if out, err := c.CombinedOutput(); err != nil {
 				t.Errorf("%s at depth %d: %v\n%s", look, depth, err, out)

@@ -155,8 +155,12 @@ func (c *computer) trial(t *testing.T, hub *madeup.GitHub, version string, keys 
 		lines = append(lines, k.Public())
 	}
 	dir := t.TempDir()
-	cmd := exec.Command("sh", "check/build.sh", "windows", "trial", hub.Address(), strings.Join(lines, ","))
-	cmd.Dir, cmd.Env = filepath.Join("..", ".."), append(os.Environ(), "RELEASE="+version, "OUT="+filepath.ToSlash(dir))
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", filepath.ToSlash(filepath.Join(root, "check", "build.sh")), "windows", "trial", hub.Address(), strings.Join(lines, ","))
+	cmd.Dir, cmd.Env = root, append(os.Environ(), "RELEASE="+version, "OUT="+filepath.ToSlash(dir))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
