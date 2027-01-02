@@ -333,24 +333,25 @@ func TestWhoGoesThereFromElsewhere(t *testing.T) {
 	a.LinkFolder(clone)
 	a.LinkFolder(site)
 	mode(t, a, wire.ModeAsk)
-	w := work{Folder: other, Account: "o", Place: wire.Direct}
-	a.works.change("one", func(is *work) { *is = w })
 	yes := wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.Yes} // and nobody set there how it pushes
 	for _, x := range []struct {
 		name  string
+		who   string
 		rules []wire.Change
 		act   agent.Action
 		want  string
 	}{
-		{"by its name", []wire.Change{yes, {Folder: clone, Account: "o", What: wire.Who, To: wire.Yes}}, mergeBy(other, "me/shop"), mergesHere + "Home"},
-		{"from the clone, where another one stays unlinked", append(all(clone, "o"), yes, wire.Change{Folder: site, What: wire.Local, To: wire.Yes}), pushBy(other, clone, "feature"), pushesThere + "Home"},
+		{"by its name", "o", []wire.Change{yes, {Folder: clone, Account: "o", What: wire.Who, To: wire.Yes}}, mergeBy(other, "me/shop"), mergesHere + "Home"},
+		{"by its name, where nobody set that it asks for this model", "c", []wire.Change{{Folder: outer, Account: "c", Model: "big", What: wire.Who, To: wire.Asks}}, mergeBy(other, "me/shop"), mergesHere + "Claude and Home"},
+		{"from the clone, where another one stays unlinked", "o", append(all(clone, "o"), yes, wire.Change{Folder: site, What: wire.Local, To: wire.Yes}), pushBy(other, clone, "feature"), pushesThere + "Home"},
 	} {
 		if rights.Find(a.Config().Folders, clone) == nil { // it follows the one around it again
 			a.LinkFolder(clone)
 		}
-		let(t, a, append(all(other, "o"), x.rules...)...)
+		let(t, a, append(all(other, x.who), x.rules...)...)
 		let(t, a, wire.Change{Folder: outer, What: wire.Local, To: wire.Yes})
 		let(t, a, wire.Change{Folder: clone, What: wire.Local, To: wire.No})
+		a.works.change("one", func(is *work) { *is = work{Folder: other, Account: x.who, Real: "small", Place: wire.Direct} })
 		before := a.decide("one", x.act)
 		got, err := a.LinksAgain(wire.Change{Folder: outer, What: wire.Local, To: wire.No})
 		ok(t, err)

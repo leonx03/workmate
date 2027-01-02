@@ -90,7 +90,7 @@ func (x *Again) look(list, shut []wire.Folder, places []string, id string) {
 	for _, m := range modelsIn(id, all...) {
 		may := "" // models that may the same everywhere go the same ways
 		for _, f := range all {
-			may += Reach(f, id, m) + Level(f, id, m) + ","
+			may += Reach(f, id, m) + Level(f, id, m) + yesNo(SetToAsk(list, f, id, m)) + ","
 		}
 		if seen[may] {
 			continue
