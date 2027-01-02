@@ -1,6 +1,7 @@
 package filetest
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,7 +35,14 @@ func Folder() (dir string, done func() error, err error) {
 
 // fresh makes one that is in use until release is called.
 func fresh(in string) (dir string, release func(), err error) {
-	dir, err = os.MkdirTemp(in, folderName)
+	// Not MkdirTemp, whose number makes the name up to 10 longer: git on Windows stops at a path
+	// of 260, and some tests run their parts in a program with such a folder inside this one.
+	for range 100 {
+		dir = filepath.Join(in, folderName+strings.ToLower(rand.Text()[:4]))
+		if err = os.Mkdir(dir, 0o700); !errors.Is(err, os.ErrExist) {
+			break
+		}
+	}
 	if err != nil {
 		return "", nil, err
 	}

@@ -159,6 +159,19 @@ func TestAFolderInUseStaysUntilItsRunIsBrokenOff(t *testing.T) {
 	}
 }
 
+// In the tests of the app a folder can hold another one, with a repository deep in it. With names
+// that were 6 longer, git on Windows could no longer read its files: "Filename too long".
+func TestItsNameIsShort(t *testing.T) {
+	dir, release, err := fresh(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if name := filepath.Base(dir); len(name) > 11 {
+		t.Errorf("%s has %d characters, and may have 11", name, len(name))
+	}
+}
+
 func TestManyRunsSweepAtOnce(t *testing.T) {
 	in := t.TempDir()
 	var old []string
