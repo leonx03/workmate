@@ -57,9 +57,9 @@ func cloneIn(folder, repo string) string {
 
 // pushes gives what a session in a folder may do with a repository that it gets a copy of:
 // send it to GitHub, or no. That goes by the folder of the session, and by the one that the
-// repository is linked to, with its clone. Set is that somebody set there that it asks, and got
-// whether it gets a copy at all.
-func pushes(list []wire.Folder, path, account, model, repo string) (level string, set, got bool) {
+// repository is linked to, with its clone. Asks is that pushing asks there, also under auto mode,
+// and got whether it gets a copy at all.
+func pushes(list []wire.Folder, path, account, model, repo string) (level string, asks, got bool) {
 	f, from := Around(list, path), ReposFor(list, path, account, model)
 	if f == nil || from == nil || Reach(f, account, model) == wire.No {
 		return wire.No, false, false
@@ -81,7 +81,7 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 		r := Of(g, account)
 		level = Least(level, Least(r.Push, r.Write))
 	}
-	return level, CopySetToAsk(list, from.Path, clone, account), true
+	return level, CopyAsks(list, from.Path, clone, account), true
 }
 
 // CopyRules gives the folders whose rules about pushing count for a copy of a repository, wherever
@@ -95,17 +95,17 @@ func CopyRules(list []wire.Folder, linked, clone string) (out []*wire.Folder) {
 	return out
 }
 
-// CopySetToAsk is PushSetToAsk for those.
-func CopySetToAsk(list []wire.Folder, linked, clone, account string) bool {
-	return slices.ContainsFunc(CopyRules(list, linked, clone), func(f *wire.Folder) bool { return PushSetToAsk(list, f, account) })
+// CopyAsks is PushAsks for those.
+func CopyAsks(list []wire.Folder, linked, clone, account string) bool {
+	return slices.ContainsFunc(CopyRules(list, linked, clone), func(f *wire.Folder) bool { return PushAsks(list, f, account) })
 }
 
-// PushSetToAsk reports whether somebody set that pushing asks for an account in a folder, there or in
-// one around it. Pushing never gets more than changing files, so that counts too.
-func PushSetToAsk(list []wire.Folder, f *wire.Folder, account string) bool {
-	return slices.ContainsFunc([]string{wire.Push, wire.Write}, func(what string) bool {
-		return level(f, account, what) == wire.Asks && RuleOf(list, f, account, what) != nil
-	})
+// PushAsks reports whether pushing asks for an account in a folder, also for who goes on by itself
+// elsewhere. It does where pushing is on ask, by a rule or by the setting of the computer. Pushing never
+// gets more than changing files, so that counts too, where somebody set that it asks, there or in a
+// folder around it.
+func PushAsks(list []wire.Folder, f *wire.Folder, account string) bool {
+	return level(f, account, wire.Push) == wire.Asks || level(f, account, wire.Write) == wire.Asks && RuleOf(list, f, account, wire.Write) != nil
 }
 
 // MergeSays gives what the rules of a folder say about merging for an account: what they say about
@@ -115,7 +115,7 @@ func MergeSays(list []wire.Folder, f *wire.Folder, account string) string {
 	r := Of(f, account)
 	if Least(r.Write, wire.Yes) == wire.No {
 		return wire.No
-	} else if PushSetToAsk(list, f, account) {
+	} else if PushAsks(list, f, account) {
 		return Least(r.Push, wire.Asks)
 	}
 	return Least(r.Push, wire.Yes)
@@ -137,17 +137,13 @@ func CloneRules(list []wire.Folder, linked *wire.Folder, repo string) *wire.Fold
 }
 
 // CloneSays is MergeSays for the rules of that clone, where another folder is the one of the pull
-// request. It asks only where somebody set that.
+// request.
 func CloneSays(list []wire.Folder, linked *wire.Folder, repo, account string) string {
 	f := CloneRules(list, linked, repo)
 	if f == nil {
 		return wire.Yes
 	}
-	level := MergeSays(list, f, account)
-	if level == wire.Asks && !PushSetToAsk(list, f, account) {
-		return wire.Yes
-	}
-	return level
+	return MergeSays(list, f, account)
 }
 
 // NoMerge gives the folder with the rule by which an account never merges in a folder, or nothing if

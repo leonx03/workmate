@@ -416,7 +416,7 @@ const (
 	atHub    = "github"      // for auto mode; with a name of a repository behind it, in a copy of that one
 	reading  = "reads there" // at GitHub with a command directly on the computer, which pushing has no say in; with a name as above
 	naming   = "named"       // for a repository: a command directly on the computer can change issues and more there
-	sending  = "tool"        // the tool for pushing, which auto mode lets go on where nobody set that it asks
+	sending  = "tool"        // the tool for pushing, which auto mode lets go on, but not where pushing itself asks
 	ofCopy   = "copy"        // for a repository of which the session gets a copy
 	ofLinked = "linked"      // directly on the computer, in a session with copies: all of those are linked too
 	ofFolder = "folder"      // files of the folder itself, which come back from the sandbox if a session has no copies
@@ -500,7 +500,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	}
 	copies, copied, from := map[string]string{}, false, ReposFor(list, path, account, model) // what may go to GitHub from each
 	for _, r := range repos {
-		to, set, got := pushes(list, path, account, model, r)
+		to, asks, got := pushes(list, path, account, model, r)
 		r = strings.ToLower(r)
 		copies[r], copied = to, copied || got
 		c.put(wire.Repo+" "+r, "", yesNo(got))
@@ -511,10 +511,10 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		if !got {
 			there = push
 		}
-		c.put(wire.Auto, atHub+" "+r, yesNo(goes && !set && (hub(to) || free && all && there != no)))
+		c.put(wire.Auto, atHub+" "+r, yesNo(goes && !asks && (hub(to) || free && all && there != no)))
 		c.put(wire.Auto, reading+" "+r, yesNo(free && all))
 		c.put(wire.Repo+" "+r, naming, yesNo(all && there != no))
-		c.put(wire.Push+" "+r, sending, sendsBy(f, account, to, set))
+		c.put(wire.Push+" "+r, sending, sendsBy(f, account, to, asks))
 	}
 	// Before the first message the app makes the copies, and that can refuse the start: without any of
 	// them, and in the sandbox also if a folder in one is closed to the model. Directly on the computer

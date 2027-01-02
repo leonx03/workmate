@@ -63,7 +63,8 @@ func TestWhoPushesOnceLinkedAgain(t *testing.T) {
 		{"pushing asks", []wire.Change{rule(clone, "o", wire.Push, wire.Asks), rule(clone, "c", wire.Push, wire.Asks)}, nil},
 		{"pushing is never", slices.Concat(every, []wire.Change{rule(clone, "o", wire.Push, wire.No)}), nil},
 		{"changing files is never", slices.Concat(every, []wire.Change{rule(clone, "o", wire.Write, wire.No)}), nil},
-		{"only by auto mode beside it", slices.Concat([]wire.Change{rule(outer, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Who, wire.Yes)}, all(inner, "o")), []string{pushesAuto + "Home"}},
+		{"auto mode beside it, and nobody set how it pushes", slices.Concat([]wire.Change{rule(outer, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Who, wire.Yes)}, all(inner, "o")), nil},
+		{"auto mode beside it, and pushing is on yes where it is linked", slices.Concat([]wire.Change{rule(outer, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Who, wire.Yes), rule(outer, "o", wire.Push, wire.Yes)}, all(inner, "o")), []string{pushesThere + "Home"}},
 		{"auto mode, and asking was set where it is linked", slices.Concat([]wire.Change{rule(outer, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Who, wire.Yes), rule(outer, "o", wire.Push, wire.Asks)}, all(inner, "o")), nil},
 		{"auto mode, and asking was set in the clone", slices.Concat([]wire.Change{rule(outer, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Who, wire.Yes), rule(clone, "o", wire.Push, wire.Asks)}, all(inner, "o")), nil},
 		{"all on yes", every, []string{pushesThere + "Home"}},
@@ -72,7 +73,8 @@ func TestWhoPushesOnceLinkedAgain(t *testing.T) {
 		{"all on yes only in the clone", slices.Concat(all(clone, "o"), only(clone), []wire.Change{lands}), []string{pushesThere + "Home", mergesHere + "Home"}},
 		{"never in the clone", append(slices.Clone(every), lands, rule(clone, "o", wire.Who, wire.No)), []string{mergesHere + "Home"}}, // by the tool, from the folder around it
 		{"never anywhere", append(slices.Clone(every), lands, rule(outer, "o", wire.Who, wire.No), rule(inner, "o", wire.Who, wire.No), rule(clone, "o", wire.Who, wire.No)), nil},
-		{"all on yes only beside it, and a command names the repository", named, []string{pushesAuto + "Home", mergesHere + "Home"}},
+		{"all on yes only beside it, and a command names the repository", append(slices.Clone(named), rule(outer, "o", wire.Push, wire.Yes)), []string{pushesThere + "Home", mergesHere + "Home"}},
+		{"the same, and nobody set how it pushes", named, nil},
 		{"merging was approved for good, and pushing asks", append(slices.Clone(every), lands, rule(outer, "o", wire.Push, wire.Asks), rule(clone, "o", wire.Push, wire.Asks)), nil},
 	} {
 		forget(t, a)
@@ -333,7 +335,10 @@ func TestWhoGoesThereFromElsewhere(t *testing.T) {
 	a.LinkFolder(clone)
 	a.LinkFolder(site)
 	mode(t, a, wire.ModeAsk)
-	yes := wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.Yes} // and nobody set there how it pushes
+	yes := wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.Yes}
+	push := func(account string) wire.Change {
+		return wire.Change{Folder: outer, Account: account, What: wire.Push, To: wire.Yes}
+	}
 	for _, x := range []struct {
 		name  string
 		who   string
@@ -341,9 +346,9 @@ func TestWhoGoesThereFromElsewhere(t *testing.T) {
 		act   agent.Action
 		want  string
 	}{
-		{"by its name", "o", []wire.Change{yes, {Folder: clone, Account: "o", What: wire.Who, To: wire.Yes}}, mergeBy(other, "me/shop"), mergesHere + "Home"},
-		{"by its name, where nobody set that it asks for this model", "c", []wire.Change{{Folder: outer, Account: "c", Model: "big", What: wire.Who, To: wire.Asks}}, mergeBy(other, "me/shop"), mergesHere + "Claude and Home"},
-		{"from the clone, where another one stays unlinked", "o", append(all(clone, "o"), yes, wire.Change{Folder: site, What: wire.Local, To: wire.Yes}), pushBy(other, clone, "feature"), pushesThere + "Home"},
+		{"by its name", "o", []wire.Change{yes, push("o"), {Folder: clone, Account: "o", What: wire.Who, To: wire.Yes}}, mergeBy(other, "me/shop"), mergesHere + "Home"},
+		{"by its name, where nobody set that it asks for this model", "c", []wire.Change{push("c"), {Folder: outer, Account: "c", Model: "big", What: wire.Who, To: wire.Asks}}, mergeBy(other, "me/shop"), mergesHere + "Claude and Home"},
+		{"from the clone, where another one stays unlinked", "o", append(all(clone, "o"), yes, push("o"), wire.Change{Folder: outer, Account: "c", What: wire.Push, To: wire.Asks}, wire.Change{Folder: site, What: wire.Local, To: wire.Yes}), pushBy(other, clone, "feature"), pushesThere + "Home"},
 	} {
 		if rights.Find(a.Config().Folders, clone) == nil { // it follows the one around it again
 			a.LinkFolder(clone)
