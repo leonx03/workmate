@@ -6274,14 +6274,16 @@ function linksAt(x, f, change, is, from, up) {
 // without a question. againSays puts that in a question that is there anyway.
 const goesAgain = (path, q) => call('GET', path + '?' + new URLSearchParams(q)), againSays = list => list.map(x => `\n\n${base(x.folder)} is linked to GitHub again. ${x.says.map(t => honestly(t) + '.').join(' ')}`).join('');
 // linkAgain asks only where somebody does, and once more if that changed while the question stood there.
-const linkAgain = (path, go) => e => { const b = e.currentTarget; return attempt(async () => {
+// What links a folder can be another change than its own button, such as a repository for it.
+const agreesAgain = async (path, q) => {
   for (let seen = '[]';;) {
-    const list = await goesAgain('/app/folder/change', {folder: path, what: 'local', to: 'no'}), now = JSON.stringify(list); if (!list.length || now === seen) break;
-    if (!await agreed(`Link ${base(path)} to GitHub again?`, ['Work from here can go to GitHub then.', ...list.flatMap(x => x.says).map(t => honestly(t) + '.')], 'Link again')) return;
+    const list = await goesAgain('/app/folder/change', {folder: path, what: 'local', to: 'no', ...q}), now = JSON.stringify(list); if (!list.length || now === seen) return true;
+    if (!await agreed(`Link ${andAll(list.map(x => base(x.folder)))} to GitHub again?`, ['Work from here can go to GitHub then.', ...list.flatMap(x => x.says.map(t => (list.length > 1 ? base(x.folder) + ': ' : '') + honestly(t) + '.'))], 'Link again')) return false;
     seen = now;
   }
-  await go({currentTarget: b});
-}, b) };
+};
+// After a no the button has the focus, once it can be pressed again.
+const linkAgain = (path, go, q) => e => { const b = e.currentTarget; let no = false; return attempt(async () => { no = !await agreesAgain(path, q); if (!no) await go({currentTarget: b}) }, b).then(() => no && b.focus({preventScroll: true})) };
 // The step that asks before a folder, or one of its repositories, is unlinked. It
 // shows first what is not on GitHub yet, and needs no connection for that.
 let unlinking = null; // {key, at, path, look, repo, names, only, got}
@@ -6340,12 +6342,15 @@ function lookGoes(m) {
   call('GET', goesAt(m.path, m.into)).then(got => showGoes(m, got), e => { m.problem = e.message }).then(() => { if (creating === m && setting()) again() });
 }
 async function sendAgain(path, repo, b) {
+  let no = false;
   await attempt(async () => {
     const got = await call('GET', goesAt(path, repo));
     // Only if it is what the person saw a moment ago, and for the same people. Else they see it first.
     if (app.sends?.[path]?.mark !== got.mark || !!app.sends[path].public !== !!got.public || got.problem || got.secrets?.length) return startCreate(path, repo, got);
+    if (no = !await agreesAgain(path, {repo})) return;
     await call('POST', '/app/folder/publish', {path, into: repo, mark: got.mark, public: !!got.public}); await askApp(); redraw();
   }, b);
+  if (no) b.focus({preventScroll: true});
 }
 // watchSend follows it until it is done, also after the page of the folder was left.
 const watching = new Set; // by folder, as two can be on their way
@@ -6391,12 +6396,13 @@ function createStep() {
   const shown = t => things.every(u => u === t || !u.dir || !t.name.startsWith(u.name + '/') || ticked(u)), take = () => things.filter(t => shown(t) && ticked(t));
   const fit = () => fitName(m), fields = repoFields(m, got.owners, () => sum());
   const says = el('div', {'aria-live': 'polite'}), total = el('div', {'aria-live': 'polite'}), said = el('div', {class: 'bad halt', role: 'alert', hidden: !m.said}, sentence(m.said));
+  let no = false; // somebody goes there without a question, and the person does not want that
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
-    m.said = '';
+    m.said = ''; no = !m.agreed && !await agreesAgain(m.path, {repo: into || m.owner + '/' + fit()}); if (no) return;
     try { await call('POST', '/app/folder/publish', {path: m.path, mark: got.mark, take: take().map(t => t.name), anyway: !!m.anyway, ...(into ? {into, public: !!got.public} : {owner: m.owner, name: fit(), public: m.open})}) }
     catch (e) { m.said = e.message; if (/^something changed/.test(m.said)) lookGoes(m); return creating === m && redraw() }
     m.sent = true; await askApp(); redraw();
-  }, send).then(sum)});
+  }, send).then(sum).then(() => no && send.focus({preventScroll: true}))});
   const row = t => {
     const tick = el('input', {type: 'checkbox', disabled: !!t.never, onchange: () => { m.chose.set(t.name, tick.checked); sum() }}); tick.checked = ticked(t);
     const li = el('li', {}, el('label', {class: 'tick'}, tick, el('span', {}, t.name + (t.dir ? '/' : ''), t.why ? dim(t.why) : '', t.rest ? dim(`${many(t.rest, 'thing')} in it ${t.rest === 1 ? 'stays' : 'stay'} here, also with a tick: links, what looks like a key, or what is too large.`) : ''), el('span', {}, [t.dir && t.files && amount(t.files), t.files && sizeOf(t.bytes || 0)].filter(Boolean).join(' · '))));
@@ -6447,11 +6453,11 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
   const mine = choosing;
   const goes = name => e => attempt(async () => {
     const {fit} = await call('POST', '/app/folder/link', {path: f.path, repo: name});
-    if (fit === 'empty') return startCreate(f.path, name);
+    if (fit === 'empty') { startCreate(f.path, name); creating.agreed = true; return }
     if (fit === 'other') { mine.other = name; return redraw() }
     choosing = null; nowLinked = {path: f.path, text: 'Linked. No file here changed.', at: Date.now()}; known.clear(); await askApp(); redraw();
   }, e.currentTarget);
-  const add = name => git ? goes(name) : e => { choosing = null; change(f.path, '', 'repo', 'yes', {repo: name})(e) }, link = name => el('button', {class: 'b', onclick: add(name), 'aria-label': 'Link ' + name}, 'Link');
+  const add = name => git ? linkAgain(f.path, goes(name), {repo: name}) : linkAgain(f.path, e => { choosing = null; return change(f.path, '', 'repo', 'yes', {repo: name})(e) }, {what: 'repo', to: 'yes', repo: name}), link = name => el('button', {class: 'b', onclick: add(name), 'aria-label': 'Link ' + name}, 'Link');
   // Its clone can be there from before, unlinked by itself. Linking takes that off.
   const shutHere = name => !git && app.folders.some(y => y.local && plain(y.path) === plain(join(f.path, name.slice(name.indexOf('/') + 1)))) ? el('div', {class: 'dim sm'}, 'Its folder here was unlinked by itself. This links that again too.') : '';
   const found = repoList(mine, () => mine.list.filter(r => !f.repos?.some(x => x.toLowerCase() === r.name.toLowerCase())),

@@ -887,6 +887,18 @@ const hub = (says, not = []) => async p => {
 };
 const GOESTHERE = ['Agents may push there without asking: agents and personal', 'With auto mode agents also push there without a question: own-model', 'Merging into the main branch of example/a-repository-with-a-name-that-is-really-too-long-for-a-phone was approved for good before, and counts here from now on: agents'];
 const linksAgain = d => { about(itself)(d); shut(2)(d); d.again = [{folder: notes, says: GOESTHERE}] };
+const linkHeard = p => p.evaluate(() => { if (window.linkedAgain) return; window.linkedAgain = []; const real = fetch; window.fetch = async (url, o) => { if (/^\/app\/folder\/(change|link|publish)$/.test(url) && o?.method === 'POST') window.linkedAgain.push(o.body); return real(url, o) } });
+// againBox is that question after a press. After Escape nothing went, and the button has the focus.
+const againBox = async (p, b) => {
+  await linkHeard(p); await b.click(); const box = p.locator('dialog[open]'); await box.getByRole('heading', {name: 'Link notes to GitHub again?'}).waitFor();
+  for (const t of GOESTHERE) await box.getByText(t + '.', {exact: true}).waitFor();
+  return box;
+}, againNo = async (p, b) => {
+  const box = await againBox(p, b); await p.keyboard.press('Escape'); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100);
+  if (await p.evaluate(() => window.linkedAgain.length)) throw new Error('a no links it'); if (!await b.evaluate(e => e === document.activeElement)) throw new Error('the focus is not on the button');
+};
+const pushesToo = d => { shut(2)(d); d.again = [{folder: notes, says: GOESTHERE}] }, linkOne = p => p.getByRole('button', {name: 'Link example/webshop', exact: true});
+const linkAsks = async p => { await press('Link a repository')(p); await againBox(p, linkOne(p)) }, createAsks = then => async p => { await creates()(p); await then(p, ghStep(p).getByRole('button', {name: 'Create and send', exact: true})) };
 const againAsks = async p => {
   await p.evaluate(() => { if (window.linkedAgain) return; window.linkedAgain = []; const real = fetch; window.fetch = async (url, o) => { if (url === '/app/folder/change' && o?.method === 'POST') window.linkedAgain.push(o.body); return real(url, o) } });
   await p.getByRole('button', {name: 'Link again', exact: true}).click(); const box = p.locator('dialog[open]'); await box.getByRole('heading', {name: 'Link notes to GitHub again?'}).waitFor();
@@ -6499,6 +6511,16 @@ const states = {
   }},
   'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
   // Linking a folder that has git.
+  // A repository for an unlinked folder links that again, so the same question comes before it.
+  'folder-link-pushes': {at: at(notes), on: 'window', both: true, data: pushesToo, act: linkAsks},
+  'folder-link-pushes-narrow': {at: at(notes), on: 'window', both: true, width: 390, height: 844, data: pushesToo, act: linkAsks},
+  'folder-link-pushes-no': {at: at(notes), on: 'window', data: pushesToo, act: async p => {
+    await press('Link a repository')(p); await againNo(p, linkOne(p)); const box = await againBox(p, linkOne(p)); await box.getByRole('button', {name: 'Link again', exact: true}).click(); await p.waitForFunction(() => window.linkedAgain.length); await calm(p);
+    const is = await p.evaluate(() => window.linkedAgain.join()); if (is !== JSON.stringify({folder: notes, account: '', what: 'repo', to: 'yes', repo: 'example/webshop'})) throw new Error('sent: ' + is);
+  }},
+  'folder-link-pushes-git': {at: at(notes), on: 'window', data: d => { about(itself)(d); pushesToo(d); d.fit = 'linked' }, act: async p => { await press('Link another')(p); await againNo(p, linkOne(p)) }},
+  'folder-create-pushes': {at: at(notes), on: 'window', data: d => { about(itself)(d); pushesToo(d); d.goes = branch }, act: createAsks(againNo)},
+  'folder-github-again-no': {at: at(notes), on: 'window', data: linksAgain, act: p => againNo(p, p.getByRole('button', {name: 'Link again', exact: true}))},
   'folder-link-git': {at: at(notes), on: 'window', both: true, data: about({git: true}), act: async p => { await press('Link a repository')(p); await p.getByText('No file and no branch here changes').waitFor(); await toGitHub(p) }},
   'folder-link-other': {at: at(notes), on: 'window', both: true, data: d => { about({git: true})(d); d.fit = 'other' }, act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await p.getByText('example/webshop holds other work').waitFor(); await toGitHub(p) }},
   'folder-link-empty': {at: at(notes), on: 'window', data: wants(branch, {fit: 'empty'}), act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); await toGitHub(p) }},

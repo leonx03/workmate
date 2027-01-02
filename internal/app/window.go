@@ -543,7 +543,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/folder/change", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		list, err := a.LinksAgain(wire.Change{Folder: q.Get("folder"), What: q.Get("what"), To: q.Get("to")})
+		list, err := a.LinksAgain(wire.Change{Folder: q.Get("folder"), What: q.Get("what"), To: q.Get("to"), Repo: q.Get("repo")})
 		again(w, list, err)
 	})
 	mux.HandleFunc("GET /app/setup/restore", func(w http.ResponseWriter, r *http.Request) {

@@ -191,8 +191,7 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 // describes says in words what changes. A folder that gets another name is in it once.
 func (a *App) describes(old, now []wire.Folder) []string {
 	old, now = a.moves.here(old), a.moves.here(now)
-	text := append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
-	return append(text, inWords(a.relinked(old, now))...)
+	return append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
 }
 
 // A relinked is a folder that is linked to GitHub again, with what goes there without a question.
@@ -201,13 +200,16 @@ type relinked struct {
 	Says   []string `json:"says"`
 }
 
+// relinks gives the folders that are linked again. The words for it are for a person alone: they can
+// name what is in a folder that the account of a session may not see.
+func (a *App) relinks(old, now []wire.Folder, inside func(path string) (is, known bool)) []rights.Again {
+	return rights.Relinked(a.moves.here(old), a.moves.here(now), slices.Sorted(maps.Keys(a.setting().Accounts)), inside)
+}
+
 // relinked gives those of which there is something to say, before a person lets that happen.
-func (a *App) relinked(old, now []wire.Folder) []relinked {
+func (a *App) relinked(list []rights.Again) []relinked {
 	out := []relinked{}
-	ctx, cancel := context.WithTimeout(context.Background(), aboutTime) // a disk can be slow, and a person waits
-	defer cancel()
-	inside := func(path string) bool { return git.Inside(ctx, path) }
-	for _, x := range rights.Relinked(old, now, slices.Sorted(maps.Keys(a.setting().Accounts)), inside) {
+	for _, x := range list {
 		if says := x.Says(a.accountName); len(says) > 0 {
 			out = append(out, relinked{x.Folder, says})
 		}
@@ -215,39 +217,64 @@ func (a *App) relinked(old, now []wire.Folder) []relinked {
 	return out
 }
 
-func inWords(list []relinked) (out []string) {
-	for _, x := range list {
-		for _, t := range x.Says {
-			out = append(out, x.Folder+": "+t)
+// insideGit says of a folder whether it is a repository or in one, and whether git told that in time.
+// It asks once for each folder, and for all of them no longer than a person waits.
+func insideGit() func(path string) (is, known bool) {
+	type answer struct{ is, known bool }
+	found, left := map[string]answer{}, aboutTime // a disk can be slow
+	return func(path string) (bool, bool) {
+		x, asked := found[path]
+		if !asked {
+			began := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), left)
+			defer cancel()
+			x.is = git.Inside(ctx, path)
+			x.known = x.is || ctx.Err() == nil
+			left -= time.Since(began)
+			found[path] = x
 		}
+		return x.is, x.known
 	}
-	return out
 }
 
 // LinksAgain gives that for a change by a person in the window, without doing it.
 func (a *App) LinksAgain(c wire.Change) ([]relinked, error) {
+	old, now, err := a.wouldBe(c)
+	if err != nil {
+		return nil, err
+	}
+	return a.relinked(a.relinks(old, now, insideGit())), nil // without the lock, as git can be slow
+}
+
+// wouldBe gives the folders before and after such a change.
+func (a *App) wouldBe(c wire.Change) (old, now []wire.Folder, err error) {
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	only := ""
+	if c.What == wire.Local { // for one repository, as openFor has it
+		only, c.Repo = c.Repo, ""
+	}
 	changes, err := a.changesHere(c)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	now, _, _, err := a.planned(changes, true)
-	if err != nil {
-		return nil, err
+	now, _, _, err = a.planned(changes, true)
+	if err == nil && only != "" && rights.Held(rights.Outer(now, c.Folder)) {
+		now = rights.OnlyTo(now, c.Folder, only)
 	}
-	return a.relinked(a.moves.here(a.Config().Folders), a.moves.here(now)), nil
+	return a.Config().Folders, now, err
 }
 
 // RestoreLinksAgain gives it for putting back an earlier setup.
 func (a *App) RestoreLinksAgain(at int64) ([]relinked, error) {
 	a.setup.Lock()
-	defer a.setup.Unlock()
+	old := a.Config().Folders
 	next, _, err := a.earlier(at)
+	a.setup.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return a.relinked(a.Config().Folders, next.Folders), nil
+	return a.relinked(a.relinks(old, next.Folders, insideGit())), nil
 }
 
 // once remembers what a look at a folder found, for as long as one change takes.
@@ -610,7 +637,7 @@ func (a *App) earlier(at int64) (next setup, text []string, err error) {
 		}
 		next.Folders = a.shutClones(cfg.Folders, stillOnly(cfg.Folders, rights.Fill(next.Folders, s), s), s)
 		text = append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...)
-		return next, append(text, inWords(a.relinked(cfg.Folders, next.Folders))...), nil
+		return next, text, nil
 	}
 	return next, nil, errors.New("this change is not in the history")
 }
@@ -1321,7 +1348,16 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(text) == 0 {
 		return "nothing would change: it is like that already", true
 	}
-	detail := strings.Join(text, "\n") + because(q.Reason)
+	// Who goes to GitHub then is for the person alone, and not in what the agent hears.
+	inside := insideGit()
+	saw := a.relinks(a.Config().Folders, now, inside)
+	shown := slices.Clone(text)
+	for _, x := range a.relinked(saw) {
+		for _, t := range x.Says {
+			shown = append(shown, x.Folder+": "+t)
+		}
+	}
+	detail := strings.Join(shown, "\n") + because(q.Reason)
 	if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
 		"The user did not approve this change. Do not propose it again unless they ask."); no != "" {
 		return no, false
@@ -1337,7 +1373,8 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(held) > 0 && !slices.Equal(text, again) {
 		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
-	if !slices.Equal(text, again) || more && !wider { // what gives more has a question of its own
+	further := !slices.EqualFunc(a.relinks(a.Config().Folders, now, inside), saw, rights.Again.Within)
+	if !slices.Equal(text, again) || further || more && !wider { // what gives more has a question of its own
 		return "the setup changed in the meantime; look at it again", false
 	}
 	if err := a.mayLeave(now); err != nil {
