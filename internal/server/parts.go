@@ -74,7 +74,7 @@ func (f *files) begin(device, by, name string, size int64) (*coming, error) {
 	if err := store.Fits(f.disk, f.dir, size); err != nil {
 		return nil, err
 	}
-	out, err := os.OpenFile(filepath.Join(f.dir, p.file.ID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := store.OpenToWrite(filepath.Join(f.dir, p.file.ID), os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (f *files) more(p *coming, at int64, from io.Reader) error {
 	case at != p.got:
 		return errPlace
 	}
-	out, err := os.OpenFile(filepath.Join(f.dir, p.file.ID), os.O_WRONLY, 0o600)
+	out, err := store.OpenToWrite(filepath.Join(f.dir, p.file.ID), os.O_WRONLY)
 	if err != nil {
 		return err
 	}

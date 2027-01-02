@@ -25,7 +25,7 @@ func Lock(dir string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := OpenToWrite(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
@@ -69,4 +69,21 @@ func Full(err error) bool {
 		}
 	}
 	return errors.Is(err, syscall.ENOSPC)
+}
+
+// ReadOnly reports whether an error says that the disk can only be read. Linux makes it so by
+// itself once it could not write, such as when the drive under a virtual machine is full, and it
+// stays so until that system starts again.
+func ReadOnly(err error) bool {
+	return errors.Is(err, syscall.EROFS) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(19)) // ERROR_WRITE_PROTECT
+}
+
+// Fails reports whether an error says that the disk itself did not do what was asked.
+func Fails(err error) bool {
+	if runtime.GOOS == "windows" { // ERROR_CRC and ERROR_IO_DEVICE
+		if errors.Is(err, syscall.Errno(23)) || errors.Is(err, syscall.Errno(1117)) {
+			return true
+		}
+	}
+	return errors.Is(err, syscall.EIO)
 }

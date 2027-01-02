@@ -2619,3 +2619,142 @@ func TestAnAnswerOfAPersonCountsAsOne(t *testing.T) {
 		}
 	}
 }
+
+// A message to the coordinator counts once in a lead, only if it may at that moment, and until it is taken
+// back. It is no message there: only the messages in a row change, also after a new start.
+func TestCountedInALead(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	yes := func(wire.Session) bool { return true }
+	boss, _, _ := s.Create(wire.Session{Title: "C", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Lead, Parent: boss}, "one", boss)
+	from := func(name string) wire.Event {
+		return wire.Event{Kind: wire.User, ID: name, Text: name, From: boss}
+	}
+	add := func(id string, evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look := func(what string, want int) {
+		t.Helper()
+		for range 2 {
+			if now, _ := s.Session(id); now.Alone != want {
+				t.Errorf("%s: %d in a row, not %d", what, now.Alone, want)
+			}
+			s = open(t, dir)
+		}
+	}
+	count := func(name string, may func(wire.Session) bool, steps int) {
+		t.Helper()
+		if evs, err := s.Count(id, name, may); err != nil || len(evs) != steps {
+			t.Errorf("%s: %+v %v", name, evs, err)
+		}
+	}
+	add(id, from("two"), from("three"))
+	was, _ := s.Session(id)
+	missed, _ := s.Missed(id)
+	count("a", func(x wire.Session) bool {
+		if x.Alone != 3 || x.Parent != boss {
+			t.Errorf("it may look at %+v", x)
+		}
+		return false
+	}, 0)
+	look("it may not", 3)
+	time.Sleep(3 * time.Millisecond) // else Updated could not differ
+	count("a", yes, 1)
+	now, _ := s.Session(id)
+	if now.Last != was.Last+1 {
+		t.Errorf("%d steps", now.Last-was.Last)
+	}
+	if now.Last, now.Alone, now.Keeps, was.Keeps = was.Last, was.Alone, nil, nil; !reflect.DeepEqual(now, was) {
+		t.Errorf("%+v\nnot\n%+v", now, was)
+	}
+	if m, _ := s.Missed(id); m.Since != missed.Since {
+		t.Errorf("it counts as written there: %d, not %d", m.Since, missed.Since)
+	}
+	look("it counts", 0)
+	add(id, from("four"))
+	count("a", yes, 0)
+	look("the same one twice", 1)
+	count("b", yes, 1)
+	look("one more", 0)
+
+	// Of those only what a person took back of the coordinator itself is given.
+	add(boss, wire.Event{Kind: wire.User, ID: "a", Text: "x", By: "me", Counts: true}, wire.Event{Kind: wire.User, ID: "b", Text: "x", By: "me", Counts: true}, wire.Event{Kind: wire.User, ID: "c", Text: "x", By: "me"})
+	if got := s.Uncounted(boss); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+	add(boss, wire.Event{Kind: wire.TakeBack, ID: "user:b", OK: true, By: "me"}, wire.Event{Kind: wire.TakeBack, ID: "user:c", OK: true, By: "me"})
+	for range 2 {
+		if got := s.Uncounted(boss); !reflect.DeepEqual(got, map[string]bool{"b": true}) {
+			t.Errorf("%v", got)
+		}
+		s = open(t, dir)
+	}
+	for _, steps := range []int{1, 0} {
+		if evs, err := s.Uncount(id, s.Uncounted(boss)); err != nil || len(evs) != steps {
+			t.Errorf("%+v %v", evs, err)
+		}
+		look("taken back", 1)
+	}
+	if _, err := s.Uncount(id, map[string]bool{"a": true, "": true}); err != nil {
+		t.Error(err)
+	}
+	look("all of it taken back", 4)
+}
+
+// A lead of which an answer lifted the lock waits until whoever leads it or a person writes there, or a
+// person answers its question, or it gives out work. Nothing else ends that, also after a new start.
+func TestCountedAndThenItWaits(t *testing.T) {
+	const boss = "bossbossboss"
+	from := func(ev wire.Event) wire.Event {
+		ev.Kind, ev.ID = wire.User, NewID()
+		return ev
+	}
+	for what, x := range map[string]struct {
+		steps []wire.Event
+		waits bool
+	}{
+		"nothing":                     {nil, true},
+		"of the coordinator":          {[]wire.Event{from(wire.Event{Text: "go", From: boss, By: wire.Coordinator})}, false},
+		"of a person":                 {[]wire.Event{from(wire.Event{Text: "go", By: "phone"})}, false},
+		"a reply":                     {[]wire.Event{from(wire.Event{Text: "go", By: "phone", Via: boss})}, false},
+		"Go on":                       {[]wire.Event{from(wire.Event{Text: "go", By: "phone", Via: boss, Pressed: wire.PressedOn})}, false},
+		"of another session":          {[]wire.Event{from(wire.Event{Text: "go", From: "another", By: wire.Lead})}, true},
+		"a report":                    {[]wire.Event{from(wire.Event{Text: "done", From: "kid", By: wire.Self, About: 2})}, true},
+		"a turn that goes on":         {[]wire.Event{from(wire.Event{Text: "go on", By: "phone", Cut: wire.CutOpen})}, true},
+		"a tool that a person let in": {[]wire.Event{from(wire.Event{Text: "x", By: "phone", Pressed: wire.PressedTool})}, true},
+		"a press in its state":        {[]wire.Event{from(wire.Event{Text: "x", By: "phone", Pressed: wire.PressedKeep})}, true},
+		"a yes":                       {[]wire.Event{{Kind: wire.Ask, ID: "q"}, {Kind: wire.Answer, ID: "q", OK: true, By: "phone"}}, false},
+		"a question without answer":   {[]wire.Event{{Kind: wire.Ask, ID: "q"}, {Kind: wire.Answer, ID: "q", Nobody: true}}, true},
+		"a yes that no agent heard":   {[]wire.Event{{Kind: wire.Ask, ID: "q"}, {Kind: wire.Answer, ID: "q", OK: true, By: "phone"}, {Kind: wire.Answer, ID: "q", By: "cancelled", Src: "r", N: 9}}, true},
+		"the coordinator counts too":  {[]wire.Event{{Kind: wire.Counted, ID: "typed", OK: true}}, true},
+		"what it says and does":       {[]wire.Event{{Kind: wire.Text, Text: "x"}, {Kind: wire.Tool, ID: "t", Tool: "Bash"}, {Kind: wire.Done}}, true},
+		"it gives out work":           {[]wire.Event{{Kind: wire.Counted}}, false},
+		"lifted once more":            {[]wire.Event{{Kind: wire.Counted}, {Kind: wire.Counted, ID: "second", OK: true, Lifted: true}}, true},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Lead, Parent: boss}, "one", boss)
+		add(t, s, id, wire.Event{Kind: wire.Counted}) // of before the lift, so it ends nothing
+		was, _ := s.Session(id)
+		time.Sleep(2 * time.Millisecond) // else Updated could not differ
+		add(t, s, id, wire.Event{Kind: wire.Counted, ID: "mine", OK: true, Lifted: true})
+		now, _ := s.Session(id)
+		if !now.Awaits || was.Awaits || now.Alone != 0 || now.Updated != was.Updated || now.State != was.State || now.Asker != was.Asker || now.Wrote || now.Aside {
+			t.Errorf("%s: %+v\nafter\n%+v", what, now, was)
+		}
+		add(t, s, id, x.steps...)
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			if now, _ := s.Session(id); now.Awaits != x.waits {
+				t.Errorf("%s, %s: it waits: %v", what, when, now.Awaits)
+			}
+		}
+		evs, err := s.GivesOut(id)
+		if now, _ := s.Session(id); err != nil || (len(evs) == 1) != x.waits || now.Awaits {
+			t.Errorf("%s: it gives out work: %+v %v", what, evs, err)
+		}
+	}
+}

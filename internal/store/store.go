@@ -356,7 +356,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet && ev.Kind != wire.Showed && ev.Kind != wire.Passed {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet && ev.Kind != wire.Showed && ev.Kind != wire.Passed && ev.Kind != wire.Counted {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -390,7 +390,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.turnsTo(ev)
 		}
 		if ev.Cut == "" {
-			s.counts(ev.Seq, ev.From == "" && ev.Pressed != wire.PressedTool)
+			byPerson := ev.From == "" && ev.Pressed != wire.PressedTool
+			s.counts(ev.Seq, byPerson, (byPerson || s.givesWork(ev)) && !ev.ByWorkmate() && !ev.OfState())
 		}
 		if ev.Cut == "" && !ev.ByWorkmate() && !ev.OfState() && ev.Pressed != wire.PressedTool {
 			if s.anew = ev.Seq; ev.From == "" {
@@ -515,7 +516,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
 				s.deals(ask, ev)
-				s.counts(ev.Seq, true)
+				s.counts(ev.Seq, true, true)
 				s.lifts(ev.Seq, true)
 			}
 		} else if ev.By == "cancelled" && ev.Src != "" {
@@ -523,7 +524,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		} else if ev.Src != "" { // it repeats what the agent heard
 			// Or a person was first in the window of the computer, and the refusal came too late there.
 			if !ev.Unanswered() && slices.ContainsFunc(s.left, func(x LeftOut) bool { return x.ID == ev.ID }) {
-				s.counts(ev.Seq, true)
+				s.counts(ev.Seq, true, true)
 				s.lifts(ev.Seq, true)
 			}
 			if delete(s.heardYet, ev.ID); ev.OK {
@@ -688,6 +689,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.limit(ev)
 	case wire.Quiet:
 		s.hide(ev)
+	case wire.Counted:
+		s.counted(ev)
 	case wire.Showed:
 		if s.now != nil {
 			s.now.showed = true
@@ -1012,23 +1015,27 @@ func (s *Store) Press(id string, ev wire.Event, words func(Missed, *wire.Event) 
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if slices.Contains(ses.said, ev.ID) {
+	return ses.press(ev, words)
+}
+
+func (s *session) press(ev wire.Event, words func(Missed, *wire.Event) error) ([]wire.Event, error) {
+	if slices.Contains(s.said, ev.ID) {
 		return nil, nil
 	}
 	if words != nil {
-		if err := words(ses.missed(), &ev); err != nil {
+		if err := words(s.missed(), &ev); err != nil {
 			return nil, err
 		}
 	}
-	if ev.Again > 0 && !ses.isUndone(ev.Again) {
+	if ev.Again > 0 && !s.isUndone(ev.Again) {
 		return nil, ErrWentOn
 	}
 	if ev.Answers != nil {
-		if err := ses.mayAnswer(ev); err != nil {
+		if err := s.mayAnswer(ev); err != nil {
 			return nil, err
 		}
 	}
-	return ses.addLocked([]wire.Event{ev})
+	return s.addLocked([]wire.Event{ev})
 }
 
 // Unheard returns the place of the last message of a session, if the session
@@ -1401,7 +1408,7 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	if len(out) == 0 {
 		return nil, nil
 	}
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := OpenToWrite(s.path, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -2165,6 +2172,9 @@ func (s *Store) List() []wire.Session {
 
 // WriteFile replaces a file in one step, so a crash leaves the old or the new.
 func WriteFile(path string, data []byte) error {
+	if err := stands(path); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
 	if err != nil {
 		return err

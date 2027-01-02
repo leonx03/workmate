@@ -290,6 +290,9 @@ func New(opt Options) (_ *Server, err error) {
 	for _, x := range st.List() { // and what ended or began while it was not told
 		if x.Role == wire.Coordinator {
 			s.markAsks(x.ID)
+			s.countsBack(x.ID)
+			s.liftsBack(x.ID)
+			s.liftsLeft(x.ID)
 		}
 	}
 	s.choicesGone()
@@ -707,9 +710,13 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
+	if slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack && ev.OK }) {
+		s.countsBack(id)
+	}
 	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
 		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
 	}) {
+		s.liftsBack(id)
 		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
 	}
 }
@@ -723,7 +730,7 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past, wire.WasAsked}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past, wire.WasAsked, wire.Counted}, ev.Kind) {
 			if ev.Took != nil {
 				ev.Took = ev.Took.ForPage()
 			}
@@ -733,7 +740,7 @@ func visible(evs []wire.Event) []wire.Event {
 			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Words = "", 0, "", nil, false, nil
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Counts, ev.Lifted, ev.Words = "", 0, "", nil, false, false, false, nil
 			out = append(out, ev)
 		}
 	}
@@ -848,11 +855,27 @@ func fail(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("storage: %v", err)
-	if store.Full(err) {
-		http.Error(w, "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage)
+	if why, code := ofDisk(err); why != "" {
+		http.Error(w, why, code)
 		return
 	}
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
+}
+
+// ofDisk says for a person what is wrong with the disk, and the status for it, or nothing if it
+// is not the disk. It names no system, because a container does not know the one around it. One
+// that can only be read goes first: making room does not help then.
+func ofDisk(err error) (why string, code int) {
+	const do = "; check whether the drive of its computer is full, and then restart its system"
+	switch {
+	case store.ReadOnly(err):
+		return "the disk with the data of Workmate can only be read now" + do, wire.StatusReadOnly
+	case store.Full(err):
+		return "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage
+	case store.Fails(err):
+		return "the disk with the data of Workmate gives errors" + do, wire.StatusDiskFails
+	}
+	return "", 0
 }
 
 var errAway = refusal{http.StatusConflict, "this computer is not reachable"}
@@ -1055,12 +1078,17 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
 		GoOn                             string   // the mark of what waits there: a person pressed Go on or Ask again, and wrote nothing
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
+		Lets                             string   // with Answers: the mark of the lock that the card showed, as wire.Choice.Lets
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	if q.Answers != "" && (q.Again > 0 || q.Via != "") {
 		http.Error(w, "an answer to a choice is a message of its own", http.StatusBadRequest)
+		return
+	}
+	if q.Lets != "" && q.Answers == "" {
+		http.Error(w, "only an answer to a choice lets a session go on", http.StatusBadRequest)
 		return
 	}
 	if q.GoOn != "" {
@@ -1158,6 +1186,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	var counted []string
 	evs, err := func() ([]wire.Event, error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -1185,6 +1214,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 			if text, to, err = s.answerTo(c, next, q.Answers, q.Text); err != nil {
 				return nil, err
 			}
+			to.Lets = clip(q.Lets, 20) // longer is none of ours
 		}
 		if again.Pressed != "" && again.Own && acc.Kind != wire.Own { // it has what was asked on that model
 			return nil, refusal{http.StatusConflict, "this is about questions from a local model, so write yourself what an outside model may know"}
@@ -1201,7 +1231,22 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		case again.Pressed == wire.PressedAsk:
 			return s.store.Press(id, ev, pressAgain)
 		}
-		return s.store.Say(id, ev)
+		// Only what a person wrote or answered themselves, from where they may also let a session go on.
+		ev.Counts = sum.Role == wire.Coordinator && ev.Via == "" && ev.Pressed == "" && s.mayPress(c, "do") == nil
+		var evs []wire.Event
+		lead := ""
+		if ev.Answers != nil {
+			evs, lead, err = s.sayAnswer(id, ev)
+		} else {
+			evs, err = s.store.Say(id, ev)
+		}
+		if err == nil && evs != nil && ev.Counts {
+			counted = s.countUnder(id, ev.ID)
+		}
+		if lead != "" {
+			counted = append(counted, lead)
+		}
+		return evs, err
 	}()
 	if err != nil {
 		s.backFiles(c, id, brought)
@@ -1212,12 +1257,15 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		s.dropFiles(id, brought)
 	}
 	s.pushEvents(id, evs)
+	for _, lead := range counted {
+		s.pushRow(lead)
+	}
 	s.deliver(id, evs)
 	// After a reply that session stays with who leads it, but not with another one that wrote there.
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && (sum.Alone >= maxAlone || stoppedByPerson(sum)) {
+	if len(evs) > 0 && (sum.Alone >= maxAlone || sum.Awaits || stoppedByPerson(sum)) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1661,13 +1709,21 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 
 func forget(id string) wire.Command { return wire.Command{Type: wire.Forget, Session: id, ID: id} }
 
+func noDevice(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNoDevice) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	fail(w, err)
+}
+
 func (s *Server) approve(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
 		http.Error(w, "a computer that runs agents cannot approve devices; use a phone or the server", http.StatusForbidden)
 		return
 	}
 	if err := s.Approve(r.PathValue("id")); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		noDevice(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1683,7 +1739,7 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if err := s.Remove(r.PathValue("id")); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		noDevice(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -2172,7 +2228,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.GaveBack, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past, wire.WasAsked, wire.Took, wire.Passed}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.KeptLine, wire.Struck, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.Showed, wire.SendNow, wire.Past, wire.WasAsked, wire.Took, wire.Passed, wire.Counted}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -2254,7 +2310,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				ev.Fine, ev.Quiet, ev.Closes = false, nil, nil // only the server says that
+				ev.Fine, ev.Counts, ev.Lifted, ev.Quiet, ev.Closes = false, false, false, nil, nil // only the server says that
 				evs = append(evs, s.aboutWaiting(id, ev))
 				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++

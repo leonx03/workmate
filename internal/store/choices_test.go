@@ -258,3 +258,162 @@ func TestAChoiceOpensAgainWithItsAnswerStopped(t *testing.T) {
 		}
 	}
 }
+
+// locks gives a lead under a coordinator with so many messages in a row that none came from a person.
+func locks(t *testing.T, s *Store, boss string, n int) string {
+	t.Helper()
+	id, _, err := s.Create(wire.Session{Title: "L", Role: wire.Lead, Parent: boss, Computer: "pc", Folder: "/x"}, "one", boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range n - 1 {
+		add(t, s, id, wire.Event{Kind: wire.User, ID: NewID(), Text: "more", From: boss, By: wire.Coordinator})
+	}
+	return id
+}
+
+// An answer lifts a lock only if it closes its choice, has the mark of the lock that holds, and may. What
+// became of it stays with the message and the choice, also after a new start.
+func TestCountedByAnAnswer(t *testing.T) {
+	yes, no := func(wire.Session) bool { return true }, func(wire.Session) bool { return false }
+	for what, x := range map[string]struct {
+		lets  string // or the mark of now
+		may   func(wire.Session) bool
+		about string // or the lead
+		lock  string
+		err   error
+	}{
+		"the mark of now":     {"", yes, "", wire.LockLifted, nil},
+		"without a mark":      {"none", yes, "", "", nil},
+		"another mark":        {"7", yes, "", wire.LockLeft, nil},
+		"it may not":          {"", no, "", wire.LockLeft, nil},
+		"about nothing":       {"", yes, "nothing", wire.LockLeft, nil},
+		"about itself":        {"", yes, "itself", wire.LockLeft, nil},
+		"about a deleted one": {"", yes, "gone", wire.LockLeft, nil},
+		"it was answered":     {"", yes, "", "", ErrAnswered},
+		"it was taken back":   {"", yes, "", "", ErrTakenBack},
+	} {
+		dir, s, id := newChoices(t)
+		lead := locks(t, s, id, 3)
+		about := map[string]string{"": lead, "itself": id, "gone": "gonegonegone"}[x.about]
+		leave(t, s, id, wire.Choice{ID: "c1", Question: "First?", Options: []string{"A", "B"}, Session: about})
+		switch x.err {
+		case ErrAnswered:
+			add(t, s, id, answers("", "before", wire.AnswerTo{ID: "c1", Option: 2}))
+		case ErrTakenBack:
+			if _, err := s.EndChoice(id, wire.Choice{ID: "c1", How: wire.ChoiceTaken}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, mark, err := s.Lock(lead)
+		if err != nil || mark != "0" {
+			t.Fatal(mark, err)
+		}
+		if x.lets == "none" {
+			mark = ""
+		} else if x.lets != "" {
+			mark = x.lets
+		}
+		// What the message says of it itself counts for nothing.
+		evs, lifted, err := s.SayAnswer(id, answers("", "mine", wire.AnswerTo{ID: "c1", Option: 1, Lets: mark, Lock: wire.LockLifted}), x.may)
+		if !errors.Is(err, x.err) || (len(evs) == 1) != (x.err == nil) || (len(lifted) == 1) != (x.lock == wire.LockLifted) {
+			t.Errorf("%s: %+v %+v %v", what, evs, lifted, err)
+		}
+		if len(evs) == 1 && evs[0].Answers.Lock != x.lock {
+			t.Errorf("%s: the message says %q", what, evs[0].Answers.Lock)
+		}
+		if evs, lifted, err := s.SayAnswer(id, answers("", "mine", wire.AnswerTo{ID: "c1", Option: 1, Lets: mark}), yes); x.err == nil && (evs != nil || lifted != nil || err != nil) {
+			t.Errorf("%s, the same message twice: %+v %+v %v", what, evs, lifted, err)
+		}
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			now, _ := s.Session(lead)
+			if on := x.lock == wire.LockLifted; now.Awaits != on || (now.Alone == 0) != on {
+				t.Errorf("%s, %s: %d in a row, waits %v", what, when, now.Alone, now.Awaits)
+			}
+			if c := s.Choice(id, "c1"); c.Lock != x.lock || (c.Lifter == "mine") != (x.lock == wire.LockLifted) {
+				t.Errorf("%s, %s: %+v", what, when, c)
+			}
+		}
+	}
+}
+
+// Once no model gets the answer, the lock holds again with its mark of before. The same answer sent again
+// lifts it once more, and one that the coordinator had lifts nothing twice.
+func TestCountedByAnAnswerThatIsGone(t *testing.T) {
+	yes := func(wire.Session) bool { return true }
+	name := ofUser + "mine"
+	halt := wire.Event{Kind: wire.Halt, By: "phone", Names: []string{name}}
+	for what, x := range map[string]struct {
+		steps []wire.Event
+		gone  bool
+	}{
+		"taken back":     {[]wire.Event{{Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}}, true},
+		"stopped":        {[]wire.Event{halt, {Kind: wire.Got, ID: name}, {Kind: wire.Done}}, true},
+		"stopped in it":  {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}, halt, turned(true), {Kind: wire.Done}}, false},
+		"it was read":    {[]wire.Event{{Kind: wire.Got, ID: name, OK: true}, {Kind: wire.Text, Text: "Yes."}, {Kind: wire.Done}}, false},
+		"it still waits": {nil, false},
+	} {
+		dir, s, id := newChoices(t)
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(s.Pending(id)[0]), OK: true}, wire.Event{Kind: wire.Done})
+		lead := locks(t, s, id, 3)
+		leave(t, s, id, wire.Choice{ID: "c1", Question: "First?", Options: []string{"A", "B"}, Session: lead})
+		_, mark, _ := s.Lock(lead)
+		answer := answers("", "mine", wire.AnswerTo{ID: "c1", Option: 1, Lets: mark})
+		evs, lifted, err := s.SayAnswer(id, answer, yes)
+		if err != nil || len(lifted) != 1 {
+			t.Fatal(what, lifted, err)
+		}
+		add(t, s, id, x.steps...)
+		for range 2 {
+			gone := s.Unlifted(id)
+			if gone["mine"] != x.gone || len(gone) > 1 {
+				t.Errorf("%s: %v", what, gone)
+			}
+			if _, err := s.Unlift(lead, gone); err != nil {
+				t.Fatal(err)
+			}
+			now, again, _ := s.Lock(lead)
+			if now.Awaits == x.gone || (now.Alone == 3) != x.gone || (again == mark) != x.gone {
+				t.Errorf("%s: %d in a row, waits %v, the mark %s", what, now.Alone, now.Awaits, again)
+			}
+			if c := s.Choice(id, "c1"); x.gone && (c.How != "" || c.Lock != "" || c.Lifter != "" || c.Mark != "") || !x.gone && c.Lock != wire.LockLifted {
+				t.Errorf("%s: %+v", what, c)
+			}
+			s = open(t, dir)
+		}
+		if _, err := s.Undone(id, evs[0].Seq); err != nil {
+			continue
+		}
+		answer.ID, answer.Again = "again", evs[0].Seq
+		if _, lifted, err := s.SayAnswer(id, answer, yes); err != nil || (len(lifted) == 1) != x.gone {
+			t.Errorf("%s, sent again: %+v %v", what, lifted, err)
+		}
+		if c := s.Choice(id, "c1"); c.Lock != wire.LockLifted {
+			t.Errorf("%s, sent again: %+v", what, c)
+		}
+	}
+}
+
+// An answer that the coordinator had lifted nothing, because its lead was put away then. Sent again it
+// closes no choice any more, so it lifts nothing either.
+func TestCountedByAnAnswerThatWasUsed(t *testing.T) {
+	_, s, id := newChoices(t)
+	add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(s.Pending(id)[0]), OK: true}, wire.Event{Kind: wire.Done})
+	lead := locks(t, s, id, 3)
+	leave(t, s, id, wire.Choice{ID: "c1", Question: "First?", Options: []string{"A", "B"}, Session: lead})
+	_, mark, _ := s.Lock(lead)
+	answer := answers("", "mine", wire.AnswerTo{ID: "c1", Option: 1, Lets: mark})
+	evs, lifted, err := s.SayAnswer(id, answer, func(wire.Session) bool { return false })
+	if err != nil || len(lifted) != 0 {
+		t.Fatal(lifted, err)
+	}
+	add(t, s, id, wire.Event{Kind: wire.Got, ID: ofUser + "mine", OK: true}, wire.Event{Kind: wire.Halt, By: "phone", Names: []string{ofUser + "mine"}}, turned(true), wire.Event{Kind: wire.Done})
+	answer.ID, answer.Again = "again", evs[0].Seq
+	evs, lifted, err = s.SayAnswer(id, answer, func(wire.Session) bool { return true })
+	if err != nil || len(evs) != 1 || len(lifted) != 0 || s.Choice(id, "c1").Lock != wire.LockLeft {
+		t.Errorf("%+v %+v %v", evs, lifted, err)
+	}
+	if now, _ := s.Session(lead); now.Awaits || now.Alone != 3 {
+		t.Errorf("%d in a row, waits %v", now.Alone, now.Awaits)
+	}
+}

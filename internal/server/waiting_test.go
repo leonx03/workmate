@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -707,6 +709,8 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 				between := wire.Event{Kind: wire.Measured}
 				if n++; marks && n%5 == 4 {
 					between = wire.Event{Kind: wire.Showed}
+				} else if marks && n%7 == 0 {
+					between = wire.Event{Kind: wire.Counted, ID: "SECRETASK", OK: n%2 == 0, Lifted: n%3 == 0}
 				} else if marks {
 					between = wire.Event{Kind: wire.Asked, Asked: &wire.AskMark{Session: kid, ID: "SECRETASK", Seq: 3, How: []string{"", wire.AskApproved, wire.AskLeft}[n%3], By: "SECRETPHONE"}}
 					if n%2 == 0 {
@@ -1991,4 +1995,492 @@ func TestAnAnswerEndsTheLockOfALead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lead gives a lead at rest with so many messages in a row that none came from a person.
+func (q *quiet) lead(boss, title string, inARow int) string {
+	q.t.Helper()
+	id := q.thread(boss, wire.Lead, title)
+	q.inARow(id, inARow)
+	return id
+}
+
+func (q *quiet) inARow(id string, n int) {
+	q.t.Helper()
+	x := q.session(id)
+	var evs []wire.Event
+	for range n - x.Alone {
+		evs = append(evs, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: x.Parent, By: "Workmate", Account: x.Account, Model: x.Model, Own: x.Own})
+	}
+	if _, err := q.s.store.Append(id, evs...); err != nil {
+		q.t.Fatal(err)
+	}
+	evs = nil
+	for _, ev := range q.s.store.Pending(id) {
+		evs = append(evs, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
+	}
+	for range evs {
+		evs = append(evs, wire.Event{Kind: wire.Text, Text: "it is so"}, wire.Event{Kind: wire.Done})
+	}
+	if len(evs) > 0 {
+		q.happen(id, evs...)
+	}
+	q.ends(id)
+	q.alone("before", id, n)
+}
+
+func (q *quiet) alone(what, id string, want int) {
+	q.t.Helper()
+	if x := q.session(id); x.Alone != want {
+		q.t.Errorf("%s: %d in a row in %s, not %d", what, x.Alone, x.Title, want)
+	}
+}
+
+// says sends a message to a session from a device, with more in the body.
+func (q *quiet) says(peer, id string, more ...any) int {
+	q.t.Helper()
+	body := map[string]any{"text": "go on with it"}
+	for i := 0; i < len(more); i += 2 {
+		body[more[i].(string)] = more[i+1]
+	}
+	code, _ := q.do(peer, "POST", "/api/sessions/"+id+"/messages", body)
+	return code
+}
+
+// counts gives what the steps of a lead say of it: the message, and whether it counts.
+func (q *quiet) counts(id string) (list []string) {
+	q.s.store.Walk(id, func(ev wire.Event) {
+		if ev.Kind == wire.Counted {
+			list = append(list, fmt.Sprint(ev.ID, " ", ev.OK))
+		}
+	})
+	return list
+}
+
+// What a person writes to a coordinator or answers on a card counts for each lead right under it that is
+// not locked. It does nothing else there, and shows nowhere.
+func TestCountedForTheLeads(t *testing.T) {
+	for what, says := range map[string]func(chooser, string) int{
+		"a message":               func(c chooser, name string) int { return c.says("phone", c.boss, "id", name) },
+		"a message in the window": func(c chooser, name string) int { return c.says("pc", c.boss, "id", name) },
+		"an answer": func(c chooser, name string) int {
+			code, _ := c.answers("c1", "No", "id", name)
+			return code
+		},
+		"an answer in their own words": func(c chooser, name string) int {
+			code, _ := c.answers("c1", "neither of them", "id", name)
+			return code
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			c := newChooser(t)
+			one, most, locked := c.lead(c.boss, "one", 1), c.lead(c.boss, "most", maxAlone-1), c.lead(c.boss, "locked", maxAlone)
+			fresh, thread := c.lead(c.boss, "fresh", 1), c.thread(c.boss, "", "thread")
+			c.write(fresh, "I am here")
+			c.ends(fresh)
+			deep := c.thread(one, "", "deep")
+			c.ends(thread)
+			c.ends(deep)
+			c.ends(one) // it heard of that one
+			had := c.session(one).Alone
+			c.leaves(two("Which?"))
+			c.ends(c.boss)
+			all := []string{one, most, locked, fresh, thread, deep}
+			type is struct {
+				row     wire.Session
+				pending int
+				texts   int
+			}
+			look := func() (list []is) {
+				for _, id := range all {
+					x := is{c.session(id), len(c.s.store.Pending(id)), len(c.messages(id))}
+					x.row.Last, x.row.Alone, x.row.Keeps = 0, 0, nil
+					list = append(list, x)
+				}
+				return list
+			}
+			was := look()
+			for len(c.l.out) > 0 {
+				<-c.l.out
+			}
+			time.Sleep(3 * time.Millisecond) // else Updated could not differ
+			if code := says(c, "themessagethatcounts"); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+			for id, want := range map[string]int{one: 0, most: 0, locked: maxAlone, fresh: 0, thread: 1, deep: 1} {
+				c.alone("after it", id, want)
+			}
+			if had == 0 || c.session(c.boss).Alone != 0 {
+				t.Errorf("%d in a row in one before it", had)
+			}
+			if now := look(); !reflect.DeepEqual(now, was) {
+				t.Errorf("more changed:\n%+v\nnot\n%+v", now, was)
+			}
+			for len(c.l.out) > 0 {
+				if x := <-c.l.out; x.Session != c.boss {
+					t.Errorf("the app hears of it: %+v", x)
+				}
+			}
+			for id, want := range map[string][]string{one: {"themessagethatcounts true"}, most: {"themessagethatcounts true"}, locked: nil, fresh: nil, thread: nil, deep: nil} {
+				if got := c.counts(id); !slices.Equal(got, want) {
+					t.Errorf("%s has the steps %q, not %q", c.name(id), got, want)
+				}
+				if _, raw := c.do("phone", "GET", "/api/sessions/"+id+"/events", nil); strings.Contains(raw, wire.Counted) || strings.Contains(raw, "themessagethatcounts") {
+					t.Errorf("the page of %s has it: %s", c.name(id), raw)
+				}
+			}
+			if _, raw := c.page(); strings.Contains(raw, `"counts"`) || !strings.Contains(raw, "themessagethatcounts") {
+				t.Errorf("the page says that it counts: %s", raw)
+			}
+
+			// The same message once more counts for nothing.
+			c.inARow(one, 2)
+			if code := says(c, "themessagethatcounts"); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+			c.alone("the same message twice", one, 2)
+			c.again()
+			c.alone("after a new start", one, 2)
+			c.alone("after a new start", most, 0)
+			c.alone("after a new start", locked, maxAlone)
+
+			c.inARow(most, maxAlone-1)
+			c.holdsUp("one less than 40 more", "locked locked alone")
+			c.inARow(most, maxAlone)
+			c.holdsUp("40 more", "locked locked alone", "most locked alone")
+		})
+	}
+}
+
+// A lead that locks between typing and sending stays locked.
+func TestCountedAfterItLocked(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.lead(q.boss, "lead", maxAlone-1)
+	q.s.choosing.Lock()
+	code := make(chan int)
+	go func() { code <- q.says("phone", q.boss) }()
+	time.Sleep(50 * time.Millisecond)
+	_, err := q.s.store.Append(lead, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: q.boss, By: "Workmate", Account: "c", Model: "m"})
+	q.s.choosing.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-code; got != http.StatusNoContent {
+		t.Fatal(got)
+	}
+	q.alone("it locked just before", lead, maxAlone)
+	if got := q.counts(lead); len(got) > 0 {
+		t.Errorf("%q", got)
+	}
+}
+
+// What a person took back before the coordinator read it counts no more, also if the server stopped
+// halfway. What a person wrote besides that still counts.
+func TestCountedUntilItIsTakenBack(t *testing.T) {
+	c := newChooser(t)
+	c.lets(true)
+	lead, other := c.lead(c.boss, "lead", 7), c.lead(c.boss, "other", maxAlone-2)
+	c.leaves(two("Which?"))
+	back := func(name string) {
+		t.Helper()
+		c.happen(c.boss, wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + name, Cuts: true})
+		drain(c.l)
+		if code, why := c.press("phone", c.boss, "back", name); code != http.StatusAccepted {
+			t.Fatal(code, why)
+		}
+		c.alone("only asked", lead, 0)
+		orders, _ := c.orders()
+		c.happen(c.boss, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
+	}
+	c.says("phone", c.boss, "id", "typedmessagetwenty")
+	c.alone("a message", lead, 0)
+	back("typedmessagetwenty")
+	c.alone("the message is taken back", lead, 7)
+	c.alone("the message is taken back", other, maxAlone-2)
+
+	if code, why := c.answers("c1", "No", "id", "answeredmessagetwenty"); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	c.alone("an answer", lead, 0)
+	c.inARow(other, 3)
+	back("answeredmessagetwenty")
+	c.alone("the answer is taken back", lead, 7)
+	c.alone("and what came since counts too", other, maxAlone+1)
+	if x := c.s.store.Choice(c.boss, "c1"); x.How != "" {
+		t.Errorf("the card does not wait again: %+v", x)
+	}
+	if got, want := c.counts(lead), []string{"typedmessagetwenty true", "typedmessagetwenty false", "answeredmessagetwenty true", "answeredmessagetwenty false"}; !slices.Equal(got, want) {
+		t.Errorf("%q, not %q", got, want)
+	}
+
+	lead = c.lead(c.boss, "lead two", 7)
+	c.says("phone", c.boss, "id", "firstmessagetwenty")
+	c.inARow(lead, 2)
+	c.says("phone", c.boss, "id", "secondmessagetwenty")
+	back("secondmessagetwenty")
+	c.alone("the one before it still counts", lead, 2)
+	c.again()
+	c.alone("after a new start", lead, 2)
+}
+
+func TestCountedAfterAStopHalfway(t *testing.T) {
+	p := newPast(t, false)
+	lead := p.session(wire.Session{Title: "lead", Role: wire.Lead, Parent: p.id, Account: "c", Model: "big"}, "do it")
+	alone := func(what string, want int) {
+		t.Helper()
+		if x, err := p.srv.store.Session(lead); err != nil || x.Alone != want {
+			t.Errorf("%s: %d in a row, not %d (%v)", what, x.Alone, want, err)
+		}
+	}
+	p.add(wire.Event{Kind: wire.User, ID: "typed", Text: "go", By: "phone", Counts: true})
+	p.srv.countUnder(p.id, "typed")
+	alone("it counts", 0)
+	p.open()
+	alone("after a new start", 0)
+	p.add(wire.Event{Kind: wire.TakeBack, ID: "user:typed", OK: true, By: "phone"})
+	p.open()
+	alone("the server stopped before the lead had that", 1)
+	p.srv.countUnder(p.id, "typed") // it was taken back before the leads had it
+	alone("and the other way around", 1)
+}
+
+// Only what a person wrote or answered counts, and only from where they may also let a session go on.
+func TestCountedForNothingElse(t *testing.T) {
+	// browser is one on a computer that runs agents.
+	browser := func(c chooser, body string) int {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.SetPathValue("id", c.boss)
+		w := httptest.NewRecorder()
+		c.s.message(w, r, caller{id: "x", name: "browser"})
+		return w.Code
+	}
+	for what, does := range map[string]func(c chooser, other, locked string) (code, want int){
+		"a report": func(c chooser, _, _ string) (int, int) {
+			kid := c.thread(c.boss, "", "kid")
+			c.takes(kid)
+			c.speaks(kid, "the page is ready")
+			return len(c.reports(c.boss, kid)), 1
+		},
+		"a send of the coordinator": func(c chooser, other, _ string) (int, int) {
+			c.write(other, "I am here")
+			c.ends(other)
+			if text, ok := c.ask(wire.SupervisorAsk{Do: "send", To: other, Text: "go on"}); !ok {
+				c.t.Fatal(text)
+			}
+			return c.session(other).Alone, 1
+		},
+		"a turn that goes on": func(c chooser, _, _ string) (int, int) {
+			if _, err := c.s.store.Append(c.boss, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: c.byTitle("lead"), By: "Workmate", Account: "c", Model: "m"}); err != nil {
+				c.t.Fatal(err)
+			}
+			c.takes(c.boss)
+			c.happen(c.boss, wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "ls"}, wire.Event{Kind: wire.Stopped, Text: "gone", Cut: wire.CutOpen})
+			code, _ := c.do("phone", "POST", "/api/sessions/"+c.boss+"/go-on", nil)
+			if list := c.messages(c.boss); list[len(list)-1].Cut == "" {
+				c.t.Fatal("it does not go on")
+			}
+			return code, http.StatusNoContent
+		},
+		"a reply to another lead": func(c chooser, other, _ string) (int, int) {
+			code, _ := c.reply(c.boss, other, "go on")
+			c.alone("the one with the reply", other, 0)
+			return code, http.StatusNoContent
+		},
+		"a message in another lead": func(c chooser, other, _ string) (int, int) {
+			return c.says("phone", other), http.StatusNoContent
+		},
+		"Go on for another lead": func(c chooser, _, locked string) (int, int) {
+			code, _ := c.goOn("phone", locked, c.card(locked).Mark)
+			c.alone("the one that goes on", locked, 0)
+			return code, http.StatusNoContent
+		},
+		"Go on for the coordinator": func(c chooser, _, _ string) (int, int) {
+			c.talks(c.boss, c.byTitle("lead"))
+			code, _ := c.goOn("phone", c.boss, c.card(c.boss).Mark)
+			c.alone("the coordinator", c.boss, 0)
+			return code, http.StatusNoContent
+		},
+		"the line of the app": func(c chooser, _, locked string) (int, int) {
+			lead := c.byTitle("lead")
+			for _, from := range []string{c.boss, lead, locked} {
+				for _, do := range []string{"message", "answer", "counted", "count", "choice", "decide", "go-on"} {
+					c.do("pc", "POST", "/api/app/lead", map[string]any{"session": from, "do": do, "to": c.boss, "text": "go", "id": "x", "answers": "c1", "counts": true, "goOn": "x", "via": c.boss})
+				}
+			}
+			return 0, 0
+		},
+		"a step of an app": func(c chooser, _, locked string) (int, int) {
+			lead := c.byTitle("lead")
+			for _, id := range []string{lead, locked} {
+				c.happen(id, wire.Event{Kind: wire.Counted, ID: "x", OK: true}, wire.Event{Kind: wire.User, ID: "y", Text: "go", By: "phone", Counts: true})
+			}
+			c.takes(c.boss)
+			c.happen(c.boss, wire.Event{Kind: wire.User, ID: "z", Text: "go", By: "phone", Counts: true}, wire.Event{Kind: wire.Counted, ID: "x", OK: true}, wire.Event{Kind: wire.Text, ID: "w", Text: "go", Counts: true})
+			n := 0
+			for _, id := range []string{lead, locked, c.boss} {
+				c.s.store.Walk(id, func(ev wire.Event) {
+					if ev.Counts || ev.Kind == wire.Counted {
+						n++
+					}
+				})
+			}
+			return n, 0
+		},
+		"a browser beside agents": func(c chooser, _, _ string) (int, int) {
+			return browser(c, `{"text":"go","counts":true}`), http.StatusNoContent
+		},
+		"an answer in such a browser": func(c chooser, _, _ string) (int, int) {
+			return browser(c, `{"text":"No","answers":"c1"}`), http.StatusForbidden
+		},
+		"a device that is not linked": func(c chooser, _, _ string) (int, int) {
+			return c.says("stranger", c.boss), http.StatusForbidden
+		},
+		"the window while a session uses the desktop": func(c chooser, other, _ string) (int, int) {
+			c.s.setDesk(c.pc, other, wire.Desktop{Program: "x", State: wire.DeskLive})
+			if !c.s.desks.usedOn(c.pc) {
+				c.t.Fatal("the test does not use the desktop")
+			}
+			if code := c.says("pc", c.boss, "answers", "c1", "text", "No"); code != http.StatusForbidden {
+				c.t.Errorf("an answer there: %d", code)
+			}
+			return c.says("pc", c.boss), http.StatusNoContent
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			c := newChooser(t)
+			lead, other, locked := c.lead(c.boss, "lead", 20), c.lead(c.boss, "other", 20), c.lead(c.boss, "locked", maxAlone)
+			c.leaves(two("Which?"))
+			c.ends(c.boss)
+			if code, want := does(c, other, locked); code != want {
+				t.Errorf("%d, not %d", code, want)
+			}
+			c.alone("it counted", lead, 20)
+		})
+	}
+}
+
+func (q *quiet) byTitle(title string) string {
+	q.t.Helper()
+	for _, x := range q.s.store.List() {
+		if x.Title == title {
+			return x.ID
+		}
+	}
+	q.t.Fatalf("there is no %s", title)
+	return ""
+}
+
+// A lead of another coordinator, one that was stopped, put away or taken over, and one on a local model
+// stay as they are, whatever the coordinator is on.
+func TestCountedNotForTheseLeads(t *testing.T) {
+	c := newChooser(t)
+	create := func(row wire.Session) string {
+		t.Helper()
+		row.Computer, row.Folder, row.Place, row.Account, row.Model, row.Own = c.pc, "/w", wire.Direct, "o", "qwen", true
+		id, _, err := c.s.store.Create(row, "do it", cmp.Or(row.Parent, "phone"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.ends(id)
+		return id
+	}
+	second, home := c.begin("", wire.Coordinator, "/w", "c"), create(wire.Session{Title: "home", Role: wire.Coordinator})
+	const n = 20
+	for name, boss := range map[string]string{"outside": c.boss, "on a local model": home} {
+		good := c.lead(boss, "good", n)
+		stays := map[string]string{"of another coordinator": c.lead(second, "elsewhere", n)}
+		for _, what := range []string{"stopped", "stopped by the coordinator", "put away", "taken over"} {
+			stays[what] = c.lead(boss, what, n)
+		}
+		own := create(wire.Session{Title: "private", Role: wire.Lead, Parent: boss})
+		c.inARow(own, n)
+		stays["on a local model"] = own
+		for what, by := range map[string]string{"stopped": "phone", "stopped by the coordinator": wire.Coordinator} {
+			if _, err := c.s.store.Append(stays[what], wire.Event{Kind: wire.Halt, By: by}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.must("phone", "POST", "/api/sessions/"+stays["put away"]+"/archive", map[string]bool{"ok": true})
+		if x := c.session(stays["put away"]); !x.Archived {
+			t.Fatal("it was not put away")
+		}
+		c.next(stays["taken over"])
+		if x := c.session(stays["taken over"]); x.Next == "" {
+			t.Fatal("no other lead took over")
+		}
+		if code := c.says("phone", boss); code != http.StatusNoContent {
+			t.Fatal(name, code)
+		}
+		c.alone(name, good, 0)
+		for what, id := range stays {
+			c.alone(name+", "+what, id, n)
+			if got := c.counts(id); len(got) > 0 {
+				t.Errorf("%s, %s: %q", name, what, got)
+			}
+		}
+	}
+}
+
+// At a usage limit or cut off only the count changes: what holds the lead up stays as it was.
+func TestCountedWhileSomethingElseHoldsItUp(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.lead(q.boss, "lead", 5)
+	q.work(lead)
+	q.happen(lead, wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "ls"}, wire.Event{Kind: wire.Stopped, Text: "gone", Cut: wire.CutOpen})
+	was := q.session(lead)
+	if !was.Cut || was.Alone != 6 {
+		t.Fatalf("%+v", was)
+	}
+	q.write(q.boss, "go on with it")
+	now := q.session(lead)
+	q.alone("cut off", lead, 0)
+	if !now.Cut || now.State != was.State || now.At != was.At || now.LeftOut != was.LeftOut {
+		t.Errorf("%+v\nnot\n%+v", now, was)
+	}
+}
+
+// A message that was stopped before the coordinator read it can be sent again. That counts if a person
+// wrote it, and not if its text is of Workmate, for a press.
+func TestCountedWhenItIsSentAgain(t *testing.T) {
+	for what, x := range map[string]struct {
+		sends func(q *quiet) int
+		want  int
+	}{
+		"what they wrote": {func(q *quiet) int { return q.says("phone", q.boss) }, 0},
+		"a press": {func(q *quiet) int {
+			code, _ := q.goOn("phone", q.boss, q.card(q.boss).Mark)
+			return code
+		}, 20},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			q := newQuiet(t)
+			lead := q.lead(q.boss, "lead", 1)
+			q.talks(q.boss, lead)
+			if code := x.sends(q); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+			name := store.CommandID(q.last(q.boss))
+			q.must("phone", "POST", "/api/sessions/"+q.boss+"/stop", nil)
+			q.happen(q.boss, wire.Event{Kind: wire.Got, ID: wire.Has + name}, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
+			list := q.session(q.boss).Undone
+			if len(list) != 1 {
+				t.Fatalf("it cannot be sent again: %+v", list)
+			}
+			q.inARow(lead, 20)
+			if code := q.says("phone", q.boss, "text", "", "again", list[0].Seq); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+			q.alone("sent again", lead, x.want)
+		})
+	}
+}
+
+// last gives the last message of a session.
+func (q *quiet) last(id string) wire.Event {
+	q.t.Helper()
+	list := q.messages(id)
+	return list[len(list)-1]
 }

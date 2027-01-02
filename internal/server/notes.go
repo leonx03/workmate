@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/notes"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -190,7 +191,7 @@ func (b *noteBook) keep(list []wire.Note) error {
 		// A line end in front, so that a line that was cut off spoils only itself.
 		lines = append(append(append(lines, '\n'), line...), '\n')
 	}
-	f, err := os.OpenFile(b.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := store.OpenToWrite(b.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return errors.Join(errStorage, err)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -67,7 +68,7 @@ func (c *cuts) add(list []cut) error {
 		// A line end in front, so that a line that was cut off spoils only itself.
 		lines = append(append(append(lines, '\n'), b...), '\n')
 	}
-	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := store.OpenToWrite(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return err
 	}
