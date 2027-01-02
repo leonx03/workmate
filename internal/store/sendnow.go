@@ -2,8 +2,10 @@ package store
 
 import (
 	"errors"
+	"log"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -36,6 +38,8 @@ type presses struct {
 	signs    []sign              // each message, each answer of a person to a question, and each wire.Counted; see counts
 
 	uncounted map[string]bool // of a coordinator, by ID: messages that counted for its leads, and that a person took back
+	unlifted  map[string]bool // the same of answers that lifted the lock of a lead, and whose choice waits again
+	gaveOut   int64           // of a lead: the step with which it gave out work itself while it waited for a message
 }
 
 // addressed is a message, and what the row said before it that a message changes.
@@ -54,30 +58,123 @@ type addressed struct {
 }
 
 // sign is a step that says whether a person is there: a message, or their answer to a question. Of is the ID
-// of a message to the coordinator that counts here too.
+// of a message to the coordinator that counts here too, and with lifted it lifted the lock. Wakes is of one
+// that ends the wait after that: whoever leads it or a person wrote it here, or a person answered a question.
 type sign struct {
 	seq    int64
 	person bool
 	of     string
+	lifted bool
+	wakes  bool
 }
 
 // counts takes such a step for the number of messages in a row that did not come from a person.
-func (s *session) counts(seq int64, person bool) {
-	s.signs = append(s.signs, sign{seq: seq, person: person})
+func (s *session) counts(seq int64, person, wakes bool) {
+	s.signs = append(s.signs, sign{seq: seq, person: person, wakes: wakes})
 	s.inARow()
 }
 
-// counted takes that a message to the coordinator counts here too, or no more.
+// counted takes that a message to the coordinator counts here too, or no more; or that this lead gave out
+// work.
 func (s *session) counted(ev wire.Event) {
-	if ev.ID == "" {
-		return
-	}
-	if ev.OK {
-		s.signs = append(s.signs, sign{ev.Seq, true, ev.ID})
-	} else {
+	switch {
+	case ev.ID == "":
+		s.gaveOut = ev.Seq
+	case ev.OK:
+		s.signs = append(s.signs, sign{seq: ev.Seq, person: true, of: ev.ID, lifted: ev.Lifted})
+	default:
 		s.signs = slices.DeleteFunc(s.signs, func(x sign) bool { return x.of == ev.ID })
 	}
 	s.inARow()
+}
+
+// lock is the mark of the lock that holds now, or would: the place of the last sign of a person. So each
+// lock has its own, and one that holds again because an answer was taken back has the one of before.
+func (s *session) lock() string {
+	for _, x := range slices.Backward(s.signs) {
+		if x.person {
+			return strconv.FormatInt(x.seq, 10)
+		}
+	}
+	return "0"
+}
+
+// Lock gives a session with the mark of its lock, both of the same moment.
+func (s *Store) Lock(id string) (x wire.Session, mark string, err error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return x, "", err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return s.row(ses), ses.lock(), nil
+}
+
+// SayAnswer stores an answer to a choice, unless the session has it already. With the mark of a lock the
+// message says what became of that. It is lifted if this answer closes the choice, and the thread of the
+// choice has that mark and may says so of how it is at that moment. Then the step for it goes into that
+// thread. Both sessions are held meanwhile, so nothing comes in between; only here, the thread first.
+func (s *Store) SayAnswer(id string, ev wire.Event, may func(wire.Session) bool) (evs, lifted []wire.Event, err error) {
+	a := *ev.Answers
+	a.Lock, ev.Answers = "", &a
+	if a.Lets == "" {
+		evs, err = s.Say(id, ev)
+		return evs, nil, err
+	}
+	a.Lock = wire.LockLeft
+	thread := s.Choice(id, a.ID).Session
+	lead, err := s.get(thread)
+	if err != nil || thread == id { // about none, or one that is deleted
+		evs, err = s.Say(id, ev)
+		return evs, nil, err
+	}
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	lead.mu.Lock()
+	defer lead.mu.Unlock()
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.isOpen(a.ID) == nil && !lead.gone && lead.lock() == a.Lets && may(s.row(lead)) {
+		a.Lock = wire.LockLifted
+	}
+	if evs, err = ses.press(ev, nil); err != nil || evs == nil || a.Lock != wire.LockLifted {
+		return evs, nil, err
+	}
+	if lifted, err = lead.addLocked([]wire.Event{{Kind: wire.Counted, ID: ev.ID, OK: true, Lifted: true}}); err != nil {
+		log.Printf("storage: %v", err) // the answer is there, and the next start tries this again
+	}
+	return evs, lifted, nil
+}
+
+// Lift writes the step of an answer that lifted the lock of a lead, if it is not there: the server stopped
+// before it was. It looks at the lead in the same way.
+func (s *Store) Lift(c Choice, may func(wire.Session) bool) ([]wire.Event, error) {
+	ses, err := s.get(c.Session)
+	if err != nil || c.Lifter == "" {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if slices.ContainsFunc(ses.signs, func(x sign) bool { return x.of == c.Lifter }) || ses.lock() != c.Mark || !may(s.row(ses)) {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{{Kind: wire.Counted, ID: c.Lifter, OK: true, Lifted: true}})
+}
+
+// GivesOut writes that a session gives out work itself, if it waited for a message. So it hears again.
+func (s *Store) GivesOut(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if !ses.sum.Awaits {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{{Kind: wire.Counted}})
 }
 
 // Count writes in a lead that this message to its coordinator counts there too, once, if may says so of how
@@ -97,6 +194,15 @@ func (s *Store) Count(id, message string, may func(wire.Session) bool) ([]wire.E
 
 // Uncount writes in a lead that these messages to its coordinator count no more, as far as they did.
 func (s *Store) Uncount(id string, messages map[string]bool) ([]wire.Event, error) {
+	return s.uncount(id, func(x sign) bool { return messages[x.of] })
+}
+
+// Unlift does so for the answers that lifted its lock. So that holds again, with the mark of before.
+func (s *Store) Unlift(id string, messages map[string]bool) ([]wire.Event, error) {
+	return s.uncount(id, func(x sign) bool { return x.lifted && messages[x.of] })
+}
+
+func (s *Store) uncount(id string, gone func(sign) bool) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -105,7 +211,7 @@ func (s *Store) Uncount(id string, messages map[string]bool) ([]wire.Event, erro
 	defer ses.mu.Unlock()
 	var evs []wire.Event
 	for _, x := range ses.signs {
-		if messages[x.of] {
+		if x.of != "" && gone(x) {
 			evs = append(evs, wire.Event{Kind: wire.Counted, ID: x.of})
 		}
 	}
@@ -124,6 +230,18 @@ func (s *Store) Uncounted(id string) map[string]bool {
 	return maps.Clone(ses.uncounted)
 }
 
+// Unlifted gives the answers, by their ID, that lifted the lock of a lead until no model got them: a person
+// took them back, or stopped them. Their choice waits again.
+func (s *Store) Unlifted(id string) map[string]bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.unlifted)
+}
+
 // uncounts is for a step that counts for nothing any more: a message that no model gets, or an
 // answer that no agent heard.
 func (s *session) uncounts(seq int64) {
@@ -133,12 +251,20 @@ func (s *session) uncounts(seq int64) {
 }
 
 func (s *session) inARow() {
-	s.sum.Alone = 0
+	s.sum.Alone, s.sum.Awaits = 0, false
 	for _, x := range slices.Backward(s.signs) {
 		if x.person {
-			return
+			break
 		}
 		s.sum.Alone++
+	}
+	for _, x := range slices.Backward(s.signs) {
+		if x.wakes || x.seq < s.gaveOut {
+			return
+		} else if x.lifted {
+			s.sum.Awaits = true
+			return
+		}
 	}
 }
 

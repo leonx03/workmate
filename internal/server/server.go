@@ -291,6 +291,8 @@ func New(opt Options) (_ *Server, err error) {
 		if x.Role == wire.Coordinator {
 			s.markAsks(x.ID)
 			s.countsBack(x.ID)
+			s.liftsBack(x.ID)
+			s.liftsLeft(x.ID)
 		}
 	}
 	s.choicesGone()
@@ -714,6 +716,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
 		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
 	}) {
+		s.liftsBack(id)
 		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
 	}
 }
@@ -737,7 +740,7 @@ func visible(evs []wire.Event) []wire.Event {
 			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Counts, ev.Words = "", 0, "", nil, false, false, nil
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine, ev.Counts, ev.Lifted, ev.Words = "", 0, "", nil, false, false, false, nil
 			out = append(out, ev)
 		}
 	}
@@ -1075,12 +1078,17 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
 		GoOn                             string   // the mark of what waits there: a person pressed Go on or Ask again, and wrote nothing
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
+		Lets                             string   // with Answers: the mark of the lock that the card showed, as wire.Choice.Lets
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	if q.Answers != "" && (q.Again > 0 || q.Via != "") {
 		http.Error(w, "an answer to a choice is a message of its own", http.StatusBadRequest)
+		return
+	}
+	if q.Lets != "" && q.Answers == "" {
+		http.Error(w, "only an answer to a choice lets a session go on", http.StatusBadRequest)
 		return
 	}
 	if q.GoOn != "" {
@@ -1206,6 +1214,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 			if text, to, err = s.answerTo(c, next, q.Answers, q.Text); err != nil {
 				return nil, err
 			}
+			to.Lets = clip(q.Lets, 20) // longer is none of ours
 		}
 		if again.Pressed != "" && again.Own && acc.Kind != wire.Own { // it has what was asked on that model
 			return nil, refusal{http.StatusConflict, "this is about questions from a local model, so write yourself what an outside model may know"}
@@ -1224,9 +1233,18 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		// Only what a person wrote or answered themselves, from where they may also let a session go on.
 		ev.Counts = sum.Role == wire.Coordinator && ev.Via == "" && ev.Pressed == "" && s.mayPress(c, "do") == nil
-		evs, err := s.store.Say(id, ev)
+		var evs []wire.Event
+		lead := ""
+		if ev.Answers != nil {
+			evs, lead, err = s.sayAnswer(id, ev)
+		} else {
+			evs, err = s.store.Say(id, ev)
+		}
 		if err == nil && evs != nil && ev.Counts {
 			counted = s.countUnder(id, ev.ID)
+		}
+		if lead != "" {
+			counted = append(counted, lead)
 		}
 		return evs, err
 	}()
@@ -1247,7 +1265,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
-	if len(evs) > 0 && (sum.Alone >= maxAlone || stoppedByPerson(sum)) {
+	if len(evs) > 0 && (sum.Alone >= maxAlone || sum.Awaits || stoppedByPerson(sum)) {
 		s.hearsAgain(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -2292,7 +2310,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				ev.Fine, ev.Counts, ev.Quiet, ev.Closes = false, false, nil, nil // only the server says that
+				ev.Fine, ev.Counts, ev.Lifted, ev.Quiet, ev.Closes = false, false, false, nil, nil // only the server says that
 				evs = append(evs, s.aboutWaiting(id, ev))
 				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++
