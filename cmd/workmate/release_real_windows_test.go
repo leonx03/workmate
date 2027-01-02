@@ -75,9 +75,10 @@ func TestRealUpdate(t *testing.T) {
 	c.linked(t)
 	c.newSession(t)
 	c.fills(t, "Message", words)
+	c.once(t, "a person is asked first, as it works on the computer itself", has("May this model work here?"), "Start")
 	c.once(t, "the made-up model answers", func(now []string) bool {
 		return slices.ContainsFunc(now, func(n string) bool { return strings.Contains(n, "You said: "+words) })
-	}, "Start")
+	}, "Approve")
 	kept := c.keeps(t, nil, words)
 	if asked := hub.Asked(); len(asked) > 0 {
 		t.Errorf("before a look it asked for %q", asked)
