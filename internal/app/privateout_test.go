@@ -51,7 +51,7 @@ func (o *outTest) deletes() {
 
 func (o *outTest) rests() {
 	o.t.Helper()
-	o.until("it rests", func() bool { return o.word(o.id) == privateRests && !o.window().Threads[0].Busy })
+	o.restsAfterItsTask(o.id)
 }
 
 // has puts a file in the sandbox, and gives the ID that the list has for it.

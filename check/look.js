@@ -1107,6 +1107,8 @@ const takenAre = async (p, ...none) => { for (const [text, ...want] of [['First.
 const saysNone = id => [['tool', {id, tool: 'mcp__workmate__nothing_for_user', text: '', detail: 'why: its checks run'}], ['result', {id, ok: true, text: 'Noted.'}]];
 const bare1 = (id, who, text, s) => [came(id, who, s), begun(id), ...tool('n' + id, 'mcp__workmate__read_session', '', true), ...saysNone('z' + id), ...ends(text, s - 20)], fine1 = (id, who, text, s) => [...bare1(id, who, text, s), ['quiet', {...ago1(s - 20), threads: [who]}]];
 const sealed = list => list.map(([kind, more], i) => kind === 'quiet' ? [kind, {...more, quiet: {last: i, first: list.slice(0, i).findLastIndex(x => x[0] === 'got') + 1}}] : [kind, more]);
+// The steps as a page from before takes them: it does not know these kinds.
+const unknown = list => list.map(([kind, more]) => [/^(asked|told|choice|quiet|showed)$/.test(kind) ? kind + ' of a later version' : kind, more]);
 const calmTalk = sealed([wrote('m1', 'How is everything?', 9000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 8900), ...fine1('r1', 's3', 'HIDDEN one: its checks run now.', 7200), came('r2', 's1', 5000), begun('r2'), ...tool('p2', 'Read', 'cart.md', true), ...ends(tall('The cart'), 4900), ...fine1('r3', 's2', 'HIDDEN two: it goes on.', 3000), ...fine1('r4', 's3', 'HIDDEN three: it is under review.', 1500)]);
 const PAGE2 = 'Look at the slow start page', CART2 = 'Make the order button work on small screens and check that the cart keeps its contents', FILE1 = 'Write a file hello.txt';
 // showsAre looks at all that shows in the conversation, from the top, but for what threads ask.
@@ -5328,6 +5330,10 @@ const states = {
   }},
   // An older server hides nothing: then the turn shows as any other.
   'nothing-older-server': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: [wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...bare1('r1', 's3', 'Its checks run now.', 7000)], act: async p => { await p.locator('#log > .a', {hasText: 'Its checks run'}).waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'about', 'Its checks r', 'steps') }},
+  // An older page on a newer server does not know the newer steps: it draws nothing for them, and shows the hidden turn.
+  'nothing-older-page': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: unknown([wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), wasAsked('s3', 'k1', 'NEWER asked'), became('s3', 'k1', 'approved', 'phone'), toldTo('s3', 12, 'NEWER told', 8000), toldEnd('s3', 12, 'done', 7900), ['choice', {choice: {id: 'c1', question: 'NEWER choice', options: ['Red', 'Blue']}}], ...fine1('r1', 's3', 'Its checks run now.', 7000), ['showed', {}], wrote('m2', 'And now?', 6000), begun('m2'), ...ends('It is done.', 5900)]), act: async p => {
+    await p.locator('#log > .a', {hasText: 'It is done.'}).waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'about', 'Its checks r', 'steps', 'you', 'It is done.', 'end'); if (/NEWER/.test(await p.locator('body').innerText())) throw new Error('a step that it does not know shows');
+  }},
   // Two hundred in a row: the page reads back until something shows, stops there, and can go on to the first message.
   'nothing-many': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: sealed([wrote('m1', 'The very first message', 90000), begun('m1'), ...ends(tall('First', 40), 89000), ...[...Array(200)].flatMap((_, i) => fine1('h' + i, ['s1', 's2', 's3'][i % 3], `HIDDEN ${i}.`, 80000 - i * 300))]), act: async p => {
     await p.waitForFunction(() => ses.first <= 1 && !ses.busy); await calm(p); await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p); await p.getByText('The very first message').waitFor(); await showsAre(p, 'you', 'First begins', 'end');

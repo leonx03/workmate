@@ -3096,7 +3096,7 @@ function askBox(x, cls, kept) {
     if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), way.length ? '' : el('span', {}, 'This conversation'), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
     if (x.over) {
       const says = overBelow(x), now = says.map(e => e.textContent).join('\n'); if (ended === now) return;
-      const at = body.contains(document.activeElement); if (x.row === d && !ended) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
+      const at = body.contains(document.activeElement); if (x.row === d && !ended) d.style.minHeight = d.getBoundingClientRect().height + 'px'; // until the tray folds, so nothing slides under a finger
       ended = now; d.classList.add('over'); body.over = true; body.replaceChildren(...says); if (at) (line.querySelector('button') || $('log')).focus({preventScroll: true});
     } else if (q) { q.until(); q.draw() } else says.textContent = a.private ? 'What it asks shows only in the session itself.' : deskSays(a.session);
   };
