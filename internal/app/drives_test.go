@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -322,4 +324,69 @@ func TestTheDrivesAreLookedAtByThemselves(t *testing.T) {
 	go func() { a.watchMissing(ctx); close(done) }()
 	t.Cleanup(func() { <-done })
 	eventually(t, "it knows the drives", func() bool { now := a.Drives(); return len(now) == 1 && now[0].Level == wire.GettingFull })
+}
+
+// How low a drive was is only in the memory of the app. So that an app starts or links again while
+// the drive is as low as before may not open again what a person closed. This is with a real server.
+func TestWhatWasClosedStaysSoWhenTheAppComesBack(t *testing.T) {
+	n, phone := newNetwork(t)
+	t.Setenv("TMPDIR", n.dir)
+	t.Setenv("TMP", n.dir)
+	dir, free := t.TempDir(), map[string]int64{"C:": 9}
+	var m *madeUpDrives
+	start := func() (*App, func()) {
+		a, err := Open(Options{Dir: dir, Client: &http.Client{Transport: peer{"pc", n.url}}, Agent: &agent.Host{}})
+		ok(t, err)
+		m = madeUpOn(a, map[string]string{dir: "C:", n.dir: "C:"}, free)
+		return a, n.run(a)
+	}
+	pc := ""
+	shown := func() (d wire.ShownDrive) { // as a page has it that opens now
+		t.Helper()
+		r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://workmate/api/live", nil)
+		resp, err := phone.Do(r)
+		ok(t, err)
+		defer resp.Body.Close()
+		lines := bufio.NewReader(resp.Body)
+		for {
+			line, err := lines.ReadString('\n')
+			ok(t, err)
+			if text, is := strings.CutPrefix(line, "data: "); is {
+				var st wire.State
+				ok(t, json.Unmarshal([]byte(text), &st))
+				for _, c := range st.Computers {
+					if pc = c.ID; len(c.Drives) == 1 {
+						d = c.Drives[0]
+					}
+				}
+				return d
+			}
+		}
+	}
+	wants := func(when, level string, closed bool) {
+		t.Helper()
+		eventually(t, when, func() bool { d := shown(); return d.Level == level && d.Closed == closed })
+	}
+
+	a, stop := start()
+	wants("almost full", wire.AlmostFull, false)
+	if code, text := n.do(phone, "POST", "/api/drives/close", map[string]string{"computer": pc, "drive": "C:", "level": wire.AlmostFull}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	wants("closed", wire.AlmostFull, true)
+
+	n.open() // another start of the server, so the app links again
+	wants("closed after a new link", wire.AlmostFull, true)
+
+	stop()
+	a, stop = start()
+	wants("closed after a new start of the app", wire.AlmostFull, true)
+
+	stop()
+	m.has("C:", 11) // the app that starts does not know that it was almost full
+	a, _ = start()
+	wants("getting full", wire.GettingFull, false)
+	m.has("C:", 9)
+	a.tellDrives(t.Context())
+	wants("a new dip", wire.AlmostFull, false)
 }

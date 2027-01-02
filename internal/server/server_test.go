@@ -36,7 +36,7 @@ type net struct {
 func newNet(t testing.TB) *net { return newNetIn(t, t.TempDir()) }
 
 func newNetIn(t testing.TB, dir string) *net {
-	srv, err := New(Options{Dir: dir, HostOK: func(h string) bool { return h == "workmate" },
+	srv, err := New(Options{Dir: dir, DriveOf: noDriveHere, HostOK: func(h string) bool { return h == "workmate" },
 		Identify: func(r *http.Request) (wire.Peer, error) {
 			id := r.Header.Get("X-Peer")
 			return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -156,7 +156,7 @@ func TestOnlyLinkedDevices(t *testing.T) {
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/sessions/x/memory"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}, {"GET", "/api/repos"},
-		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"},
+		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}, {"POST", "/api/app/disk"}, {"POST", "/api/drives/close"}, {"GET", "/api/notices"}, {"POST", "/api/notices"}, {"DELETE", "/api/notices"}, {"POST", "/api/notices/shown"},
 		{"GET", "/api/tools"}, {"POST", "/api/tools"}, {"POST", "/api/tools/finish"}, {"POST", "/api/tools/x"}, {"DELETE", "/api/tools/x"}, {"POST", "/api/tools/x/ended"}, {"POST", "/api/tools/x/begin"}, {"POST", "/api/tools/x/same"}, {"POST", "/api/tools/x/try"},
 		{"GET", "/api/app/tools"}, {"POST", "/api/app/tools/calls"}, {"GET", "/api/app/tools/calls/x"}, {"DELETE", "/api/app/tools/calls/x"}}
 	for _, p := range paths {
@@ -1026,7 +1026,7 @@ func TestOneServerForOneFolder(t *testing.T) {
 // What cannot be read stays as it is, and says which file it is. The folder is free
 // after that, so that a next try can go well.
 func TestADamagedFileStaysAsItIs(t *testing.T) {
-	for _, name := range []string{"devices.json", "rooms.json", "starts.json", "arrivals.json", "stops.json", "notices.json", "files/list.json", "added/list.json"} {
+	for _, name := range []string{"devices.json", "rooms.json", "starts.json", "arrivals.json", "stops.json", "notices.json", "drives.json", "files/list.json", "added/list.json"} {
 		dir := t.TempDir()
 		s, err := New(Options{Dir: dir})
 		if err != nil {
