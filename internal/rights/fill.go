@@ -108,6 +108,21 @@ func JustAsks(list []wire.Folder, f *wire.Folder, account, model string) bool {
 	return level(f, account, wire.Who) == wire.Asks && !Marked(f, account, wire.Who) && source(list, f, account, wire.Who) == nil
 }
 
+// SetToAsk reports whether somebody set that an account asks before it works in a folder with a
+// model: for that model, or for the account there or in a folder around it. A model whose name
+// nobody knows can be any of them.
+func SetToAsk(list []wire.Folder, f *wire.Folder, account, model string) bool {
+	if l, ok := f.Models[account][model]; ok && model != "" {
+		return Least(l, wire.Yes) == wire.Asks
+	}
+	for _, l := range f.Models[account] {
+		if model == "" && Least(l, wire.Yes) == wire.Asks {
+			return true
+		}
+	}
+	return level(f, account, wire.Who) == wire.Asks && RuleOf(list, f, account, wire.Who) != nil
+}
+
 // outward gives the linked folders around another one, the nearest first.
 func outward(list []wire.Folder, f *wire.Folder) (out []*wire.Folder) {
 	for i := range list {
