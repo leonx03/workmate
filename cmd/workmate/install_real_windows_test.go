@@ -118,8 +118,7 @@ func TestRealInstall(t *testing.T) {
 		c.ends(t)
 		c.worksIn(t, work) // the page asks it with a window of Windows
 		c.start(t, download)
-		c.press(t, "Settings")
-		c.title(t, row)
+		c.settings(t, row)
 		ids := c.runs(download)
 
 		inWay := filepath.Dir(c.menu)
@@ -147,8 +146,7 @@ func TestRealInstall(t *testing.T) {
 	})
 	step(t, "the installed one has the same settings", func(t *testing.T) {
 		typed(t)
-		c.press(t, "Settings")
-		c.title(t, "Diagnostics") // near the end of that page
+		c.settings(t, "Diagnostics") // near the end of that page
 		if now := c.reads(""); slices.Contains(now, row) || len(c.runs(c.program)) != 1 || len(c.runs(download)) > 0 {
 			t.Errorf("there run %v, and the window has %q", c.running(), now)
 		}
@@ -165,8 +163,7 @@ func TestRealInstall(t *testing.T) {
 			t.Errorf("the settings are not the same: %q and %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(now)))
 		}
 		c.start(t, download)
-		c.press(t, "Settings")
-		c.title(t, row) // who removed it can install it again
+		c.settings(t, row) // who removed it can install it again
 		c.ends(t)
 		os.Remove(filepath.Dir(c.menu)) // it is empty, and below a file stands there
 	})
@@ -285,6 +282,7 @@ type computer struct {
 	to                                     io.Writer     // of the reader
 	from                                   *bufio.Scanner
 	wrong                                  string // what the reader last could not do
+	again                                  bool   // Settings was pressed a second time: see settings
 }
 
 // reader reads the window of a program and presses its buttons, as a program for people who
@@ -625,6 +623,29 @@ func (c *computer) title(t *testing.T, want string) {
 func (c *computer) press(t *testing.T, button string) {
 	t.Helper()
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
+}
+
+// settings opens Settings in an app that just started, and waits until the page says want. The browser
+// of Windows can take that press from the reader and never pass it on, once in many starts: the page
+// listens and the button is on, and it hears no click. So it presses once more if the first page still
+// stands there. Only once in the whole test, so a page that loses presses itself still fails.
+func (c *computer) settings(t *testing.T, want string) {
+	t.Helper()
+	c.press(t, "Settings")
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if slices.Contains(c.reads(""), want) {
+			return
+		}
+	}
+	if now := c.reads(""); slices.Contains(now, "Choose a session, or start a new one.") {
+		if c.again {
+			t.Fatalf("a press on Settings came to nothing for the second time. The window has: %q", now)
+		}
+		c.again = true
+		t.Log("the press on Settings came to nothing, so it is pressed once more")
+		c.press(t, "Settings")
+	}
+	c.title(t, want)
 }
 
 // leads presses its way to what the window has to show. A press can be lost: the page draws a form
