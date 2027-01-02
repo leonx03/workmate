@@ -44,7 +44,11 @@ func TestEachWayToGitHubGoesByTheSameRules(t *testing.T) {
 		own        bool // it is about the folder of the session, so about both repositories
 	}{
 		{"nobody set anything", wire.ModeAuto, nil, wire.Yes, false},
-		{"ask first, and nobody set it", wire.ModeAsk, nil, wire.Yes, false},
+		{"ask first, and nobody set it", wire.ModeAsk, nil, wire.Asks, true},
+		{"ask first, and the linked folder has a yes", wire.ModeAsk, []wire.Change{rule(outer, "o", wire.Push, wire.Yes)}, wire.Yes, false},
+		{"ask first, and the linked folder asks", wire.ModeAsk, []wire.Change{rule(outer, "o", wire.Push, wire.Asks)}, wire.Asks, true},
+		{"ask first, and the linked folder is on never", wire.ModeAsk, []wire.Change{rule(outer, "o", wire.Push, wire.No)}, wire.No, true},
+		{"ask first, nobody set it where it is linked, and the clone has a yes of its own", wire.ModeAsk, onward(clone), wire.Asks, true},
 		{"linked folder asks", wire.ModeAuto, []wire.Change{rule(outer, "o", wire.Push, wire.Asks)}, wire.Asks, true},
 		{"linked folder asks for changing files", wire.ModeAuto, []wire.Change{rule(outer, "o", wire.Write, wire.Asks)}, wire.Asks, true},
 		{"linked folder is on never", wire.ModeAuto, []wire.Change{rule(outer, "o", wire.Push, wire.No)}, wire.No, true},

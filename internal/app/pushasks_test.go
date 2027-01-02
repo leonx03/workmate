@@ -3,9 +3,11 @@ package app
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -39,16 +41,18 @@ func TestPushingFromAFolderInside(t *testing.T) {
 		around []wire.Change // on top of yes for all
 		inside []wire.Change // on top of auto mode and yes for all
 		want   string
+		open   bool // nobody set there how it pushes
 	}{
-		{"yes in both", wire.ModeAuto, nil, nil, goes},
-		{"around it pushing asks", wire.ModeAuto, []wire.Change{around("o", wire.Push, wire.Asks)}, nil, asks},
-		{"around it changing files asks", wire.ModeAuto, []wire.Change{around("o", wire.Write, wire.Asks)}, nil, asks},
-		{"around it the internet asks", wire.ModeAuto, []wire.Change{around("o", wire.Net, wire.Asks)}, nil, goes},
-		{"around it pushing asks another account", wire.ModeAuto, []wire.Change{around("c", wire.Push, wire.Asks)}, nil, goes},
-		{"around it pushing is on never", wire.ModeAuto, []wire.Change{around("o", wire.Push, wire.No)}, nil, never},
-		{"inside pushing asks", wire.ModeAuto, nil, []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.Asks}}, asks},
-		{"ask first, yes in both", wire.ModeAsk, nil, nil, goes},
-		{"ask first, and around it pushing asks", wire.ModeAsk, []wire.Change{around("o", wire.Push, wire.Asks)}, nil, asks},
+		{"yes in both", wire.ModeAuto, nil, nil, goes, false},
+		{"around it pushing asks", wire.ModeAuto, []wire.Change{around("o", wire.Push, wire.Asks)}, nil, asks, false},
+		{"around it changing files asks", wire.ModeAuto, []wire.Change{around("o", wire.Write, wire.Asks)}, nil, asks, false},
+		{"around it the internet asks", wire.ModeAuto, []wire.Change{around("o", wire.Net, wire.Asks)}, nil, goes, false},
+		{"around it pushing asks another account", wire.ModeAuto, []wire.Change{around("c", wire.Push, wire.Asks)}, nil, goes, false},
+		{"around it pushing is on never", wire.ModeAuto, []wire.Change{around("o", wire.Push, wire.No)}, nil, never, false},
+		{"inside pushing asks", wire.ModeAuto, nil, []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.Asks}}, asks, false},
+		{"ask first, yes in both", wire.ModeAsk, nil, nil, goes, false},
+		{"ask first, and around it pushing asks", wire.ModeAsk, []wire.Change{around("o", wire.Push, wire.Asks)}, nil, asks, false},
+		{"ask first, and around it nobody set how it pushes", wire.ModeAsk, nil, nil, asks, true},
 	} {
 		mode(t, a, x.mode)
 		for _, what := range []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push} {
@@ -56,6 +60,14 @@ func TestPushingFromAFolderInside(t *testing.T) {
 		}
 		let(t, a, around("c", wire.Push, wire.Yes))
 		let(t, a, x.around...)
+		if x.open {
+			a.keep(func(c *Config) {
+				c.Folders = rights.Clone(c.Folders)
+				f := rights.Find(c.Folders, outer)
+				f.Set["o"] = slices.DeleteFunc(f.Set["o"], func(what string) bool { return what == wire.Push })
+			})
+			mode(t, a, x.mode) // it follows that again
+		}
 		let(t, a, onward(inner)...) // after it, or a yes that says the same is no rule
 		if !a.auto(a.works.get(at)) {
 			t.Fatalf("%s: the test proves nothing without auto mode", x.name)

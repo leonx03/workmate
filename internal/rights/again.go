@@ -15,7 +15,7 @@ import (
 type Again struct {
 	Folder string
 	Push   []string            // accounts that push
-	Auto   []string            // accounts that only push so by auto mode, where a rule asks that nobody set
+	Auto   []string            // accounts that only push so by auto mode, where changing files asks and nobody set that
 	Merge  map[string][]string // accounts that merge, for each repository where that was approved for good
 }
 
@@ -126,18 +126,18 @@ func (x *Again) look(list, shut []wire.Folder, places []string, id string) {
 // which folders are repositories and where those lead to, counts as what lets more go.
 func waysOf(list []wire.Folder, lands []string, folder string, places []string, id, m string) map[way]bool {
 	out := map[way]bool{}
-	sends := func(how string, f *wire.Folder, to string, set bool) {
-		if to == wire.Yes || sendsBy(f, id, to, set) == wire.Yes {
+	sends := func(how string, f *wire.Folder, to string, asks bool) {
+		if to == wire.Yes || sendsBy(f, id, to, asks) == wire.Yes {
 			out[way{how: how, auto: to != wire.Yes}] = true
 		}
 	}
 	commands := func(f *wire.Folder) bool { // also those that push
 		return f != nil && !f.Local && f.Direct && Free(f, id) && Of(f, id).Push == wire.Yes && Reach(f, id, m) != wire.No
 	}
-	lets := func(f *wire.Folder) bool { // one that asks only does so where somebody set that
+	lets := func(f *wire.Folder) bool { // where only changing files asks, and nobody set that, it goes on
 		r := Of(f, id)
 		to := Least(r.Push, Least(r.Write, wire.Yes))
-		return !f.Local && (to == wire.Yes || to == wire.Asks && !PushSetToAsk(list, f, id)) && Reach(f, id, m) != wire.No
+		return !f.Local && (to == wire.Yes || to == wire.Asks && !PushAsks(list, f, id)) && Reach(f, id, m) != wire.No
 	}
 	direct := false
 	for i := range list {
@@ -148,11 +148,11 @@ func waysOf(list []wire.Folder, lands []string, folder string, places []string, 
 		if f == nil || f.Local || !f.Sandbox && !f.Direct || Reach(f, id, m) == wire.No {
 			continue
 		}
-		sends("from "+at, f, Least(Of(f, id).Push, Of(f, id).Write), PushSetToAsk(list, f, id))
+		sends("from "+at, f, Least(Of(f, id).Push, Of(f, id).Write), PushAsks(list, f, id))
 		if from := ReposFor(list, at, id, m); from != nil {
 			for _, r := range from.Repos {
-				to, set, _ := pushes(list, at, id, m, r)
-				sends("a copy of "+r+" from "+at, f, to, set)
+				to, asks, _ := pushes(list, at, id, m, r)
+				sends("a copy of "+r+" from "+at, f, to, asks)
 			}
 		}
 		free := !keepsAway(list, at, id, m) // else no command of a session with copies reaches GitHub
@@ -172,7 +172,7 @@ func waysOf(list []wire.Folder, lands []string, folder string, places []string, 
 					out[way{how: "a command from " + at, repo: r}] = true
 				}
 			}
-			if to, set, got := pushes(list, at, id, m, r); got && free && sendsBy(f, id, to, set) == wire.Yes {
+			if to, asks, got := pushes(list, at, id, m, r); got && free && sendsBy(f, id, to, asks) == wire.Yes {
 				out[way{how: "a copy from " + at, repo: r}] = true
 			}
 			says := linkedTo(list, at, r)
@@ -265,9 +265,9 @@ func landed(list []wire.Folder) (out []string) {
 }
 
 // sendsBy gives what the tool for pushing does with a repository, where the rules say to: auto mode
-// of the folder that the session works in lets it go on where nobody set that it asks.
-func sendsBy(f *wire.Folder, account, to string, set bool) string {
-	if to != wire.No && !set && GoesOn(f, account) {
+// of the folder that the session works in lets it go on, but not where pushing itself asks.
+func sendsBy(f *wire.Folder, account, to string, asks bool) string {
+	if to != wire.No && !asks && GoesOn(f, account) {
 		return wire.Yes
 	}
 	return to

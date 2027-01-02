@@ -1530,7 +1530,7 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 		{"pushing from a copy with the tool", wire.ModeAuto, place{sandbox: true, who: rule("", yes, no, yes, asks), repos: one}, place{sandbox: true, auto: true, who: rule("", yes, no, yes, asks), repos: one},
 			nil, false, rule("", yes, no, yes, yes), yes, []string{"auto no yes more but ask"}},
 		{"pushing from a copy with the tool, where nobody set that", wire.ModeAsk, place{sandbox: true, who: rule("", yes, no, yes, asks), repos: one, open: true}, place{sandbox: true, auto: true, who: rule("", yes, no, yes, asks), repos: one, open: true},
-			nil, false, rule("", yes, no, yes, yes), yes, []string{"auto no yes more but ask", "push me/one ask ask more"}},
+			nil, false, rule("", yes, no, yes, yes), yes, []string{"auto no yes more but ask"}},
 		{"commands about a copy, beside one that is away", wire.ModeAsk, place{direct: true, who: commands, repos: both, away: "two"}, place{sandbox: true, direct: true, who: commands, repos: both, away: "two"},
 			nil, false, wire.Rule{}, yes, []string{"push me/one yes yes more"}},
 		{"merging from another folder", wire.ModeAuto, place{sandbox: true, auto: true, who: rule("", yes, yes, yes, asks), repos: one}, place{sandbox: true, auto: true, who: all, repos: one},
@@ -2319,7 +2319,7 @@ type person struct {
 	push        string            // what mayPush says
 	away        bool              // one of its copies stays away from GitHub
 	copies      map[string]string // the same for the repositories of which it has a copy: mayPushCopy
-	set         map[string]bool   // of those: somebody set that pushing asks, where it is linked or for its clone
+	asks        map[string]bool   // of those: pushing asks, where it is linked or for its clone, also under auto mode
 	merges      map[string]string // what mayMerge lets it do in a repository
 	lands, does map[string]bool
 
@@ -2329,7 +2329,7 @@ type person struct {
 
 func meets(list []wire.Folder, path, id, model string, own bool, mode string) *person {
 	f := Around(list, path)
-	p := &person{f: f, id: id, model: model, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, set: map[string]bool{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}, open: map[string]bool{}, near: map[string]bool{}}
+	p := &person{f: f, id: id, model: model, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, asks: map[string]bool{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}, open: map[string]bool{}, near: map[string]bool{}}
 	if f.Local {
 		p.push = wire.No
 	}
@@ -2354,7 +2354,7 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 			for _, at := range []string{from.Path, clone} {
 				if g := Find(list, at); g != nil {
 					for what, l := range map[string]string{wire.Push: Of(g, id).Push, wire.Write: Of(g, id).Write} {
-						p.set[r] = p.set[r] || l == wire.Asks && RuleOf(list, g, id, what) != nil
+						p.asks[r] = p.asks[r] || l == wire.Asks && (what == wire.Push || RuleOf(list, g, id, what) != nil)
 					}
 				}
 			}
@@ -2391,7 +2391,7 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 			}
 			if h := Find(list, clone); h != nil && slices.Contains(g.Repos, r) {
 				for what, l := range map[string]string{wire.Push: Of(h, id).Push, wire.Write: Of(h, id).Write} {
-					if l = Least(l, wire.Yes); l == wire.No || l == wire.Asks && RuleOf(list, h, id, what) != nil {
+					if l = Least(l, wire.Yes); l == wire.No || l == wire.Asks && (what == wire.Push || RuleOf(list, h, id, what) != nil) {
 						p.merges[r] = Least(p.merges[r], l)
 					}
 				}
@@ -2508,7 +2508,7 @@ func (p *person) may(direct bool, act string, only ...string) string {
 			if copy && act != its && to == no {
 				return no
 			}
-			return goesIf(all && (!copy || act == its || !p.set[repo]))
+			return goesIf(all && (!copy || act == its || !p.asks[repo]))
 		}
 		if command() == no { // nothing else goes there
 			return no
@@ -2524,7 +2524,7 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		if level == no {
 			return no
 		}
-		if p.set[repo] && act != its { // then only what was approved for good counts
+		if p.asks[repo] && act != its { // then only what was approved for good counts
 			return goesIf(has(kinds.Issues+repo) || has(kinds.Comments+repo))
 		}
 		return goesIf(granted(kinds.Issues+repo) || granted(kinds.Comments+repo))
@@ -2550,7 +2550,7 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		if to := cmp.Or(p.copies[repo], no); to != asks {
 			return to
 		}
-		return goesIf(auto && !p.set[repo])
+		return goesIf(auto && !p.asks[repo])
 	case besides: // it is the same wherever sessions of this folder run
 		if p.push == no || p.merges[repo] == no {
 			return no

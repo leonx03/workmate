@@ -556,7 +556,8 @@ func namedRules(list []wire.Folder, w work, dir, repo string) []*wire.Folder {
 	return linkedRules(list, "", repo)
 }
 
-// pushByName gives the right to push by those rules. It asks only where somebody set that.
+// pushByName gives the right to push by those rules. That an account asks before it works there counts
+// only where somebody set that.
 func (a *App) pushByName(w work, rules ruler, dir, repo string) string {
 	level := wire.Yes
 	for _, f := range namedRules(rules.list, w, dir, repo) {
@@ -609,13 +610,12 @@ func (a *App) whyNoPush(w work, act agent.Action) string {
 	return whyNever
 }
 
-// ruledPush is what a folder says about pushing, where a command goes on by itself. It asks only
-// where somebody set that.
+// ruledPush is what a folder says about pushing, where a command goes on by itself; see rights.PushAsks.
 func ruledPush(list []wire.Folder, f *wire.Folder, account string) string {
 	level := pushSays(f, account)
 	if f.Local {
 		return wire.No
-	} else if level == wire.Asks && !rights.PushSetToAsk(list, f, account) {
+	} else if level == wire.Asks && !rights.PushAsks(list, f, account) {
 		return wire.Yes
 	}
 	return level
