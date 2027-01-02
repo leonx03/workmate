@@ -178,7 +178,15 @@ func TestTogether(t *testing.T) {
 	answered := func(events []wire.Event) bool {
 		return slices.ContainsFunc(events, func(e wire.Event) bool { return e.Kind == wire.Text && strings.Contains(e.Text, words) })
 	}
-	x.until("the made-up model answers", func() bool { return answered(x.events(made.ID)) }, func() string { return x.about(made.ID) })
+	x.until("the made-up model answers", func() bool {
+		events := x.events(made.ID)
+		for _, e := range events { // it works on the computer itself, so a person is asked first
+			if e.Kind == wire.Ask && !slices.ContainsFunc(events, func(a wire.Event) bool { return a.Kind == wire.Answer && a.ID == e.ID }) {
+				do(x.phone, "POST", "/api/sessions/"+made.ID+"/answer", map[string]any{"id": e.ID, "ok": true}, nil)
+			}
+		}
+		return answered(events)
+	}, func() string { return x.about(made.ID) })
 	w.works(version, old, commit(1))
 	config := func() (m map[string]any) {
 		t.Helper()
