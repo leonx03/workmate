@@ -170,8 +170,27 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 			}) {
 			return false
 		}
-		return real == own || a.inside(w, session, path) || slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
+		if real == own || a.inside(w, session, path) {
+			return !a.asksBelow(w, rules, real)
+		}
+		return slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
 	}
+}
+
+// asksBelow reports whether a place is in a linked folder below that of the session
+// where commands ask or are never, because of a rule that is not the one of the session's own folder.
+// What a person approved here does not count there. A folder that only follows this one
+// asks nothing of its own.
+func (a *App) asksBelow(w work, rules ruler, real string) bool {
+	here := rights.Around(rules.list, w.Folder)
+	return slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool {
+		ruled := func(account, what string) bool {
+			up := rights.RuleOf(rules.list, f, account, what)
+			return up != nil && up != rights.RuleOf(rules.list, here, account, what)
+		}
+		r := rights.Of(f, w.Account)
+		return !a.letInto(w, f) && (rights.Least(r.Run, wire.Yes) != wire.Yes && ruled(w.Account, wire.Run) || rights.Least(r.Write, wire.Yes) != wire.Yes && ruled(w.Account, wire.Write) || !f.Direct && ruled("", wire.Place))
+	})
 }
 
 // auto reports whether what would ask goes on by itself for a session: putting
