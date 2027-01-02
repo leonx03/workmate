@@ -330,8 +330,8 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 		never()
 		return
 	}
-	if me.Alone >= maxAlone || me.Halter != "" { // it hears it once a person wrote something there
-		http.Error(w, "this session does not hear it before the user writes in it", http.StatusConflict)
+	if me.Alone >= maxAlone || me.Awaits || me.Halter != "" { // it hears it once somebody wrote something there
+		http.Error(w, "this session does not hear it before somebody writes in it", http.StatusConflict)
 		return
 	}
 	s.keys.mu.Lock()

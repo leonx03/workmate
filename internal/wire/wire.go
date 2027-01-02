@@ -494,6 +494,8 @@ type Choice struct {
 	Answer  int64  `json:"answer,omitempty"` // the Seq of the message that answered it
 	Option  int    `json:"option,omitempty"` // that it chose, from 1; 0 is words of their own
 	Words   string `json:"words,omitempty"`  // those words
+	Lets    string `json:"lets,omitempty"`   // while it is open: its thread is a Lead that is locked, and an answer with this mark lets that go on
+	Lock    string `json:"lock,omitempty"`   // of the answer: see AnswerTo.Lock
 }
 
 // How a choice ended, for Choice.How.
@@ -510,7 +512,15 @@ type AnswerTo struct {
 	Option int    `json:"option,omitempty"` // from 1; 0 is words of their own
 	Words  string `json:"words,omitempty"`  // those
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
+	Lets   string `json:"lets,omitempty"`   // the mark of the lock that the card showed; see Choice.Lets
+	Lock   string `json:"lock,omitempty"`   // what became of that lock, by the server: LockLifted or LockLeft; empty if the card showed none
 }
+
+// What an answer did with the lock that its card showed.
+const (
+	LockLifted = "lifted"
+	LockLeft   = "left" // something changed meanwhile, so it is as it was
+)
 
 // Showed is the place in the conversation of a Coordinator where a person asked what waits for them: a
 // page draws the list there. It says nothing else, and holds nothing of what waited. Only the server
@@ -519,8 +529,12 @@ const Showed = "showed"
 
 // Counted says in a Lead that a person wrote to the Coordinator right above it, with the message ID: the
 // messages in a row without a person count from there again. Without OK that message was taken back before
-// a model got it, so it counts no more. It is no message, and lifts no lock. Only the server makes this
-// step, and no model and no page gets it.
+// a model got it, so it counts no more. It is no message. Only the server makes this step, and no model
+// and no page gets it.
+//
+// It lifts a lock only with Event.Lifted: then that message answered a Choice about this Lead. From there
+// the Lead waits for a message, and hears nothing of what it missed. Without an ID the step says that this
+// wait is over, because the Lead gave out work itself.
 const Counted = "counted"
 
 // Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
@@ -645,6 +659,9 @@ type Event struct {
 	// Counts is of a message of a person to a Coordinator: it counts for the leads right under that one too;
 	// see Counted. Only the server says so, when it writes the message; no page and no model gets it.
 	Counts bool `json:"counts,omitempty"`
+
+	// Lifted is of a Counted; see there.
+	Lifted bool `json:"lifted,omitempty"`
 
 	// Closes is of the message that made a list of steps one line, and of the Got or Read with which its
 	// turn began. The server adds it when it gives that step to a page, and never keeps it.
@@ -824,6 +841,7 @@ type Session struct {
 	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
 	Wrote  bool   `json:"-"` // a person wrote in it, and the supervisor gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
+	Awaits bool   `json:"-"` // an answer to the Coordinator lifted its lock, and it hears nothing before a message comes; see Counted
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest

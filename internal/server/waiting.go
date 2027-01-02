@@ -510,12 +510,17 @@ func (s *Server) lastSaid(x wire.Session) string {
 	return ""
 }
 
-// countsIn says whether a message of a person to a coordinator counts in this session too, as it is now:
-// a lead right under it that is not locked, with something to count. What was stopped, put away or taken
-// over stays as it is, and so does what is on a local model.
+// fitsUnder says whether what a person says to a coordinator can mean something for the count or the lock
+// of this session, as it is now: a lead right under it. What was stopped, put away or taken over stays as
+// it is, and so does what is on a local model.
+func fitsUnder(boss string, x wire.Session) bool {
+	return x.Role == wire.Lead && x.Parent == boss && x.Halter == "" && !x.Archived && x.Next == "" && !x.Own
+}
+
+// countsIn says whether a message of a person to a coordinator counts in this session too: it is not
+// locked, and has something to count.
 func countsIn(boss string, x wire.Session) bool {
-	return x.Role == wire.Lead && x.Parent == boss && x.Alone > 0 && x.Alone < maxAlone &&
-		x.Halter == "" && !x.Archived && x.Next == "" && !x.Own
+	return fitsUnder(boss, x) && x.Alone > 0 && x.Alone < maxAlone
 }
 
 // countUnder lets a message of a person to a coordinator count in its leads, and gives those. It starts

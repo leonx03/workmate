@@ -710,7 +710,7 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 				if n++; marks && n%5 == 4 {
 					between = wire.Event{Kind: wire.Showed}
 				} else if marks && n%7 == 0 {
-					between = wire.Event{Kind: wire.Counted, ID: "SECRETASK", OK: n%2 == 0}
+					between = wire.Event{Kind: wire.Counted, ID: "SECRETASK", OK: n%2 == 0, Lifted: n%3 == 0}
 				} else if marks {
 					between = wire.Event{Kind: wire.Asked, Asked: &wire.AskMark{Session: kid, ID: "SECRETASK", Seq: 3, How: []string{"", wire.AskApproved, wire.AskLeft}[n%3], By: "SECRETPHONE"}}
 					if n%2 == 0 {
@@ -2328,7 +2328,7 @@ func TestCountedForNothingElse(t *testing.T) {
 			return n, 0
 		},
 		"a browser beside agents": func(c chooser, _, _ string) (int, int) {
-			return browser(c, `{"text":"go","counts":true,"lets":"x"}`), http.StatusNoContent
+			return browser(c, `{"text":"go","counts":true}`), http.StatusNoContent
 		},
 		"an answer in such a browser": func(c chooser, _, _ string) (int, int) {
 			return browser(c, `{"text":"No","answers":"c1"}`), http.StatusForbidden

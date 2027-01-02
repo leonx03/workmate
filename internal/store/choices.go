@@ -24,6 +24,9 @@ type Choice struct {
 	With bool    `json:"-"` // of the answer: see wire.AnswerTo
 	In   []int64 `json:"-"` // each message with that answer: more than one if it was sent again
 	Anew []int64 `json:"-"` // the steps with which it opened again, because no model gets the answer
+
+	Lifter string `json:"-"` // the ID of the answer, if that lifted the lock of the thread
+	Mark   string `json:"-"` // of that lock
 }
 
 // Choices gives all of them, the oldest first, as they are now. The words of an answer are
@@ -124,6 +127,9 @@ func (s *session) choose(ev wire.Event) {
 				}
 				if x.How == "" { // else it is the same answer, sent again
 					x.How, x.By, x.Answer, x.Option, x.Words, x.With = wire.ChoiceAnswered, ev.By, ev.Seq, a.Option, a.Words, a.With
+					if x.Lock = a.Lock; a.Lock == wire.LockLifted {
+						x.Lifter, x.Mark = ev.ID, a.Lets
+					}
 				}
 			})
 		}
@@ -150,6 +156,13 @@ func (s *session) reopens(seq, at int64) {
 	}
 	x.In, x.Anew = nil, append(slices.Clone(x.Anew), at)
 	x.How, x.By, x.Answer, x.Option, x.Words, x.With = "", "", 0, 0, "", false
+	if x.Lifter != "" {
+		if s.unlifted == nil {
+			s.unlifted = map[string]bool{}
+		}
+		s.unlifted[x.Lifter] = true
+	}
+	x.Lock, x.Lifter, x.Mark = "", "", ""
 	s.choicesInRow()
 }
 
