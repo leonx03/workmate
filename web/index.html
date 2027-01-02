@@ -4556,19 +4556,24 @@ function driveRow() {
   return {n: low.filter(x => x.level === 'almost').length, row: el('button', {class: 'row low', 'data-k': 'drives', 'aria-haspopup': 'dialog', title: 'Drive ' + name.join(''), onclick: () => showDrives()}, el('b', {}, `Drive ${short}${almost ? '' : ' is getting full'}`), almost ? el('span', {class: 'st asking'}, LOW.almost) : '',
     el('small', {}, `${driveRoom(x.free)} free${at.length ? ' · ' + (at.length > 40 ? at.slice(0, 39).join('') + '…' : at.join('')) : ''}${low.length > 1 ? `, and ${low.length - 1} more` : ''}`))};
 }
-const driveShut = new Set(load('driveShut', [])); // the almost full ones of which the dialog was closed here
+const driveShut = new Set(load('driveShut', [])); // the almost full ones of which the dialog was closed here, as long as the server does not say that it knows
 const driveNew = x => x.level === 'almost' && !x.closed && !driveShut.has(x.key);
 const closeDrive = x => call('POST', '/api/drives/close', {computer: x.at, drive: x.name, level: x.level});
+// driveClosed marks a drive as closed until the next news, which says how it really is.
+const driveClosed = x => { const now = drivesOn(x.at).find(y => y.name === x.name); if (now?.level === x.level) now.closed = true };
 // shutDrive keeps for all devices that the dialog of a drive was closed. What the server does not
-// keep, this device does, or the dialog comes back each time that the page loads.
+// keep, this device does, or the dialog comes back each time that the page loads. What it does keep,
+// only the server tells: a page that slept did not hear that there was room in between.
 async function shutDrive(x) {
   driveShut.add(x.key); const stays = () => keep('driveShut', [...new Set([...load('driveShut', []), x.key])]);
   if (!mayWipe()) return stays();
-  try { await closeDrive(x) } catch (e) { if (e.status === 409) return; stays(); if (e.status !== 403) note('Closed only on this device, so others can still show it. ' + sentence(e.message)) }
+  try { await closeDrive(x) } catch (e) { if (e.status !== 409) return stays() }
+  driveClosed(x); driveShut.delete(x.key);
 }
-// driveNews comes after each news of drives. At another level the dialog may come again.
+// driveNews comes after each news of drives. At another level, or once the server knows that it was
+// closed, this device has nothing to remember.
 function driveNews() {
-  for (const x of drivesKnown()) if (x.level !== 'almost' && driveShut.delete(x.key)) keep('driveShut', load('driveShut', []).filter(k => k !== x.key));
+  for (const x of drivesKnown()) if ((x.level !== 'almost' || x.closed) && driveShut.delete(x.key)) keep('driveShut', load('driveShut', []).filter(k => k !== x.key));
   driveLook();
 }
 // driveLook opens the dialog by itself, once for each time that a drive gets almost full: only with the
@@ -4597,10 +4602,11 @@ function showDrives(itself) {
     el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   const hide = async x => {
     if (busy) return; busy = x.key; wrong = ''; box.fill();
-    try { await closeDrive(x); const now = drivesOn(x.at).find(y => y.name === x.name); if (now?.level === x.level) now.closed = true; drawList() } catch (e) { wrong = e.status === 409 ? 'This changed meanwhile, so nothing was hidden.' : 'Not hidden. ' + sentence(e.message) }
+    try { await closeDrive(x); driveClosed(x); drawList() } catch (e) { wrong = e.status === 409 ? 'This changed meanwhile, so nothing was hidden.' : 'Not hidden. ' + sentence(e.message) }
     busy = ''; box.fill();
   };
   box.fill = () => {
+    if (box.isConnected && !box.open) return; // it is closing, and nobody saw in it what comes now
     low = lowDrives(); if (!low.length || itself && !low.some(driveNew)) return box.close(); // there is room again, or it was closed on another device
     const one = low.length === 1, title = x => `Drive ${honestly(x.name)} is ${LOW[x.level]}`, says = one ? title(low[0]) : `${low.length} drives run low`, wsl = low.some(x => x.on?.some(y => y.what === 'wsl'));
     if (head.textContent !== says) head.textContent = says;
