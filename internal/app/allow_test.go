@@ -182,6 +182,59 @@ func TestTheInternetByKind(t *testing.T) {
 	}
 }
 
+// A command in the sandbox reaches a site by what the rules say about that site. A yes
+// for searching the web is for searching.
+func TestACommandReachesASiteByItsOwnYes(t *testing.T) {
+	const site, other = "docs.example.com", "files.example.org"
+	search := agent.Action{What: wire.Net}
+	for name, c := range map[string]struct {
+		net           string
+		always, allow []string // for good, and for the session
+		hosts         []string
+		search        string
+		site, other   bool
+	}{
+		"nothing approved":             {net: wire.Asks, search: wire.Asks},
+		"searching, for good":          {net: wire.Asks, always: []string{kinds.Search}, search: wire.Yes},
+		"searching, for the session":   {net: wire.Asks, allow: []string{kinds.Search}, search: wire.Yes},
+		"reading the site":             {net: wire.Asks, always: []string{kinds.Site + site}, search: wire.Asks},
+		"a kind of command":            {net: wire.Asks, always: []string{kinds.Run + "curl"}, search: wire.Asks},
+		"auto mode, internet asks":     {net: wire.Asks, always: []string{kinds.Auto}, search: wire.Asks},
+		"the site, for good":           {net: wire.Asks, always: []string{kinds.Reach + site}, search: wire.Asks, site: true},
+		"the site, for the session":    {net: wire.Asks, allow: []string{kinds.Reach + site}, search: wire.Asks, site: true},
+		"the site, answered before":    {net: wire.Asks, hosts: []string{site}, search: wire.Asks, site: true},
+		"searching and the site":       {net: wire.Asks, always: []string{kinds.Search, kinds.Reach + site}, search: wire.Yes, site: true},
+		"internet on yes":              {net: wire.Yes, search: wire.Yes, site: true, other: true},
+		"auto mode, internet on yes":   {net: wire.Yes, always: []string{kinds.Auto}, search: wire.Yes, site: true, other: true},
+		"internet on never, and a yes": {net: wire.No, always: []string{kinds.Search, kinds.Reach + site}, hosts: []string{site}, search: wire.No},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, dir, _ := direct(t)
+			changes := append(onward(dir)[:4], wire.Change{Folder: dir, Account: "o", What: wire.Net, To: c.net})
+			for _, k := range c.always {
+				changes = append(changes, always(dir, k, wire.Yes))
+			}
+			if err := a.Change("me", true, false, changes...); err != nil {
+				t.Fatal(err)
+			}
+			a.works.change("s", func(w *work) {
+				w.Place, w.Hosts = wire.Sandbox, c.hosts
+				for _, k := range c.allow {
+					w.Allow = append(w.Allow, "o "+k)
+				}
+			})
+			if got := a.decide("s", search); got != c.search {
+				t.Errorf("searching: %s, want %s", got, c.search)
+			}
+			for host, want := range map[string]bool{site: c.site, other: c.other} { // nobody is there to answer
+				if got, _ := a.mayReach("s", host); got != want {
+					t.Errorf("%s: %v, want %v", host, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestAutoMode(t *testing.T) {
 	a, dir, run := direct(t)
 	home := filepath.Dir(dir)

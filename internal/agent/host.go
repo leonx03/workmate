@@ -144,6 +144,7 @@ type Action struct {
 	Dir     string // where it runs, if that is not the folder of the session
 	Now     string // where it surely runs, as the program of the agent says; nothing if that is not known
 	URL     string // for wire.Net
+	Host    string // for wire.Net: what a command in the sandbox wants to reach
 
 	Conversation string // of Claude Code, as the program itself calls it
 

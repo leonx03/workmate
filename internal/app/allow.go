@@ -100,6 +100,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 		}
 		return out
 	case wire.Net:
+		if act.Host != "" {
+			return []string{kinds.Reach + act.Host}
+		}
 		if act.URL == "" {
 			return []string{kinds.Search}
 		}
