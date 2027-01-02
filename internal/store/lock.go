@@ -22,20 +22,27 @@ var lockFile = systemLock
 // program, in another one, or in a container on the same system. It changes nothing
 // that is there. On a disk that has no locks it only says so in the log.
 func Lock(dir string) (unlock func(), err error) {
+	unlock, _, err = lockDir(dir)
+	return unlock, err
+}
+
+// lockDir is Lock, and says too whether the disk has locks, so that no other server has the folder.
+func lockDir(dir string) (unlock func(), alone bool, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := OpenToWrite(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if err := lockFile(f); errors.Is(err, ErrTaken) {
+	err = lockFile(f)
+	if errors.Is(err, ErrTaken) {
 		f.Close()
-		return nil, err
+		return nil, false, err
 	} else if err != nil {
 		log.Printf("this disk has no locks, so nothing stops a second server on the same folder: %v", err)
 	}
-	return letsGo(f), nil
+	return letsGo(f), err == nil, nil
 }
 
 func letsGo(f *os.File) func() {

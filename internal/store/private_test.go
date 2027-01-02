@@ -1316,6 +1316,63 @@ func TestAPrivateKeyThatDoesNotOpen(t *testing.T) {
 	}
 }
 
+// After an error no key of a thread stays in memory, and after Close none at all.
+func TestAnErrorForgetsThePrivateKey(t *testing.T) {
+	var keys [][]byte
+	was := aKey
+	aKey = func(key []byte) { keys = append(keys, key) }
+	t.Cleanup(func() { aKey = was })
+	forgotten := func(what string, want int) {
+		t.Helper()
+		if len(keys) != want {
+			t.Errorf("%s: %d keys came", what, len(keys))
+		}
+		for _, key := range keys {
+			if !bytes.Equal(key, make([]byte, len(key))) {
+				t.Errorf("%s: a key is still in memory", what)
+			}
+		}
+		keys = nil
+	}
+
+	dir, id := onePrivate(t)
+	forgotten("closed", 1)
+	files := onDisk(t, dir)
+	text, now := "threads/"+id.String(), "keys/"+id.String()+nowExt
+	for what, change := range map[string]func(map[string]string){
+		"no count":      func(x map[string]string) { delete(x, now) },
+		"a wrong count": func(x map[string]string) { x[now] = "zebra" },
+		"no text":       func(x map[string]string) { delete(x, text) },
+		"a cut text":    func(x map[string]string) { x[text] = x[text][:len(x[text])-1] },
+	} {
+		x := maps.Clone(files)
+		change(x)
+		p := openPrivate(t, putDown(t, x))
+		if _, refused := p.List(); len(refused) != 1 {
+			t.Errorf("%s: it is not refused", what)
+		}
+		forgotten(what, 1)
+	}
+
+	p := openPrivate(t, t.TempDir())
+	if _, _, err := p.Create(aboutOne, wire.Event{Kind: wire.Text, Raw: json.RawMessage("{")}); err == nil {
+		t.Error("a step that cannot be written is kept")
+	}
+	forgotten("a step that cannot be written", 1)
+	failing(t, 2, false, syscall.ENOSPC, func() {
+		if _, _, err := p.Create(aboutOne); !Full(err) {
+			t.Errorf("a full disk: %v", err)
+		}
+	})
+	forgotten("a full disk", 1)
+	if _, _, err := p.Create(aboutOne); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || bytes.Equal(keys[0], make([]byte, len(keys[0]))) {
+		t.Error("a thread that was made has no key")
+	}
+}
+
 // Text of a newer version is not left out without a word.
 func TestAPrivatePartOfANewerVersion(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
