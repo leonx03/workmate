@@ -434,7 +434,7 @@ func (f *fullTest) gets(session, id, text string, more ...func(*wire.Command)) {
 	f.do(f.t.Context(), c)
 }
 
-func ofAnother(c *wire.Command) { c.Parent = true }
+func byAnother(c *wire.Command) { c.Parent = true }
 
 // steps gives how often a session began to wait for this, and how that ended.
 func (f *fullTest) steps(session, text string) (began int, ends []string) {
@@ -482,7 +482,7 @@ func (f *fullTest) untouched(session string) {
 
 func TestANewSessionOfAnotherWaitsForTheDrive(t *testing.T) {
 	f := newFullTest(t, 9)
-	f.gets("kid00000", "1", "hello", ofAnother)
+	f.gets("kid00000", "1", "hello", byAnother)
 	f.waits("kid00000")
 	i := slices.IndexFunc(f.events("kid00000"), func(ev wire.Event) bool { return ev.Text == waitsForDrive })
 	if got, want := f.events("kid00000")[i].Detail, "Drive C: is almost full: 9.0 GB is free of 1000.0 GB. A new session that another session started waits for that. The agent starts by itself once there is room. Stop takes the message back."; got != want {
@@ -508,7 +508,7 @@ func TestANewSessionOfAnotherWaitsForTheDrive(t *testing.T) {
 	if began, ends := f.steps("kid00000", waitsForDrive); began != 1 || !slices.Equal(ends, []string{"There is room now."}) || f.works.get("kid00000").Dir == "" {
 		t.Errorf("it waited %d times, ended with %q and has %+v", began, ends, f.works.get("kid00000"))
 	}
-	f.gets("kid00001", "1", "hello", ofAnother) // with room there is nothing to say
+	f.gets("kid00001", "1", "hello", byAnother) // with room there is nothing to say
 	f.until("the next one answers", func() bool { return f.turns("kid00001") == 1 })
 	if began, _ := f.steps("kid00001", waitsForDrive); began != 0 {
 		t.Error("it waited with room on the drive")
@@ -549,24 +549,24 @@ func TestASessionThatBeganDoesNotWaitForTheDrive(t *testing.T) {
 		c.Folders = append(slices.Clone(c.Folders), wire.Folder{Path: loose, Direct: true, Who: map[string]wire.Rule{"default": {}}})
 	})
 	inLoose := func(c *wire.Command) { c.Folder = loose }
-	f.gets("copy0000", "1", "hello", ofAnother)
-	f.gets("loose000", "1", "hello", ofAnother, inLoose)
+	f.gets("copy0000", "1", "hello", byAnother)
+	f.gets("loose000", "1", "hello", byAnother, inLoose)
 	f.until("both answer", func() bool { return f.turns("copy0000") == 1 && f.turns("loose000") == 1 })
 	f.works.pending.Wait()
 	if f.works.get("copy0000").Dir == "" || f.works.get("loose000").Dir != "" {
 		t.Fatal("which one has a copy")
 	}
 	f.room(9)
-	f.gets("copy0000", "2", "hello", ofAnother)
-	f.gets("loose000", "2", "hello", ofAnother, inLoose)
+	f.gets("copy0000", "2", "hello", byAnother)
+	f.gets("loose000", "2", "hello", byAnother, inLoose)
 	f.until("both go on", func() bool { return f.turns("copy0000") == 2 && f.turns("loose000") == 2 })
 	f.opt.Agent.Stop("copy0000") // and with a new agent
 	f.opt.Agent.Stop("loose000")
-	f.gets("copy0000", "3", "hello", ofAnother)
-	f.gets("loose000", "3", "hello", ofAnother, inLoose)
+	f.gets("copy0000", "3", "hello", byAnother)
+	f.gets("loose000", "3", "hello", byAnother, inLoose)
 	f.until("both go on with a new agent", func() bool { return f.turns("copy0000") == 3 && f.turns("loose000") == 3 })
 	// One that this app does not know any more, as after its settings were lost.
-	f.gets("talked00", "1", "hello", ofAnother, inLoose, func(c *wire.Command) { c.Agent = "talk" })
+	f.gets("talked00", "1", "hello", byAnother, inLoose, func(c *wire.Command) { c.Agent = "talk" })
 	f.until("one with a conversation goes on", func() bool { return f.turns("talked00") == 1 })
 	for _, s := range []string{"copy0000", "loose000", "talked00"} {
 		if began, _ := f.steps(s, waitsForDrive); began != 0 {
@@ -582,7 +582,7 @@ func TestStopWhileASessionWaitsForTheDrive(t *testing.T) {
 		"byname00": {Type: "stop", ID: "s", Only: []string{wire.User + ":1"}},
 		"takenb00": {Type: wire.TakeBack, ID: "t", Only: []string{wire.User + ":1"}},
 	} {
-		f.gets(s, "1", "hello", ofAnother)
+		f.gets(s, "1", "hello", byAnother)
 		f.waits(s)
 		c.Session = s
 		f.do(t.Context(), c)
@@ -593,7 +593,7 @@ func TestStopWhileASessionWaitsForTheDrive(t *testing.T) {
 		f.untouched(s)
 	}
 	f.until("the server hears of a Stop", func() bool { return f.has("stopped0", wire.Done) })
-	f.gets("stopped0", "2", "hello", ofAnother) // it still has nothing, so it waits again
+	f.gets("stopped0", "2", "hello", byAnother) // it still has nothing, so it waits again
 	f.waits("stopped0")
 	f.room(12)
 	f.until("the later message goes", func() bool { return f.opt.Agent.Has("stopped0", "default") && len(f.preparing()) == 0 })
@@ -604,7 +604,7 @@ func TestStopWhileASessionWaitsForTheDrive(t *testing.T) {
 
 func TestDeletingASessionThatWaitsForTheDrive(t *testing.T) {
 	f := newFullTest(t, 9)
-	f.gets("deleted0", "1", "hello", ofAnother)
+	f.gets("deleted0", "1", "hello", byAnother)
 	f.waits("deleted0")
 	f.do(t.Context(), wire.Command{Type: wire.Forget, Session: "deleted0", ID: "deleted0"})
 	f.until("the server hears that it is cleaned up", func() bool { return f.has("deleted0", wire.Got) && len(f.preparing()) == 0 })
@@ -633,7 +633,7 @@ func TestTheDriveAndMemoryAtTheSameTime(t *testing.T) {
 		began, ends := f.steps(s, "wait for free memory")
 		return began == 1 && len(ends) == 0
 	}
-	f.gets("kid00000", "1", "think", ofAnother)
+	f.gets("kid00000", "1", "think", byAnother)
 	f.waits("kid00000")
 	f.gets("person00", "1", "think")
 	f.until("the one of a person waits for memory", func() bool { return memory("person00") })
@@ -654,7 +654,7 @@ func TestTheDriveAndMemoryAtTheSameTime(t *testing.T) {
 
 func TestAnUpdateDoesNotWaitForTheDrive(t *testing.T) {
 	f := newFullTest(t, 9)
-	f.gets("kid00000", "1", "hello", ofAnother)
+	f.gets("kid00000", "1", "hello", byAnother)
 	f.waits("kid00000")
 	f.update.close()
 	if list := f.waitsFor(); len(list) != 0 {
@@ -683,7 +683,7 @@ func TestANewSessionWaitsForTheFirstLook(t *testing.T) {
 	f.App.drives.mu.Unlock()
 	f.gets("person00", "1", "hello")
 	f.until("the one of a person answers", func() bool { return f.turns("person00") == 1 })
-	f.gets("kid00000", "1", "hello", ofAnother)
+	f.gets("kid00000", "1", "hello", byAnother)
 	time.Sleep(300 * time.Millisecond)
 	f.untouched("kid00000")
 	f.lookDrives()
