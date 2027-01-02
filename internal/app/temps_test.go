@@ -45,7 +45,7 @@ func newTemps(t *testing.T) *tempTest {
 // newTemp makes a folder that stands for the temporary one of the person.
 func newTemp(t *testing.T) string {
 	t.Helper()
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := openBase(t.TempDir())
 	ok(t, err)
 	defer root.Close()
 	real, err := placeOf(root)
@@ -413,16 +413,25 @@ func TestASwapAfterTheLook(t *testing.T) {
 				if at != dir {
 					t.Errorf("it looks in %s", at)
 				}
-				if err := os.Rename(dir, dir+"-was"); err != nil {
-					// Windows gives no other name to a folder that is open, so nobody can swap it
-					// meanwhile. Then the test takes the way that is left.
-					t.Skip(err)
+				err := os.Rename(dir, dir+"-was")
+				if runtime.GOOS == "windows" { // it holds the folder in its place
+					if err == nil {
+						t.Error("the folder got another name while it is looked at")
+					}
+					return nil
 				}
+				ok(t, err)
 				mine = sameAfter(t, "what was looked at", dir+"-was")
 				swap(t, other, dir)
 				return nil
 			})
-			if !errors.Is(err, errTempAway) {
+			if runtime.GOOS == "windows" {
+				if outside(); err != nil || there(dir) {
+					t.Errorf("it says %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, errTempInUse) || !x.listed(tempA) {
 				t.Errorf("it says %v", err)
 			}
 			mine()
@@ -510,23 +519,165 @@ func TestTheLookComesFirst(t *testing.T) {
 	ok(t, x.clear(tempA, looked))
 }
 
-// Of another user is what has another owner.
+// Of another user is what has another owner. Each of the two folders is looked at by itself, when it is
+// made and when it is cleared.
 func TestATemporaryFolderOfAnotherUser(t *testing.T) {
-	x := newTemps(t)
-	x.has(tempA)
-	check := sameAfter(t, "the temporary folder", x.in)
-	isSomebodyElse(t)
-	for _, id := range []string{tempA, tempB} { // the folder itself, and the one around it
-		if dir, err := x.make(id); !errors.Is(err, errTempOwner) || dir != "" {
-			t.Errorf("made %q, %v", dir, err)
+	was := ownerOf
+	t.Cleanup(func() { ownerOf = was })
+	for what, place := range map[string]func(x *tempTest) string{
+		"the folder itself": func(x *tempTest) string { return x.at(tempA) },
+		"the one around it": func(x *tempTest) string { return filepath.Dir(x.at(tempA)) },
+	} {
+		for how, try := range map[string]func(x *tempTest) error{
+			"made": func(x *tempTest) error { _, err := x.make(tempA); return err },
+			"cleared": func(x *tempTest) error {
+				return x.clear(tempA, func(string) error { t.Error("it looked there"); return nil })
+			},
+		} {
+			t.Run(what+" "+how, func(t *testing.T) {
+				x := newTemps(t)
+				ok(t, os.Chmod(x.has(tempA), 0o500)) // and what is of somebody else gets no other rights
+				t.Cleanup(func() { os.Chmod(x.at(tempA), 0o700) })
+				check := sameAfter(t, "the temporary folder", x.in)
+				of, err := os.Stat(place(x))
+				ok(t, err)
+				asked := 0
+				ownerOf = func(f *os.File) (string, error) {
+					if st, err := f.Stat(); err != nil || os.SameFile(st, of) {
+						asked++
+						return "somebody else", err
+					}
+					return was(f)
+				}
+				err = try(x)
+				ownerOf = was
+				if !errors.Is(err, errTempOwner) || asked != 1 {
+					t.Errorf("asked %d times, and it says %v", asked, err)
+				}
+				check()
+				if !x.listed(tempA) {
+					t.Error("the list forgot it")
+				}
+			})
 		}
 	}
-	if err := x.clear(tempA, looked); !errors.Is(err, errTempOwner) {
-		t.Errorf("clearing: %v", err)
+}
+
+// tree makes a folder with some levels, and gives all moments at which a test can do something while
+// it is cleared.
+func (x *tempTest) tree() (moments int) {
+	x.t.Helper()
+	fills := func() {
+		dir := x.has(tempA)
+		write(x.t, "x", folder(x.t, dir, "big", "deep"), "1.txt")
+		write(x.t, "x", dir, "big", "deep", "2.txt")
+		write(x.t, "x", dir, "big", "3.txt")
+		ok(x.t, os.Chmod(folder(x.t, dir, "big", "shut"), 0o600)) // it has to get its rights first
 	}
-	check()
-	if !x.listed(tempA) {
-		t.Error("the list forgot it")
+	fills()
+	x.step = func(string, string) { moments++ }
+	ok(x.t, x.clear(tempA, looked))
+	x.step = nil
+	fills()
+	return moments
+}
+
+// A program moves a folder out while it is cleared, at each moment that there is. From then on nothing
+// in it changes any more. On Windows it cannot move one that the clearing is in.
+func TestAFolderThatMovesOutWhileItClears(t *testing.T) {
+	for _, level := range []string{"", "big", "big/deep", "big/shut"} {
+		n := newTemps(t).tree()
+		moved, held := 0, 0
+		for k := range n {
+			x := newTemps(t)
+			x.tree()
+			out := filepath.Join(newTemp(t), "out")
+			from, i, check := x.at(tempA, filepath.FromSlash(level)), 0, func() {}
+			x.step = func(what, path string) {
+				if i++; i != k+1 || !there(from) {
+					return
+				}
+				err := os.Rename(from, out)
+				if inside := path != from && within(from, path); inside && runtime.GOOS == "windows" {
+					if held++; err == nil {
+						t.Errorf("%q moved out while it was at %s %s", level, what, path)
+					}
+				}
+				if err == nil {
+					moved++
+					check = sameAfter(t, "what moved out at "+what+" "+path, out)
+					if what == "rights" && path == x.at(tempA, "big", "shut") { // see dropOwn: the look was just before, so this one still opens for its user
+						was := allIn(t, out)
+						check = func() {
+							if now := allIn(t, out); !slices.Equal(now, was) {
+								t.Errorf("%q moved out with %q, and has %q", level, was, now)
+							}
+						}
+					}
+				}
+			}
+			err := x.clear(tempA, looked)
+			check()
+			x.step = nil
+			if there(out) && level != "" && runtime.GOOS != "windows" && there(x.at(tempA)) && !errors.Is(err, errTempInUse) {
+				t.Errorf("%q: it says %v", level, err)
+			}
+			if err := x.clear(tempA, looked); err != nil || there(x.at(tempA)) {
+				t.Errorf("%q: after that: %v", level, err)
+			}
+			if t.Failed() {
+				return
+			}
+		}
+		if moved == 0 || runtime.GOOS == "windows" && level != "big/shut" && held == 0 {
+			t.Errorf("%q: the test proves nothing", level)
+		}
+	}
+}
+
+// A file can have a second name outside. Whenever such a name takes the place of a folder that is
+// cleared, only that name goes, and the file keeps its rights.
+func TestAFileOutsideKeepsItsRights(t *testing.T) {
+	n, swaps := newTemps(t).tree(), map[string]int{}
+	for k := range n {
+		x := newTemps(t)
+		x.tree()
+		outside := newTemp(t)
+		file := write(t, "keep", outside, "keep.txt")
+		ok(t, os.Link(file, x.at(tempA, "big", "linked.txt"))) // and one that was there from the start
+		ok(t, os.Chmod(file, 0o400))
+		t.Cleanup(func() { os.Chmod(file, 0o600) })
+		check, i, at := sameAfter(t, "the folder outside", outside), 0, ""
+		x.step = func(what, path string) {
+			if i++; i != k+1 {
+				return
+			}
+			if st, err := os.Lstat(path); err != nil || !st.IsDir() || os.Rename(path, path+"-was") != nil {
+				return
+			}
+			ok(t, os.Link(file, path))
+			at = path
+			swaps[what]++
+		}
+		x.clear(tempA, looked)
+		check()
+		x.step = nil
+		if at != "" { // all is as it was again, if it did not go
+			if there(at) { // os.Remove would take the mark off by itself
+				ok(t, os.Rename(at, filepath.Join(newTemp(t), "aside")))
+			}
+			if there(filepath.Dir(at)) && there(at+"-was") {
+				ok(t, os.Rename(at+"-was", at))
+			}
+		}
+		err := x.clear(tempA, looked)
+		check()
+		if err != nil || t.Failed() {
+			t.Fatalf("moment %d: %v", k, err)
+		}
+	}
+	if swaps["open"] == 0 || swaps["remove"] == 0 || runtime.GOOS == "linux" && swaps["rights"] == 0 {
+		t.Errorf("the test proves nothing: %v", swaps)
 	}
 }
 

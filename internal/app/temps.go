@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ var (
 	errTempInUse = errors.New("something in the temporary folder is still in use")
 	errTempMount = errors.New("another disk has its place in the temporary folder, so that folder stays")
 	errTempList  = errors.New("the list of temporary folders is damaged, so none of them goes")
+	errTempDark  = errors.New("this system does not say whether another disk has its place in the temporary folder, so that folder stays")
 	errTempBlind = errors.New("nobody looked whether there is work in the temporary folder, so it stays")
 )
 
@@ -47,8 +49,22 @@ type ownTemps struct {
 	log  func(string)
 	temp func() string // where programs put temporary files now, for tests; nil is the system
 
+	step tempStep // for tests
+
 	mu   sync.Mutex // for the list
 	busy sync.Map   // by session, a *sync.Mutex: it is held while its folder is made or cleared
+}
+
+// tempStep hears what is about to happen to a path, so that a test can do something right then:
+// "open" before a folder opens, and "remove" before the last look at where something is and its end.
+// Linux has two more: "enter" before the look at where an open folder is, and "rights" right before its
+// rights can change. It is nil if nobody has to hear it.
+type tempStep func(what, path string)
+
+func (s tempStep) at(what string, in *os.File, name string) {
+	if s != nil {
+		s(what, filepath.Join(in.Name(), name))
+	}
 }
 
 func (t *ownTemps) open(path string, log func(string)) { t.path, t.log = path, log }
@@ -68,7 +84,7 @@ func (t *ownTemps) make(session string) (dir string, err error) {
 	if t.temp != nil {
 		temp = t.temp
 	}
-	all, real, err := openTemps(temp(), true)
+	all, real, err := openTemps(temp(), true, t.step)
 	if err != nil {
 		return "", err
 	}
@@ -90,23 +106,21 @@ func (t *ownTemps) make(session string) (dir string, err error) {
 	}
 	defer func() {
 		if err != nil && fresh {
-			all.Remove(session) // only if nothing is in it
+			dropEmpty(all, session)
 		}
 	}()
-	in, err := openReal(all, session, false)
+	t.step.at("open", all, session)
+	in, err := openFolder(all, session, true, isOwn)
 	if err != nil {
-		return "", tempAway(err)
-	}
-	defer in.Close() // before that Remove
-	if err := isOwn(in); err != nil {
 		return "", err
 	}
+	defer in.Close() // before it goes again
 	if x := list[session]; !slices.Contains(x.In, real) {
 		// An empty one can be of a crash, and there is nothing in it to lose.
-		if what, err := fs.ReadDir(in.FS(), "."); err != nil {
-			return "", err
-		} else if len(what) > 0 {
+		if _, err := in.Readdirnames(1); err == nil {
 			return "", errTempOther
+		} else if err != io.EOF {
+			return "", err
 		}
 		x.In = append(x.In, real)
 		list[session] = x
@@ -122,6 +136,9 @@ func (t *ownTemps) make(session string) (dir string, err error) {
 // that is nowhere else. Without a look nothing goes. errTempInUse says that trying again can help.
 // What could go is gone by then, and the list still has the folder.
 //
+// The programs of the session have to be stopped first. One that goes on can do no harm outside, but
+// for what stands at dropOwn, and it can keep the folder from going.
+//
 // Here too the folder comes first. After a crash in between the list names a folder that is gone,
 // and the next time only that name goes. The other way round nobody would clear the rest of it.
 func (t *ownTemps) clear(session string, look func(dir string) error) error {
@@ -136,7 +153,7 @@ func (t *ownTemps) clear(session string, look func(dir string) error) error {
 	t.mu.Unlock()
 	problems, gone := []error{err}, []string{}
 	for _, temp := range list[session].In {
-		if err := clearTemp(temp, session, look); err != nil {
+		if err := clearTemp(temp, session, look, t.step); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", filepath.Join(temp, tempsName(), session), err))
 		} else {
 			gone = append(gone, temp)
@@ -153,8 +170,8 @@ func (t *ownTemps) clear(session string, look func(dir string) error) error {
 }
 
 // clearTemp removes the one in this temporary folder, which comes from the list.
-func clearTemp(temp, session string, look func(dir string) error) error {
-	all, real, err := openTemps(temp, false)
+func clearTemp(temp, session string, look func(dir string) error, step tempStep) error {
+	all, real, err := openTemps(temp, false, step)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil // also the one that holds them all is gone
 	} else if err != nil {
@@ -164,16 +181,14 @@ func clearTemp(temp, session string, look func(dir string) error) error {
 	if real != temp { // it was the real place when the folder was made
 		return errTempAway
 	}
-	in, err := openShut(all, session)
+	step.at("open", all, session)
+	in, err := openFolder(all, session, true, isOwn)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
-		return orInUse(tempAway(err))
+		return orInUse(err)
 	}
 	defer in.Close()
-	if err := isOwn(in); err != nil {
-		return err
-	}
 	dir := filepath.Join(real, tempsName(), session)
 	if at, err := mountIn(dir); err != nil {
 		return err
@@ -183,18 +198,10 @@ func clearTemp(temp, session string, look func(dir string) error) error {
 	if err := look(dir); err != nil {
 		return err
 	}
-	// That can take a while, and only what was looked at may go.
-	is, err := all.Lstat(session)
-	if err != nil {
-		return tempAway(err)
-	}
-	if was, err := in.Stat("."); err != nil || !os.SameFile(is, was) {
-		return errTempAway
-	}
-	if err := dropOwn(all, in, session); err != nil {
+	if err := dropOwn(all, in, session, step); err != nil { // what was looked at, and not what has its name by now
 		return orInUse(err)
 	}
-	if _, err := all.Lstat(session); !errors.Is(err, fs.ErrNotExist) {
+	if !isGone(all, session) {
 		return errTempInUse // a program made it again, or Windows waits until one lets go of it
 	}
 	return nil
@@ -203,11 +210,11 @@ func clearTemp(temp, session string, look func(dir string) error) error {
 // openTemps opens the folder with those of all sessions, in a temporary folder of the person, and
 // says where that really is. That folder can be behind a link: it is the one that the person
 // has. The one in it has to be a folder itself, of this user.
-func openTemps(temp string, made bool) (all *os.Root, real string, err error) {
+func openTemps(temp string, made bool, step tempStep) (all *os.File, real string, err error) {
 	if !onDrive(temp) {
 		return nil, "", errTempAway
 	}
-	base, err := os.OpenRoot(temp)
+	base, err := openBase(temp)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", errTempAway, err) // with %v it is not "gone": its disk can come back
 	}
@@ -222,16 +229,15 @@ func openTemps(temp string, made bool) (all *os.Root, real string, err error) {
 			return nil, "", err
 		}
 	}
-	all, err = openReal(base, tempsName(), false)
-	if err != nil {
-		return nil, "", tempAway(err)
-	}
-	if err = isOwn(all); err == nil && made {
-		err = shutOwn(all)
-	}
-	if err != nil {
-		all.Close()
+	step.at("open", base, tempsName())
+	if all, err = openFolder(base, tempsName(), made, isOwn); err != nil {
 		return nil, "", err
+	}
+	if made {
+		if err := shutOwn(all); err != nil {
+			all.Close()
+			return nil, "", err
+		}
 	}
 	return all, real, nil
 }
@@ -241,21 +247,19 @@ func onDrive(path string) bool {
 	return filepath.IsAbs(path) && !strings.HasPrefix(filepath.VolumeName(path), `\\`)
 }
 
-// openShut is openReal, also for a folder that a session closed for itself.
-func openShut(outer *os.Root, name string) (*os.Root, error) {
-	in, err := openReal(outer, name, false)
-	if errors.Is(err, fs.ErrPermission) && outer.Chmod(name, 0o700) == nil {
-		in, err = openReal(outer, name, false)
+// isOwn reports whether something that is open is of this user.
+func isOwn(f *os.File) error {
+	me, err := tempUser()
+	if err != nil {
+		return err
 	}
-	return in, err
-}
-
-// tempAway says it of a temporary folder if openReal found no real one.
-func tempAway(err error) error {
-	if errors.Is(err, errAway) {
-		return errTempAway
+	owner, err := ownerOf(f)
+	if err != nil {
+		return err
+	} else if owner != me {
+		return errTempOwner
 	}
-	return err
+	return nil
 }
 
 func orInUse(err error) error {

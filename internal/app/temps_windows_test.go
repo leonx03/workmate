@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,13 +22,8 @@ func tryLink(t *testing.T, to, at string) error {
 
 func linkAt(t *testing.T, to, at string) { t.Helper(); ok(t, tryLink(t, to, at)) }
 
-func isSomebodyElse(t *testing.T) {
-	was := tempUser
-	t.Cleanup(func() { tempUser = was })
-	tempUser = func() (*windows.SID, error) { return windows.CreateWellKnownSid(windows.WinWorldSid) }
-}
-
-// Only this user is in the list of who may do what, and it does not take in what is around it.
+// Only this user, the system and the administrators are in the list of who may do what. So another
+// ordinary user may do nothing, and the folder does not take in what is around it.
 func TestTheRightsOfATemporaryFolder(t *testing.T) {
 	x := newTemps(t)
 	x.has(tempA)
@@ -37,12 +33,80 @@ func TestTheRightsOfATemporaryFolder(t *testing.T) {
 		sd, err := windows.GetNamedSecurityInfo(at, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
 		ok(t, err)
 		text := sd.String()
-		if n := strings.Count(text, "(A;"); n != 1 || !strings.Contains(text, "FA;;;"+me.String()+")") && !strings.Contains(text, "FA;;;LA)") {
-			t.Errorf("%s: %s", what, text)
+		var who []string
+		for _, x := range strings.Split(text, "(")[1:] {
+			if x = strings.TrimSuffix(x, ")"); !strings.HasPrefix(x, "A;") || !strings.Contains(x, ";FA;;;") {
+				t.Errorf("%s: %s", what, x)
+			}
+			who = append(who, strings.Replace(x[strings.LastIndex(x, ";")+1:], "LA", me, 1)) // that is how it writes the first user of a computer
+		}
+		if want := []string{me, "SY", "BA"}; !slices.Equal(who, want) {
+			t.Errorf("%s is for %q, and has to be for %q", what, who, want)
 		}
 		if what != "a file in it" && !strings.Contains(text, "D:P") {
 			t.Errorf("%s takes rights from around it: %s", what, text)
 		}
+	}
+}
+
+// An old kind of disk cannot remove a file that is read-only without taking that mark off. Then the
+// file stays as it is, and the rest goes.
+func TestAReadOnlyFileOnAnOldDisk(t *testing.T) {
+	was := removeNow
+	t.Cleanup(func() { removeNow = was })
+	removeNow = func(windows.Handle) error { return windows.STATUS_NOT_SUPPORTED }
+	x := newTemps(t)
+	x.has(tempA)
+	file := x.at(tempA, "deep", "er", "b.txt")
+	ok(t, os.Chmod(file, 0o400))
+	check := sameAfter(t, "the file", file)
+	if err := x.clear(tempA, looked); err == nil || !strings.Contains(err.Error(), file) || !x.listed(tempA) {
+		t.Errorf("it says %v", err)
+	}
+	check()
+	if there(x.at(tempA, "a.txt")) {
+		t.Error("the rest is still there")
+	}
+	ok(t, os.Chmod(file, 0o600))
+	ok(t, x.clear(tempA, looked))
+}
+
+// A file that lets nobody in goes too: the folder around it gives that right.
+func TestAFileThatLetsNobodyIn(t *testing.T) {
+	x := newTemps(t)
+	x.has(tempA)
+	sd, err := windows.SecurityDescriptorFromString("D:P")
+	ok(t, err)
+	none, _, err := sd.DACL()
+	ok(t, err)
+	ok(t, windows.SetNamedSecurityInfo(x.at(tempA, "a.txt"), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, none, nil))
+	ok(t, x.clear(tempA, looked))
+}
+
+// A folder that is open cannot move, but a program can still empty it and make a link of it.
+func TestAFolderBecomesALinkWhileItClears(t *testing.T) {
+	x := newTemps(t)
+	x.has(tempA)
+	other, outside := victim(t)
+	at, became := x.at(tempA, "deep", "er"), false
+	x.step = func(what, path string) {
+		if what == "remove" && path == filepath.Join(at, "b.txt") {
+			ok(t, os.Remove(path))
+			ok(t, becomes(t, at, filepath.Join(other, "deep", "er"))) // there is a b.txt in that one too
+			became = true
+		}
+	}
+	err := x.clear(tempA, looked)
+	outside()
+	if !became {
+		t.Error("the test proves nothing")
+	}
+	x.step = nil
+	if err != nil {
+		err = x.clear(tempA, looked)
+	}
+	if outside(); err != nil || there(x.at(tempA)) {
+		t.Errorf("it says %v", err)
 	}
 }
 
