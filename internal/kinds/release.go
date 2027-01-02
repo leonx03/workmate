@@ -346,6 +346,8 @@ var (
 	inPath    = regexp.MustCompile(`(?i)^(?:(?:https?://)?api\.github\.com/|/)?repos/([\w.-]+/[\w.-]+)(?:[/?]|$)`)
 	inLink    = regexp.MustCompile(`(?i)^https?://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/\d`)
 	byMethod  = regexp.MustCompile(`^(?:-i*X|--method(?:=|$))=?(.*)$`)
+	asides    = regexp.MustCompile(`(?s)""".*?"""|"(?:\\.|[^"\\])*"|#[^\n]*`)
+	mutation  = regexp.MustCompile(`(?:^|[=};])[\s,]*mutation\b`)
 	withField = regexp.MustCompile(`^(?:-i*[fF]|--(?:raw-)?field(?:=|$)|--input(?:=|$))`)
 )
 
@@ -357,10 +359,10 @@ func changesAtGitHub(args []string) bool {
 		return false
 	}
 	if does[0] != "api" {
-		return slices.Contains(ghChanges[does[0]], does[1]) && !(does[1] == "develop" && (slices.Contains(args, "--list") || slices.Contains(args, "-l")))
+		return slices.Contains(ghChanges[does[0]], does[1]) && !(does[0] == "pr" && dry(args)) && !(does[1] == "develop" && (slices.Contains(args, "--list") || slices.Contains(args, "-l")))
 	}
 	if does[1] == "graphql" {
-		return slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, "mutation") })
+		return slices.ContainsFunc(args, mutatesIn)
 	}
 	sends := false
 	for i := 0; i < len(args); i++ {
@@ -377,6 +379,24 @@ func changesAtGitHub(args []string) bool {
 		}
 	}
 	return sends
+}
+
+// mutatesIn reports whether a query in GraphQL has a mutation in it, and not only that word in a
+// text or as a name.
+func mutatesIn(s string) bool {
+	depth, outer := 0, strings.Builder{}
+	for _, c := range asides.ReplaceAllString(s, "") {
+		switch c {
+		case '{', '(':
+			depth++
+		case '}', ')':
+			depth--
+		}
+		if depth <= 0 {
+			outer.WriteRune(c)
+		}
+	}
+	return mutation.MatchString(outer.String())
 }
 
 // Changes gives what a command changes at GitHub with gh, apart from merging. Like the rest here it reads the text

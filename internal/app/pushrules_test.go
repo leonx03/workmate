@@ -34,6 +34,7 @@ func TestEachWayToGitHubGoesByTheSameRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.works.change("far", func(w *work) { w.Folder, w.Account, w.Place = far, "o", wire.Direct })
+	a.works.change("own", func(w *work) { w.Folder, w.Account, w.Place = clone, "o", wire.Direct })
 	copy := filepath.ToSlash(filepath.Join(top, "shop"))
 
 	for _, x := range []struct {
@@ -50,6 +51,8 @@ func TestEachWayToGitHubGoesByTheSameRules(t *testing.T) {
 		{"another account asks there", wire.ModeAuto, []wire.Change{rule(outer, "c", wire.Push, wire.Asks)}, wire.Yes, false},
 		{"clone asks", wire.ModeAuto, []wire.Change{rule(clone, "o", wire.Push, wire.Asks)}, wire.Asks, false},
 		{"clone is on never", wire.ModeAuto, []wire.Change{rule(clone, "o", wire.Push, wire.No)}, wire.No, false},
+		{"linked folder is on never, and the clone has a yes of its own", wire.ModeAuto, append([]wire.Change{rule(outer, "o", wire.Push, wire.No)}, onward(clone)...), wire.No, true},
+		{"linked folder asks, and the clone has a yes of its own", wire.ModeAuto, append([]wire.Change{rule(outer, "o", wire.Push, wire.Asks)}, onward(clone)...), wire.Asks, true},
 		{"own folder is on never", wire.ModeAuto, []wire.Change{rule(inner, "o", wire.Push, wire.No)}, wire.No, true},
 	} {
 		// Each begins without what the one before it set.
@@ -131,6 +134,29 @@ func TestEachWayToGitHubGoesByTheSameRules(t *testing.T) {
 		if inside == nil && level != wire.Yes {
 			if got := runIn(a, "far", "git -C "+copy+" push origin x"); got != x.want {
 				t.Errorf("%s: from another folder: %s, want %s", x.name, got, x.want)
+			}
+			for _, session := range []string{at, "far"} { // the clone itself
+				if x.want == wire.Yes {
+					break // there a folder that asks for commands does so by itself
+				}
+				for _, c := range []string{"git -C " + filepath.ToSlash(clone) + " push origin x", "cd " + filepath.ToSlash(clone) + " && gh issue create -t x -b y", "cd " + copy + " && gh issue create -t x -b y"} {
+					if got := runIn(a, session, c); got != x.want {
+						t.Errorf("%s: %s: %s: %s, want %s", x.name, session, c, got, x.want)
+					}
+				}
+			}
+		}
+		// A session in the clone goes by that folder alone, with the tool and with a command.
+		own := a.works.get("own")
+		level = a.mayPush(own)
+		if len(x.rules) > 1 && (!a.free(own) || level != wire.Yes || a.pushAsks(own, clone, level)) {
+			t.Errorf("%s: the tool in the clone: %s", x.name, level)
+		}
+		if a.free(own) {
+			for _, c := range []string{"git push origin x", "gh issue create -t x -b y", "gh pr create --fill"} {
+				if got := runIn(a, "own", c); got != level {
+					t.Errorf("%s: in the clone: %s: %s, and the tool %s", x.name, c, got, level)
+				}
 			}
 		}
 		why := a.neverFar(w, "another", "gh issue create -t x -b y")

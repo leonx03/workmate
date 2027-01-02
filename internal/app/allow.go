@@ -508,6 +508,9 @@ func (a *App) pushThere(w work, act agent.Action) string {
 			}
 		}
 		level = rights.Least(level, a.pushInCopy(w, rules, real))
+		if !g.Merge {
+			level = rights.Least(level, a.pushInClone(w, rules, real))
+		}
 	}
 	return level
 }
@@ -535,6 +538,29 @@ func (a *App) pushInCopy(w work, rules ruler, real string) string {
 		}
 		for _, f := range rules.others(w, t.clone) {
 			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		}
+	}
+	return level
+}
+
+// pushInClone gives the right to push from a place in the clone of a linked repository, or in a copy
+// of it, by the rules that the tool for pushing has for a copy. They do not count for a session whose
+// own folder is that clone: there the tool goes by that folder alone.
+func (a *App) pushInClone(w work, rules ruler, real string) string {
+	level, places := wire.Yes, with([]string{real}, allNames(real)...)
+	for _, t := range a.twins(w, rules, real) {
+		places = with(places, t.at)
+	}
+	for i, n := range rules.names {
+		for _, repo := range rules.list[rules.of[i]].Repos {
+			name := repo[strings.LastIndexByte(repo, '/')+1:]
+			clone := filepath.Join(n.Path, name)
+			if under(clone, w.Folder) || !slices.ContainsFunc(places, func(p string) bool { return under(clone, p) }) {
+				continue
+			}
+			for _, f := range copyRules(rules.list, filepath.Join(rules.list[rules.of[i]].Path, name)) {
+				level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+			}
 		}
 	}
 	return level
@@ -572,7 +598,7 @@ func (a *App) changesThere(w work, act agent.Action) string {
 		for _, f := range rules.others(w, real) {
 			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
 		}
-		level = rights.Least(level, a.pushInCopy(w, rules, real))
+		level = rights.Least(level, rights.Least(a.pushInCopy(w, rules, real), a.pushInClone(w, rules, real)))
 	}
 	return level
 }

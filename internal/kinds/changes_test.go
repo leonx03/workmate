@@ -23,6 +23,14 @@ func TestChanges(t *testing.T) {
 		"gh api repos/me/shop/issues --input x.json":              "/w me/shop",
 		"gh api graphql -f query='mutation { addStar(input: 1)}'": "/w",
 
+		`gh api graphql -f query='query A { a } mutation B($x: ID!) { b(id: $x) { id } }'`: "/w",
+		`gh api graphql --raw-field=query='mutation($x: ID!) { b(id: $x) { id } }'`:        "/w",
+		"gh api graphql -f query='# close it\n mutation { b }'":                            "/w",
+
+		"gh pr create --fill --dry-run": "",
+		`gh api graphql -f query='query mutation { viewer { login } }'; gh api graphql -f query='{ mutation: viewer { login } }'`:                                  "",
+		`gh api graphql -f query='query { search(query: "a mutation { x }") { nodes { id } } }'; gh api graphql -f query='{ __schema { mutationType { name } } }'`: "",
+
 		"gh issue list; gh issue view 3; gh pr view 3; gh pr list; gh pr checks 3; gh pr diff 3; gh pr checkout 3":                                                              "",
 		"gh run watch 3; gh run list; gh run view 3; gh run download 3; gh release list; gh repo view; gh repo clone me/shop; gh auth status; gh search issues x; gh --version": "",
 		"gh api repos/me/shop/issues; gh api user":                     "",
