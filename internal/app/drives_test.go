@@ -758,3 +758,26 @@ func TestWhatWaitsForTheDriveOutlastsARestart(t *testing.T) {
 	u.idle(kid)
 	u.once("quick kid")
 }
+
+// The window without a server gets the drives from the app itself. With one it has them from there,
+// with what a person closed.
+func TestTheWindowHasTheDrivesWithoutAServer(t *testing.T) {
+	a, _ := drivesApp(t, 9)
+	status := func() (list []wire.Drive, is bool) {
+		var x map[string]json.RawMessage
+		if code, text := inWindow(a, http.MethodGet, "/app/status", nil, &x); code != http.StatusOK {
+			t.Fatal(code, text)
+		}
+		b, is := x["drives"]
+		json.Unmarshal(b, &list)
+		return list, is
+	}
+	if got, _ := status(); len(got) != 1 || got[0].Name != "C:" || got[0].Level != wire.AlmostFull || got[0].Free != 9<<30 {
+		t.Errorf("without a server it has %+v", got)
+	}
+	tellsDrives(t, a, http.StatusNoContent)
+	settled(t, a)
+	if got, is := status(); is {
+		t.Errorf("with a server it has %+v", got)
+	}
+}

@@ -225,6 +225,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		if wire.PrivatesOpen(wire.PrivateReading) {
 			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), len(a.leftHere())
 		}
+		if a.LinkState() != Linked { // else the page has them from the server, with what a person closed
+			out["drives"] = a.Drives()
+		}
 		a.homeState(out)
 		if x := a.releaseState(); x != nil {
 			out["releases"] = x
