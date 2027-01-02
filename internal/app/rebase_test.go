@@ -67,13 +67,14 @@ var apartFrom = map[string]any{
 	"a step on a screen names a program, and nothing goes by it":                                       point{},
 	"it has a word and times, and nothing of a folder":                                                 halt{},
 	"a server with own models is known by its process and its account":                                 map[string]proc{},
+	"the temporary folder of the person is no linked folder, and does not move":                        map[string]tempsOf{},
 }
 
 // inSettings names all that the app keeps in its settings folder, as the code writes it, with
 // what a move does with it. A new one fails the test until it stands here.
 var inSettings = map[string][]string{
 	"it is in tied, so rebase changes it":                                                 {"config.json", "work.json", "files.json", "offer.json"},
-	"its type is in apartFrom":                                                            {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
+	"its type is in apartFrom":                                                            {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json", "temps.json"},
 	"the server keeps it, and gets the new name too":                                      {"server"},
 	"it goes by the ID of a session or an account":                                        {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
 	"it has yeses for a folder by its name, and toolsFollow gives them the new one":       {"toolbox.json"},

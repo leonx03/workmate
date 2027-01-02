@@ -20,7 +20,7 @@ var statePlaces = map[string]string{
 	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
-	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
+	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, "temps": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
 	"addrsAt":   isAgain,                       // each app says its own addresses with its hello

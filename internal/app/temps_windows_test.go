@@ -1,0 +1,154 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+// tryLink makes a junction, which each user can.
+func tryLink(t *testing.T, to, at string) error {
+	if err := os.Mkdir(at, 0o700); err != nil {
+		return err
+	}
+	return becomes(t, at, to)
+}
+
+func linkAt(t *testing.T, to, at string) { t.Helper(); ok(t, tryLink(t, to, at)) }
+
+func isSomebodyElse(t *testing.T) {
+	was := tempUser
+	t.Cleanup(func() { tempUser = was })
+	tempUser = func() (*windows.SID, error) { return windows.CreateWellKnownSid(windows.WinWorldSid) }
+}
+
+// Only this user is in the list of who may do what, and it does not take in what is around it.
+func TestTheRightsOfATemporaryFolder(t *testing.T) {
+	x := newTemps(t)
+	x.has(tempA)
+	me, err := tempUser()
+	ok(t, err)
+	for what, at := range map[string]string{"the folder": x.at(tempA), "the one around it": filepath.Dir(x.at(tempA)), "a file in it": x.at(tempA, "a.txt")} {
+		sd, err := windows.GetNamedSecurityInfo(at, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+		ok(t, err)
+		text := sd.String()
+		if n := strings.Count(text, "(A;"); n != 1 || !strings.Contains(text, "FA;;;"+me.String()+")") && !strings.Contains(text, "FA;;;LA)") {
+			t.Errorf("%s: %s", what, text)
+		}
+		if what != "a file in it" && !strings.Contains(text, "D:P") {
+			t.Errorf("%s takes rights from around it: %s", what, text)
+		}
+	}
+}
+
+// What a program has open stays, and the rest goes. Once it is closed, all goes.
+func TestATemporaryFolderInUse(t *testing.T) {
+	opens := func(share uint32) func(t *testing.T, x *tempTest) func() {
+		return func(t *testing.T, x *tempTest) func() {
+			h, err := windows.CreateFile(windows.StringToUTF16Ptr(x.at(tempA, "deep", "er", "b.txt")), windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, 0, 0)
+			ok(t, err)
+			return func() { windows.CloseHandle(h) }
+		}
+	}
+	for what, uses := range map[string]func(t *testing.T, x *tempTest) func(){
+		"a file for it alone":     opens(0),
+		"a file that others read": opens(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE),
+		"a program works there": func(t *testing.T, x *tempTest) func() {
+			c := exec.Command("cmd", "/c", "echo x& set /p x=")
+			c.Dir = x.at(tempA, "deep", "er")
+			in, err := c.StdinPipe()
+			ok(t, err)
+			out, err := c.StdoutPipe()
+			ok(t, err)
+			ok(t, c.Start())
+			_, err = out.Read(make([]byte, 1))
+			ok(t, err)
+			return func() { in.Close(); c.Wait() }
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			x := newTemps(t)
+			x.has(tempA)
+			done := uses(t, x)
+			defer func() { done() }()
+			for range 2 {
+				if err := x.clear(tempA, looked); !errors.Is(err, errTempInUse) {
+					t.Fatalf("it says %v", err)
+				}
+			}
+			if !there(x.at(tempA, "deep", "er")) || there(x.at(tempA, "a.txt")) || !x.listed(tempA) {
+				t.Errorf("there is %q, and in the list: %v", allIn(t, x.in), x.listed(tempA))
+			}
+			done()
+			done = func() {}
+			ok(t, x.clear(tempA, looked))
+			if there(x.at(tempA)) || x.listed(tempA) {
+				t.Error("it is still there")
+			}
+		})
+	}
+}
+
+// Git Bash makes files with names that Windows keeps for itself, and paths get longer than 260.
+func TestNamesThatWindowsDoesNotLike(t *testing.T) {
+	x := newTemps(t)
+	dir := x.has(tempA)
+	long := dir
+	for range 8 {
+		long = filepath.Join(long, strings.Repeat("long", 12))
+	}
+	long = filepath.Join(folder(t, long), "read-only.txt")
+	if len(long) < 400 {
+		t.Fatal("the test proves nothing")
+	}
+	ok(t, os.WriteFile(long, []byte("x"), 0o400))
+	for _, name := range []string{"nul", "con", "dot.", "space "} {
+		for _, in := range []string{dir, filepath.Join(dir, "deep")} {
+			ok(t, os.WriteFile(`\\?\`+filepath.Join(in, "x")[:len(in)+1]+name, []byte("x"), 0o400))
+		}
+	}
+	ok(t, x.clear(tempA, looked))
+	if there(dir) {
+		t.Errorf("there is still %q", allIn(t, dir))
+	}
+}
+
+// A disk that has its place in a folder shows as a link to the whole of it. This one is made up.
+func TestADiskInATemporaryFolder(t *testing.T) {
+	x := newTemps(t)
+	at := x.at(tempA, "deep", "disk")
+	x.has(tempA)
+	ok(t, os.Mkdir(at, 0o700))
+	ok(t, becomes(t, at, `Volume{00000000-1111-2222-3333-444444444444}\`))
+	if err := x.clear(tempA, looked); !errors.Is(err, errTempMount) || !strings.Contains(err.Error(), at) {
+		t.Errorf("it says %v", err)
+	}
+	if !there(at) || !there(x.at(tempA, "a.txt")) || !x.listed(tempA) || len(x.said) != 1 || !strings.Contains(x.said[0], errTempMount.Error()) {
+		t.Errorf("there is %q, and the log has %q", allIn(t, x.in), x.said)
+	}
+	ok(t, os.Remove(at))
+	ok(t, x.clear(tempA, looked))
+}
+
+// A path on the network is never opened, also if the list has it.
+func TestNoTemporaryFolderOnTheNetwork(t *testing.T) {
+	x := newTemps(t)
+	share := `\\localhost\` + strings.Replace(x.in, ":", "$", 1)
+	x.temp = func() string { return share }
+	if dir, err := x.make(tempA); !errors.Is(err, errTempAway) || dir != "" {
+		t.Errorf("made %q, %v", dir, err)
+	}
+	x.temp = func() string { return x.in }
+	x.has(tempA)
+	check := sameAfter(t, "the folder", x.at(tempA))
+	x.lists(map[string]tempsOf{tempA: {In: []string{share}}})
+	if err := x.clear(tempA, looked); !errors.Is(err, errTempList) {
+		t.Errorf("clearing: %v", err)
+	}
+	check()
+}

@@ -1,0 +1,330 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/leonx03/workmate/internal/store"
+)
+
+// A session that works directly on the computer gets a folder of its own for temporary files. It
+// goes when the session is deleted, and nothing else may go with it. So no path ever comes in here:
+// the app makes it itself, from the ID of the session and from its own list, which says for which
+// session and in which temporary folder it made one. What is not in the list stays as it is.
+
+var (
+	errTempID    = errors.New("this is not the ID of a session, so it has no temporary folder")
+	errTempAway  = errors.New("the temporary folder is not at its own place: it is gone, or there is a link on the way")
+	errTempOwner = errors.New("the temporary folder is of another user")
+	errTempOther = errors.New("there is a folder with the name of this one already, with something in it, and Workmate did not note that it made it")
+	errTempInUse = errors.New("something in the temporary folder is still in use")
+	errTempMount = errors.New("another disk has its place in the temporary folder, so that folder stays")
+	errTempList  = errors.New("the list of temporary folders is damaged, so none of them goes")
+	errTempBlind = errors.New("nobody looked whether there is work in the temporary folder, so it stays")
+)
+
+// wholeID is the ID of a session as the server makes it. Only that becomes a name in a path here.
+var wholeID = regexp.MustCompile(`^[a-z0-9]{26}$`)
+
+// tempsOf is what the list has of one session. A person can choose another temporary folder while
+// the session exists, so there can be more than one.
+type tempsOf struct {
+	In []string `json:"in"` // the temporary folders of the person in which it has one
+}
+
+// ownTemps makes and clears those folders. The list is read again each time: it is small, and so
+// nothing here can be older than what is on disk.
+type ownTemps struct {
+	path string // of the list
+	log  func(string)
+	temp func() string // where programs put temporary files now, for tests; nil is the system
+
+	mu   sync.Mutex // for the list
+	busy sync.Map   // by session, a *sync.Mutex: it is held while its folder is made or cleared
+}
+
+func (t *ownTemps) open(path string, log func(string)) { t.path, t.log = path, log }
+
+// make gives the temporary folder of a session, and makes it if it is not there yet. With an error
+// there is none, and the agent can start with the ordinary one.
+//
+// The folder comes first and the list after it, so the list never names what Workmate did not make.
+// A crash in between leaves an empty folder that nobody clears. The other way round it would leave a
+// name in the list, and whatever gets that name later would be cleared.
+func (t *ownTemps) make(session string) (dir string, err error) {
+	if !wholeID.MatchString(session) {
+		return "", errTempID
+	}
+	defer t.holds(session)()
+	temp := os.TempDir
+	if t.temp != nil {
+		temp = t.temp
+	}
+	all, real, err := openTemps(temp(), true)
+	if err != nil {
+		return "", err
+	}
+	defer all.Close()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	list, err := t.read()
+	if errors.Is(err, errTempList) {
+		list, err = map[string]tempsOf{}, t.setAside()
+	}
+	if err != nil {
+		return "", err
+	}
+	err = makeOwn(all, session)
+	fresh := err == nil
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	defer func() {
+		if err != nil && fresh {
+			all.Remove(session) // only if nothing is in it
+		}
+	}()
+	in, err := openReal(all, session, false)
+	if err != nil {
+		return "", tempAway(err)
+	}
+	defer in.Close() // before that Remove
+	if err := isOwn(in); err != nil {
+		return "", err
+	}
+	if x := list[session]; !slices.Contains(x.In, real) {
+		// An empty one can be of a crash, and there is nothing in it to lose.
+		if what, err := fs.ReadDir(in.FS(), "."); err != nil {
+			return "", err
+		} else if len(what) > 0 {
+			return "", errTempOther
+		}
+		x.In = append(x.In, real)
+		list[session] = x
+		if err := t.write(list); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(real, tempsName(), session), shutOwn(in)
+}
+
+// clear removes the temporary folder of a session, and nothing if the list does not have one. look
+// gets its path first, and with an error from it the folder stays as it is: there can be work in it
+// that is nowhere else. Without a look nothing goes. errTempInUse says that trying again can help.
+// What could go is gone by then, and the list still has the folder.
+//
+// Here too the folder comes first. After a crash in between the list names a folder that is gone,
+// and the next time only that name goes. The other way round nobody would clear the rest of it.
+func (t *ownTemps) clear(session string, look func(dir string) error) error {
+	if !wholeID.MatchString(session) {
+		return errTempID
+	} else if look == nil {
+		return errTempBlind
+	}
+	defer t.holds(session)()
+	t.mu.Lock()
+	list, err := t.read()
+	t.mu.Unlock()
+	problems, gone := []error{err}, []string{}
+	for _, temp := range list[session].In {
+		if err := clearTemp(temp, session, look); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", filepath.Join(temp, tempsName(), session), err))
+		} else {
+			gone = append(gone, temp)
+		}
+	}
+	if len(gone) > 0 {
+		problems = append(problems, t.forget(session, gone))
+	}
+	err = errors.Join(problems...)
+	if err != nil && t.log != nil {
+		t.log("the temporary folder of session " + session + " stays: " + err.Error())
+	}
+	return err
+}
+
+// clearTemp removes the one in this temporary folder, which comes from the list.
+func clearTemp(temp, session string, look func(dir string) error) error {
+	all, real, err := openTemps(temp, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // also the one that holds them all is gone
+	} else if err != nil {
+		return err
+	}
+	defer all.Close()
+	if real != temp { // it was the real place when the folder was made
+		return errTempAway
+	}
+	in, err := openShut(all, session)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return orInUse(tempAway(err))
+	}
+	defer in.Close()
+	if err := isOwn(in); err != nil {
+		return err
+	}
+	dir := filepath.Join(real, tempsName(), session)
+	if at, err := mountIn(dir); err != nil {
+		return err
+	} else if at != "" {
+		return fmt.Errorf("%w: %s", errTempMount, at)
+	}
+	if err := look(dir); err != nil {
+		return err
+	}
+	// That can take a while, and only what was looked at may go.
+	is, err := all.Lstat(session)
+	if err != nil {
+		return tempAway(err)
+	}
+	if was, err := in.Stat("."); err != nil || !os.SameFile(is, was) {
+		return errTempAway
+	}
+	if err := dropOwn(all, in, session); err != nil {
+		return orInUse(err)
+	}
+	if _, err := all.Lstat(session); !errors.Is(err, fs.ErrNotExist) {
+		return errTempInUse // a program made it again, or Windows waits until one lets go of it
+	}
+	return nil
+}
+
+// openTemps opens the folder with those of all sessions, in a temporary folder of the person, and
+// says where that really is. That folder can be behind a link: it is the one that the person
+// has. The one in it has to be a folder itself, of this user.
+func openTemps(temp string, made bool) (all *os.Root, real string, err error) {
+	if !onDrive(temp) {
+		return nil, "", errTempAway
+	}
+	base, err := os.OpenRoot(temp)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", errTempAway, err) // with %v it is not "gone": its disk can come back
+	}
+	defer base.Close()
+	if real, err = placeOf(base); err != nil {
+		return nil, "", err
+	} else if !onDrive(real) {
+		return nil, "", errTempAway
+	}
+	if made {
+		if err := makeOwn(base, tempsName()); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, "", err
+		}
+	}
+	all, err = openReal(base, tempsName(), false)
+	if err != nil {
+		return nil, "", tempAway(err)
+	}
+	if err = isOwn(all); err == nil && made {
+		err = shutOwn(all)
+	}
+	if err != nil {
+		all.Close()
+		return nil, "", err
+	}
+	return all, real, nil
+}
+
+// onDrive reports whether a path is a whole one on a drive of this computer, as the list has them.
+func onDrive(path string) bool {
+	return filepath.IsAbs(path) && !strings.HasPrefix(filepath.VolumeName(path), `\\`)
+}
+
+// openShut is openReal, also for a folder that a session closed for itself.
+func openShut(outer *os.Root, name string) (*os.Root, error) {
+	in, err := openReal(outer, name, false)
+	if errors.Is(err, fs.ErrPermission) && outer.Chmod(name, 0o700) == nil {
+		in, err = openReal(outer, name, false)
+	}
+	return in, err
+}
+
+// tempAway says it of a temporary folder if openReal found no real one.
+func tempAway(err error) error {
+	if errors.Is(err, errAway) {
+		return errTempAway
+	}
+	return err
+}
+
+func orInUse(err error) error {
+	if tempInUse(err) {
+		return fmt.Errorf("%w: %w", errTempInUse, err)
+	}
+	return err
+}
+
+// holds waits until nobody makes or clears the folder of this session.
+func (t *ownTemps) holds(session string) (done func()) {
+	x, _ := t.busy.LoadOrStore(session, &sync.Mutex{})
+	x.(*sync.Mutex).Lock()
+	return x.(*sync.Mutex).Unlock
+}
+
+// read gives the list. If only one thing in it is not as Workmate writes it, somebody or something
+// else wrote there, and then none of it counts. The caller holds the lock.
+func (t *ownTemps) read() (list map[string]tempsOf, err error) {
+	b, err := os.ReadFile(t.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]tempsOf{}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(b, &list) != nil || list == nil {
+		return nil, errTempList
+	}
+	for id, x := range list {
+		if !wholeID.MatchString(id) || len(x.In) == 0 || slices.ContainsFunc(x.In, func(in string) bool { return !onDrive(in) || filepath.Clean(in) != in }) {
+			return nil, errTempList
+		}
+	}
+	return list, nil
+}
+
+func (t *ownTemps) write(list map[string]tempsOf) error {
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteFile(t.path, b)
+}
+
+// setAside keeps a damaged list under another name, so that a person can still see what it held.
+// What is only in there is never cleared.
+func (t *ownTemps) setAside() error {
+	to := strings.TrimSuffix(t.path, ".json") + "-damaged-" + store.NewID()[:8] + ".json"
+	if err := renameNew(t.path, to); err != nil {
+		return err
+	}
+	if t.log != nil {
+		t.log("the list of temporary folders was damaged. It is kept as " + filepath.Base(to) + ", and the folders in it stay")
+	}
+	return nil
+}
+
+// forget takes folders that are gone off the list.
+func (t *ownTemps) forget(session string, gone []string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	list, err := t.read()
+	if err != nil {
+		return err
+	}
+	x := list[session]
+	x.In = slices.DeleteFunc(x.In, func(in string) bool { return slices.Contains(gone, in) })
+	if list[session] = x; len(x.In) == 0 {
+		delete(list, session)
+	}
+	return t.write(list)
+}
