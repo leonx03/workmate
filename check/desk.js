@@ -2,6 +2,7 @@
 // full screen, and stops it. With "wide" they let the session use the computer instead, and with
 // "card" they approve one step that waits for a yes, in full screen, and skip the next one.
 const {chromium, devices} = require('playwright');
+const {press} = require('./press');
 const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok, what) => { if (!ok) throw new Error('not so: ' + what); console.log('✓ ' + what) };
 (async () => {
   const browser = await chromium.launch(), context = await browser.newContext({...devices['Pixel 7'], viewport: {width: 390, height: 780}}), p = await context.newPage(), errors = [];
@@ -10,7 +11,9 @@ const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok,
   await p.goto(at + '/#s/' + id);
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
   if (wide) {
-    const row = 'Let this session use the computer', ended = () => p.evaluate(async id => (await (await fetch(`/api/sessions/${id}/events`)).json()).events.findLast(e => e.kind === 'done')?.seq || 0, id), yes = p.locator('.ln.given'), before = await yes.count();
+    const row = 'Let this session use the computer', ended = () => p.evaluate(async id => (await (await fetch(`/api/sessions/${id}/events`)).json()).events.findLast(e => e.kind === 'done')?.seq || 0, id);
+    // asked says how many questions the page has from after step n, once it has all steps.
+    const asked = async n => { const last = await ended(); await p.waitForFunction(last => ses.last >= last, last); return p.evaluate(n => [...ses.asks.values()].filter(d => d.seq > n).length, n) };
     const over = async n => { for (let i = 0; await ended() <= n; i++) { if (i > 300) throw new Error('the turn does not end'); await p.waitForTimeout(100) } await p.locator('.now', {hasText: 'Ready'}).waitFor() };
     await p.getByText('direct · auto').waitFor();
     await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click();
@@ -22,15 +25,16 @@ const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok,
     for (let i = 1; i <= 2; i++) {
       const n = await ended();
       await say(both); await over(n);
-      must(await yes.count() === before && await p.locator('.uses').getByText('May use pc').isVisible(), `turn ${i} asks nothing, and the page still says that it may`);
+      const more = await asked(n); must(!more, `turn ${i} asks nothing` + (more ? `, but there are ${more} questions` : ''));
+      must(await p.locator('.uses').getByText('May use pc').isVisible(), 'and the page still says that it may');
     }
     await p.getByRole('button', {name: 'Take back'}).click();
     await p.locator('.uses').waitFor({state: 'detached'});
     const n = await ended();
     await say(both);
     await p.locator('.ask').getByText('May I work in Text Editor on pc?').waitFor();
-    must(true, 'once it is taken back it asks again');
-    await p.locator('.ask').getByRole('button', {name: row + '…'}).click();
+    must(await asked(n) === 1, 'once it is taken back it asks again');
+    await press(p.locator('.ask').getByRole('button', {name: row + '…'}));
     await p.locator('.ask').getByRole('button', {name: row, exact: true}).click();
     await p.getByText('May use pc until the session ends').waitFor();
     await over(n);
@@ -41,7 +45,7 @@ const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok,
   if (how === 'card') {
     const title = p.locator('.desk > b'), high = () => p.locator('.desk img').evaluate(i => i.naturalHeight), key = name => p.locator('.desk').getByRole('button', {name, exact: true});
     await say(both);
-    await p.locator('.ask').getByRole('button', {name: 'Approve for 10 minutes'}).click();
+    await press(p.locator('.ask').getByRole('button', {name: 'Approve for 10 minutes'}));
     await title.getByText('Press Enter in Text Editor?').waitFor(); await p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalHeight > 400 });
     await p.locator('.now', {hasText: 'Waits for you'}).waitFor();
     await p.getByRole('button', {name: 'Full screen'}).click(); await p.locator('.cmp').waitFor({state: 'hidden'});
@@ -58,7 +62,7 @@ const [, , at, id, both, how] = process.argv, wide = how === 'wide', must = (ok,
   }
   await say(both);
   await p.locator('.ask').getByText('May I work in Text Editor on pc?').waitFor();
-  await p.getByRole('button', {name: '30 minutes', exact: true}).click();
+  await press(p.getByRole('button', {name: '30 minutes', exact: true}));
   await p.getByRole('button', {name: 'Approve for 30 minutes'}).click();
   await p.locator('.ln', {hasText: 'Text Editor, 30 minutes'}).waitFor();
   must(await p.locator('.ln', {hasText: 'Text Editor, 30 minutes'}).count() === 1, 'a person approves a program for 30 minutes');

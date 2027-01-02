@@ -651,9 +651,7 @@ func (n *noted) rests() {
 
 func (n *noted) goes() {
 	n.t.Helper()
-	if err := os.WriteFile(n.file()+".goes", nil, 0o600); err != nil {
-		n.t.Fatal(err)
-	}
+	n.does(".goes")
 }
 
 // says gives a message and waits for its end.

@@ -1,6 +1,7 @@
 // Opens the page as a person would: on a phone, and in the app's window.
 const {chromium, devices} = require('playwright');
 const fs = require('fs');
+const {press} = require('./press');
 const [, , phoneURL, windowURL, waitingURL, id, linked, web, appURL] = process.argv;
 const shots = process.env.SHOTS;
 // choose opens the list of models and unfolds it: provider, model, effort.
@@ -359,7 +360,7 @@ const moves = async (w, folder, shot) => {
   await w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'asking', id, {timeout: 60000});
   await begins(was); await into(); await w.getByText('This is in the way').waitFor(); await shot(w, 'window-move-in-the-way');
   must(await w.locator('main [data-k=ok]').isDisabled() && await w.locator('main .lost').getByRole('button', {name: 'Stop it'}).count() === 1 && whole(was, now), 'a session at work keeps its folder where it is, and the page says which');
-  await w.evaluate(id => go('s/' + id), id); await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await w.getByRole('button', {name: 'Approve', exact: true}).click();
+  await w.evaluate(id => go('s/' + id), id); await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await press(w.getByRole('button', {name: 'Approve', exact: true}));
   await w.getByText('You said: hello from the well', {exact: true}).waitFor({timeout: 60000}); await w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
 
   fs.mkdirSync(now); fs.writeFileSync(path.join(now, 'other.txt'), 'not this one'); await begins(was);
@@ -485,7 +486,7 @@ const withoutLine = async (page, must, shot, errors) => {
 const whileItWorks = async (page, must, shot) => {
   const strip = page.locator('.wm'), reads = 'read this while you work', gone = 'this one is taken back', shown = text => page.locator('#log > .u:visible', {hasText: text}).count();
   await sends(page, 'run: for i in $(seq 20); do sleep 1; done; echo held');
-  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await page.getByRole('button', {name: 'Approve', exact: true}).click();
+  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await press(page.getByRole('button', {name: 'Approve', exact: true}));
   await page.waitForFunction(() => /^Bash: /.test(document.querySelector('.now.busy')?.children[1]?.textContent));
   await sends(page, reads); await strip.getByText('Not sent yet').waitFor(); await sends(page, gone); await strip.getByText('2 not sent yet').waitFor(); await strip.getByText('The agent reads them when this step is done.').waitFor();
   await strip.getByRole('button', {name: 'Send now'}).waitFor(); // it comes once the computer said that its agent can do that
@@ -503,7 +504,7 @@ const whileItWorks = async (page, must, shot) => {
 const readNow = async (page, must, shot) => {
   const strip = page.locator('.wm'), texts = ['read this at once', 'and this too'], button = strip.getByRole('button', {name: 'Send now'}), was = page.viewportSize();
   await sends(page, 'run: for i in $(seq 25); do sleep 1; done; echo later');
-  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await page.getByRole('button', {name: 'Approve', exact: true}).click();
+  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await press(page.getByRole('button', {name: 'Approve', exact: true}));
   await page.waitForFunction(() => /^Bash: /.test(document.querySelector('.now.busy')?.children[1]?.textContent));
   for (const text of texts) await sends(page, text);
   await strip.getByText('2 not sent yet').waitFor(); await button.waitFor();
@@ -580,7 +581,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('.ask').getByText('May I use Bash?').waitFor();
   await p.locator('.now.asks', {hasText: 'Waits for you'}).waitFor();
   await shot(p, 'ask');
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.locator('.ln', {hasText: 'echo page >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
@@ -592,7 +593,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('textbox', {name: 'Message'}).fill('run: for i in 1 2 3 4 5; do sleep 1; done; echo slow');
   await p.getByRole('button', {name: 'Send'}).click();
   await p.locator('.ask').getByText('May I use Bash?').waitFor();
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.waitForFunction(() => { const [head, what, step, turn] = [...document.querySelector('.now.busy')?.children || []].map(e => e.textContent); return head === 'Working' && /^Bash: /.test(what) && /^\d+s$/.test(step) && /^\d+s$/.test(turn) });
   must(await p.locator('.ln:visible', {has: p.locator('.spin')}).count() === 1, 'a turn says what it does now and for how long, and that step stays in sight');
   await shot(p, 'working');
@@ -609,7 +610,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor();
   must(await p.locator('#log .ask').count() === 1 && await ran() === 1, 'a subagent opens with its own steps and its own question');
   await shot(p, 'subagent-asks');
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.locator('#head', {hasText: 'done'}).waitFor();
   await p.locator('#log .ln', {hasText: /^Approved/}).waitFor();
   await p.locator('#log').getByText('The tool said:').waitFor();
@@ -621,7 +622,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   // The page begins with the steps that it kept; the answer comes right after them.
   await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor({state: 'detached'});
   must(await p.locator('#log .ask').count() === 1, 'the bar goes back to its row, and its answered question is gone there');
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
   // The page can have loaded more or less of the conversation, so this looks at the steps themselves.
   const theirs = await p.evaluate(async () => { const all = (await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.parent && e.kind === 'tool'); return [all.length, all.filter(e => ses.tools.has(e.id)).length] });
@@ -1041,7 +1042,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await w.evaluate(id => rowOf(id).account === computer(rowOf(id).computer).accounts[0].id, id), 'Automatic takes the first account when nobody is at work');
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
-  await w.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(w.getByRole('button', {name: 'Approve', exact: true}));
   await w.getByText('The tool said:').last().waitFor();
   await shelf();
   await inIt(p, 'hello from the phone').click();
@@ -1054,7 +1055,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('commands that begin with mkdir').waitFor();
   must(!await p.getByRole('button', {name: /^Always in/}).isVisible(), 'the phone cannot approve for good');
   await shot(p, 'ask-later');
-  await p.getByRole('button', {name: 'Approve for this session'}).click();
+  await press(p.getByRole('button', {name: 'Approve for this session'}));
   await w.getByText(/The tool said: made-one/).waitFor();
   await tell('run: mkdir -p two && echo made-two');
   await w.getByText(/The tool said: made-two/).waitFor();
@@ -1129,10 +1130,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Send'}).click();
   // The phone made this account ask first, so the session asks to start again.
   await p.locator('.ask').getByText('May this model work here?').last().waitFor();
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.locator('.ask').getByText(/May I run this on /).waitFor();
   await shot(p, 'far-ask');
-  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await press(p.getByRole('button', {name: 'Approve', exact: true}));
   await p.getByText(/The tool said: over there/).waitFor();
   must(true, 'a session runs a command on a computer after a yes on the phone');
   await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Local models'});
@@ -1229,7 +1230,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     const ends = () => w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
     await w.evaluate(id => go('s/' + id), id);
     // The phone made this account ask first in the folder around it, above, so the new session does. The yes counts for the whole session.
-    await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await w.getByRole('button', {name: 'Approve', exact: true}).click();
+    await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await press(w.getByRole('button', {name: 'Approve', exact: true}));
     await w.getByText('You said: hello from the orchard', {exact: true}).waitFor({timeout: 60000}); await ends(); must(true, 'a session starts in a folder that will get another name, after the yes that its account needs there');
     return async now => {
       await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the kitchen garden'); await w.getByRole('button', {name: 'Send', exact: true}).click();
