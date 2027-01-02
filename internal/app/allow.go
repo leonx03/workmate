@@ -211,6 +211,8 @@ const (
 	whyPush    = "This looks like a push, and pushing is not on yes here"
 	whyMerge   = "This looks like a merge at GitHub, and pushing is not on yes here"
 	whyNever   = "This looks like a push or a merge, and that is never allowed there"
+	whyHub     = "This changes something at GitHub, and pushing is not on yes here"
+	whyHubNo   = "This changes something at GitHub, and pushing is never allowed there"
 	whyOneAway = "A repository of this session was unlinked from GitHub, so no command here reaches GitHub. For the other ones the push tool works, and a new session can do all"
 	whyRelease = "This is a release to production"
 	whyLand    = "This can go live by itself"
@@ -428,6 +430,9 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 	if a.pushThere(w, act) != wire.Yes {
 		return whyPush, nil
 	}
+	if a.changesThere(w, act) != wire.Yes {
+		return whyHub, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), longSeen)
 	defer cancel()
 	unknown := false
@@ -502,6 +507,72 @@ func (a *App) pushThere(w work, act agent.Action) string {
 				level = wire.No
 			}
 		}
+		level = rights.Least(level, a.pushInCopy(w, rules, real))
+	}
+	return level
+}
+
+// ruledPush is what a folder says about pushing, where a command goes on by itself. It asks only
+// where somebody set that.
+func ruledPush(list []wire.Folder, f *wire.Folder, account string) string {
+	level := pushSays(f, account)
+	if f.Local {
+		return wire.No
+	} else if level == wire.Asks && !rights.PushSetToAsk(list, f, account) {
+		return wire.Yes
+	}
+	return level
+}
+
+// pushInCopy gives the right to push from a place in a copy of a session, by the rules of what it
+// is a copy of: as the tool for pushing has it, or for a copy of another session as in the clone.
+func (a *App) pushInCopy(w work, rules ruler, real string) string {
+	level := wire.Yes
+	for _, t := range a.twins(w, rules, real) {
+		if i := slices.IndexFunc(w.Copies, func(x repoCopy) bool { return x.Clone == t.clone }); i >= 0 {
+			level = rights.Least(level, a.pushOfCopy(w, w.Copies[i]))
+			continue
+		}
+		for _, f := range rules.others(w, t.clone) {
+			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		}
+	}
+	return level
+}
+
+// pushOfCopy is mayPushCopy for a command: what the tool for pushing does without a question is a yes.
+func (a *App) pushOfCopy(w work, x repoCopy) string {
+	level := a.mayPushCopy(w, x)
+	if level == wire.Asks && !a.pushAsks(w, x.Clone, level) {
+		return wire.Yes
+	}
+	return level
+}
+
+// changesThere gives the right to push where a command changes something at GitHub with gh, such as
+// an issue or a pull request: in the copy of the repository that it names, or else where it runs.
+// Reading is always a yes. What the folder of the session itself says is not in it.
+func (a *App) changesThere(w work, act agent.Action) string {
+	level, rules := wire.Yes, rulerOf(a.rules(w))
+	for _, g := range kinds.Changes(act.Command, startOf(w, act)) {
+		found := 0
+		for _, x := range w.Copies {
+			if g.Vague || slices.ContainsFunc(g.Repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
+				found++
+				level = rights.Least(level, a.pushOfCopy(w, x))
+			}
+		}
+		if found > 0 && !g.Vague {
+			continue
+		}
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
+			real = g.Dir
+		}
+		for _, f := range rules.others(w, real) {
+			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		}
+		level = rights.Least(level, a.pushInCopy(w, rules, real))
 	}
 	return level
 }
@@ -800,11 +871,14 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 }
 
 // refused says why a command directly on the computer may never go on, or nothing
-// if it may: it pushes or merges where that is never allowed, or it names a
-// linked folder where this account may not work.
+// if it may: it pushes, merges or changes something at GitHub where pushing is never
+// allowed, or it names a linked folder where this account may not work.
 func (a *App) refused(w work, act agent.Action) string {
 	if a.mayPush(w) == wire.No && len(kinds.Landings(act.Command, startOf(w, act))) > 0 || a.pushThere(w, act) == wire.No {
 		return whyNever
+	}
+	if a.mayPush(w) == wire.No && len(kinds.Changes(act.Command, startOf(w, act))) > 0 || a.changesThere(w, act) == wire.No {
+		return whyHubNo
 	}
 	if to, folders := a.named(w, act); to == wire.No {
 		return "This account may not do that in " + folders[0].Path

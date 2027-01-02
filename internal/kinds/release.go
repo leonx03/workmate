@@ -320,6 +320,114 @@ func Landings(command string, w Where) (list []Landing) {
 	return list
 }
 
+// A Change is something that a command changes at GitHub with gh.
+type Change struct {
+	Dir   string   // where it runs, or with a $ if that cannot be known
+	Repos []string // that the command names, as owner/name; without one it is that of the folder
+	Vague bool     // it cannot be told which one it is about
+}
+
+// ghChanges is what of gh changes something in a repository at GitHub. The rest reads, or is
+// about this computer. What merges is in Landings.
+var ghChanges = map[string][]string{
+	"pr":       strings.Fields("create new edit close reopen comment review ready lock unlock update-branch revert"),
+	"issue":    strings.Fields("create new edit close reopen comment delete transfer pin unpin lock unlock develop"),
+	"label":    strings.Fields("create edit delete clone"),
+	"release":  strings.Fields("create new edit delete delete-asset upload"),
+	"repo":     strings.Fields("create new edit delete rename archive unarchive fork"),
+	"run":      strings.Fields("rerun cancel delete"),
+	"workflow": strings.Fields("run enable disable"),
+	"secret":   strings.Fields("set delete remove"),
+	"variable": strings.Fields("set delete remove"),
+	"cache":    strings.Fields("delete"),
+}
+
+var (
+	inPath    = regexp.MustCompile(`(?i)^(?:(?:https?://)?api\.github\.com/|/)?repos/([\w.-]+/[\w.-]+)(?:[/?]|$)`)
+	inLink    = regexp.MustCompile(`(?i)^https?://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/\d`)
+	byMethod  = regexp.MustCompile(`^(?:-i*X|--method(?:=|$))=?(.*)$`)
+	withField = regexp.MustCompile(`^(?:-i*[fF]|--(?:raw-)?field(?:=|$)|--input(?:=|$))`)
+)
+
+// changesAtGitHub reports whether these words of gh do that. Of a question in GraphQL only the
+// text tells it.
+func changesAtGitHub(args []string) bool {
+	does := loose("gh", args)
+	if len(does) < 2 || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		return false
+	}
+	if does[0] != "api" {
+		return slices.Contains(ghChanges[does[0]], does[1]) && !(does[1] == "develop" && (slices.Contains(args, "--list") || slices.Contains(args, "-l")))
+	}
+	if does[1] == "graphql" {
+		return slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, "mutation") })
+	}
+	sends := false
+	for i := 0; i < len(args); i++ {
+		if m := byMethod.FindStringSubmatch(args[i]); m != nil {
+			how := m[1]
+			if how == "" && i+1 < len(args) {
+				how = args[i+1]
+			}
+			return !getting.MatchString(how)
+		}
+		sends = sends || withField.MatchString(args[i])
+		if slices.Contains(takes["gh"], args[i]) {
+			i++ // its value is no option
+		}
+	}
+	return sends
+}
+
+// Changes gives what a command changes at GitHub with gh, apart from merging. Like the rest here it reads the text
+// only, so a command can hide it.
+func Changes(command string, w Where) (list []Change) {
+	x := out(command, w)
+	for _, p := range x.all {
+		if len(p.words) < 2 || p.name() != "gh" || !changesAtGitHub(p.words[1:]) {
+			continue
+		}
+		if _, merges := p.merge(x.vague); merges {
+			continue
+		}
+		g, args := Change{Dir: p.dir, Vague: x.vague || p.lost || x.much || strings.Contains(p.dir, "$")}, p.words[1:]
+		name := func(m []string) {
+			if m != nil {
+				g.Repos = append(g.Repos, m[1])
+			}
+		}
+		for i, s := range args {
+			for _, option := range []string{"-R", "--repo"} {
+				value, is := strings.CutPrefix(s, option)
+				if is && value == "" && i+1 < len(args) {
+					value = args[i+1]
+				} else if is = is && (option == "-R" || strings.HasPrefix(value, "=")); !is {
+					continue
+				}
+				m := ofRepo.FindStringSubmatch(strings.TrimPrefix(value, "="))
+				name(m)
+				g.Vague = g.Vague || m == nil
+			}
+		}
+		for i, s := range loose("gh", args) {
+			if i == 1 && args[0] == "api" {
+				name(inPath.FindStringSubmatch(s))
+			} else if i == 2 {
+				name(inLink.FindStringSubmatch(s))
+			}
+		}
+		list = append(list, g)
+		if x.anywhere(p) {
+			for _, dir := range x.been {
+				at := g
+				at.Dir = dir
+				list = append(list, at)
+			}
+		}
+	}
+	return list
+}
+
 // AtGitHub gives the folders in which a command uses gh.
 func AtGitHub(command string, w Where) (dirs []string) {
 	x, free := out(command, w), false

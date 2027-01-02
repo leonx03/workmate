@@ -684,7 +684,22 @@ func (a *App) mayPushCopy(w work, x repoCopy) string {
 		return wire.No
 	}
 	r := a.ownerLevel(x, w)
-	return rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
+	level := rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
+	for _, f := range copyRules(a.rules(w), x.Clone) {
+		level = rights.Least(level, pushSays(f, w.Account))
+	}
+	return level
+}
+
+// copyRules gives the folders whose rules about pushing count for a copy of this clone.
+func copyRules(list []wire.Folder, clone string) []*wire.Folder {
+	return rights.CopyRules(list, filepath.Dir(clone), clone)
+}
+
+// pushSays is what the rules of a folder say about pushing, which never gets more than changing files.
+func pushSays(f *wire.Folder, account string) string {
+	r := rights.Of(f, account)
+	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 }
 
 // localCopy reports whether a repository stays away from GitHub: by the folder

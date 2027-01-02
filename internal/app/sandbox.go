@@ -480,8 +480,11 @@ func (a *App) mayPush(w work) string {
 // which follows the folder that it is linked to.
 func (a *App) whyPushes(w work, from string) string {
 	list := a.rules(w)
-	if f := rights.Around(list, from); a.mayPush(w) == wire.Yes && f != nil {
-		return a.whyInto(w, f)
+	if a.mayPush(w) == wire.Yes {
+		asks := slices.DeleteFunc(copyRules(list, from), func(f *wire.Folder) bool { return pushSays(f, w.Account) == wire.Yes })
+		if len(asks) > 0 {
+			return a.whyInto(w, asks...)
+		}
 	}
 	if f := rights.Around(list, w.Folder); f != nil && rights.Of(f, w.Account).Push == wire.Yes {
 		return a.whyAsks(w, wire.Write) // pushing never gets more than that
@@ -489,15 +492,14 @@ func (a *App) whyPushes(w work, from string) string {
 	return a.whyAsks(w, wire.Push)
 }
 
-// pushAsks reports whether the tool for that asks first. Auto mode goes by the folder of the
-// session. A clone follows the folder that it is linked to, and what somebody set there counts.
+// pushAsks reports whether sending work out from a folder asks first, with the tool for that, a
+// command or at GitHub. Auto mode goes by the folder of the session. What somebody set counts for
+// a clone: in the folder that it is linked to, and in its own rules.
 func (a *App) pushAsks(w work, from, level string) bool {
 	if level != wire.Asks || !a.auto(w) {
 		return level == wire.Asks
 	}
-	list := a.rules(w)
-	f := rights.Find(list, filepath.Dir(from))
-	return f != nil && rights.PushSetToAsk(list, f, w.Account)
+	return rights.CopySetToAsk(a.rules(w), filepath.Dir(from), from, w.Account)
 }
 
 // push sends the branch of a session to where its repository came from. The

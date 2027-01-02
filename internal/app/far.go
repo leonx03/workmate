@@ -75,12 +75,12 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 		if a.boxedIn(w) {
 			return errBoxed.Error(), false
 		}
-		pushes, looks := false, false
+		looks := false
 		if run {
-			pushes, looks = a.pushesFar(w, q.Computer, q.Command)
-		}
-		if pushes && a.mayPush(w) == wire.No {
-			return whyNever + ".", false
+			if why := a.neverFar(w, q.Computer, q.Command); why != "" {
+				return why + ".", false
+			}
+			_, looks = a.pushesFar(w, q.Computer, q.Command)
 		}
 		if a.goesOut(w) {
 			what := q.Do + ": " + cmp.Or(q.Command, q.Path) + "\non: " + q.Computer
@@ -148,15 +148,36 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 // pushesFar reports whether a command for a computer surely pushes or merges, and
 // whether it looks as if it could. Which shell another computer has is not known.
 func (a *App) pushesFar(w work, computer, command string) (surely, looks bool) {
-	shells := []bool{runtime.GOOS == "windows"}
-	if !strings.EqualFold(computer, a.Config().Name) {
-		shells = []bool{false, true}
-	}
-	for _, power := range shells {
+	for _, power := range a.shellsOf(computer) {
 		surely = surely || len(kinds.Landings(command, startOf(w, agent.Action{Power: power}))) > 0
 		looks = looks || kinds.Pushes(command, power) || kinds.Merges(command, power)
 	}
 	return surely, looks || surely
+}
+
+// shellsOf gives whether a command for a computer is for PowerShell, or both if that is not known.
+func (a *App) shellsOf(computer string) []bool {
+	if !strings.EqualFold(computer, a.Config().Name) {
+		return []bool{false, true}
+	}
+	return []bool{runtime.GOOS == "windows"}
+}
+
+// neverFar says why a command may not run on a computer, by the right to push in the folder of the
+// session, or nothing if it may.
+func (a *App) neverFar(w work, computer, command string) string {
+	if a.mayPush(w) != wire.No {
+		return ""
+	}
+	if pushes, _ := a.pushesFar(w, computer, command); pushes {
+		return whyNever
+	}
+	if slices.ContainsFunc(a.shellsOf(computer), func(power bool) bool {
+		return len(kinds.Changes(command, startOf(w, agent.Action{Power: power}))) > 0
+	}) {
+		return whyHubNo
+	}
+	return ""
 }
 
 // ---- Leaving the sandbox ----
@@ -744,6 +765,8 @@ func (a *App) farHolds(x *far, act agent.Action) (why string, err error) {
 		return "", errors.New("This account may not do that in " + folders[0].Path + ".")
 	case a.pushThere(w, act) == wire.No:
 		return "", errors.New(whyNever + ".")
+	case a.changesThere(w, act) == wire.No:
+		return "", errors.New(whyHubNo + ".")
 	case !goes:
 		return a.whyFar(x), nil
 	}

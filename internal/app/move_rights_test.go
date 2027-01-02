@@ -731,7 +731,7 @@ func (q *quest) gitHub() {
 				ks = []string{x.kind + r}
 			}
 			goes := func(ks []string) bool {
-				return a.goesAtGitHub(q.w, func() string { return level }, false, x.speaks, ks)
+				return a.goesAtGitHub(q.w, from[r], func() string { return level }, false, x.speaks, ks)
 			}
 			switch {
 			case !has:

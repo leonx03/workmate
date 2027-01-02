@@ -1252,7 +1252,7 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 				right(old, wire.Push, wire.No)
 				at(old, true, true)
 				at(place, true, true)
-			}, []string{"push no yes more", "always land:Me/Shop no yes more"}},
+			}, []string{"push no yes more", "auto yes yes more with issues pulls comments labels people", "always land:Me/Shop no yes more"}},
 		{"the sandbox", []string{"back", "reach a.example"}, false,
 			func(old, place *wire.Folder) { at(old, false, true); at(place, true, false) },
 			[]string{"run ask yes more", "always back no yes more", "always reach:a.example no yes more"}},
@@ -1534,7 +1534,7 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 		{"commands about a copy, beside one that is away", wire.ModeAsk, place{direct: true, who: commands, repos: both, away: "two"}, place{sandbox: true, direct: true, who: commands, repos: both, away: "two"},
 			nil, false, wire.Rule{}, yes, []string{"push me/one yes yes more"}},
 		{"merging from another folder", wire.ModeAuto, place{sandbox: true, auto: true, who: rule("", yes, yes, yes, asks), repos: one}, place{sandbox: true, auto: true, who: all, repos: one},
-			nil, true, all, yes, []string{"always land:me/one no yes more", "push me/one ask yes more"}},
+			nil, true, all, yes, []string{"auto yes yes more with issues pulls comments labels people", "always land:me/one no yes more", "push me/one ask yes more"}},
 		{"GitHub directly on the computer", wire.ModeAsk, place{direct: true, who: all, repos: one, away: "one"}, place{direct: true, who: all, repos: one},
 			nil, false, wire.Rule{}, yes, []string{"github no ask more", "push me/one no yes more", "merge me/one no ask more"}},
 	} {
@@ -2232,6 +2232,10 @@ func written(list []wire.Folder, path, id, model string, own bool) map[string]st
 		out[wire.Repo+" "+r] = wire.Yes
 		if x, y := Of(f, id), Of(from, id); !Local(list, path) && !Local(list, from.Path) && !Local(list, clone) && Reaches(list, r, path, clone, from.Path) {
 			out[wire.Push+" "+r] = Least(Least(x.Push, x.Write), Least(y.Push, y.Write))
+			if in := Find(list, clone); in != nil {
+				z := Of(in, id)
+				out[wire.Push+" "+r] = Least(out[wire.Push+" "+r], Least(z.Push, z.Write))
+			}
 		}
 	}
 	for _, what := range marks[1:] {
@@ -2315,6 +2319,7 @@ type person struct {
 	push        string            // what mayPush says
 	away        bool              // one of its copies stays away from GitHub
 	copies      map[string]string // the same for the repositories of which it has a copy: mayPushCopy
+	set         map[string]bool   // of those: somebody set that pushing asks, where it is linked or for its clone
 	merges      map[string]string // what mayMerge lets it do in a repository
 	lands, does map[string]bool
 
@@ -2324,7 +2329,7 @@ type person struct {
 
 func meets(list []wire.Folder, path, id, model string, own bool, mode string) *person {
 	f := Around(list, path)
-	p := &person{f: f, id: id, model: model, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}, open: map[string]bool{}, near: map[string]bool{}}
+	p := &person{f: f, id: id, model: model, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, set: map[string]bool{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}, open: map[string]bool{}, near: map[string]bool{}}
 	if f.Local {
 		p.push = wire.No
 	}
@@ -2346,6 +2351,13 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 			p.away = p.away || Local(list, from.Path) || Local(list, path2(from.Path, r))
 			p.whole, p.commits[r] = true, Least(Of(from, id).Write, wire.Yes) != wire.No && Least(Of(f, id).Write, wire.Yes) != wire.No
 			clone := path2(from.Path, r)
+			for _, at := range []string{from.Path, clone} {
+				if g := Find(list, at); g != nil {
+					for what, l := range map[string]string{wire.Push: Of(g, id).Push, wire.Write: Of(g, id).Write} {
+						p.set[r] = p.set[r] || l == wire.Asks && RuleOf(list, g, id, what) != nil
+					}
+				}
+			}
 			p.open[r], p.near[r] = all(clone), !Local(list, from.Path) && !Local(list, clone)
 		}
 	}
@@ -2474,10 +2486,14 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		return goesIf(auto && r.Net != no)
 	case issues, its:
 		if direct { // with gh; of that no kind says enough
-			if Least(r.Run, r.Write) == no || p.f.Local || p.away && act != its {
+			if Least(r.Run, r.Write) == no || p.f.Local || p.away && act != its || p.push == no {
 				return no
 			}
-			return goesIf(all)
+			to, copy := p.copies[repo]
+			if copy && act != its && to == no {
+				return no
+			}
+			return goesIf(all && (!copy || act == its || !p.set[repo]))
 		}
 		if command() == no { // nothing else goes there
 			return no
@@ -2492,6 +2508,9 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		}
 		if level == no {
 			return no
+		}
+		if p.set[repo] && act != its { // then only what was approved for good counts
+			return goesIf(has(kinds.Issues+repo) || has(kinds.Comments+repo))
 		}
 		return goesIf(granted(kinds.Issues+repo) || granted(kinds.Comments+repo))
 	case starts, itsOwn, useAll, refetch: // copiesFor, boxable and hiddenCopies in the app
@@ -2516,7 +2535,7 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		if to := cmp.Or(p.copies[repo], no); to != asks {
 			return to
 		}
-		return goesIf(auto)
+		return goesIf(auto && !p.set[repo])
 	case besides: // it is the same wherever sessions of this folder run
 		if p.push == no || p.merges[repo] == no {
 			return no
@@ -2631,6 +2650,9 @@ func gainsPart(before, after *person, what, repo string) bool {
 		_, has := after.copies[repo]
 		if had && better(refetch+repo) && !gains(before.copies[repo], after.copies[repo]) && !gainsPart(before, after, wire.Push, repo) { // else that row says it
 			return true
+		}
+		if had && !has && before.f.Direct && !before.f.Local && !before.away && before.may(true, makes) != wire.No && gains(before.may(true, issues+repo), after.may(true, issues+repo)) && before.may(true, issues+repo) == wire.No {
+			return true // without a copy its own rules do not count
 		}
 		return has && could(after, commit+repo) && !(had && could(before, commit+repo))
 	case what == wire.Push && repo != "":
