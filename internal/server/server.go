@@ -1860,6 +1860,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 			if !ev.Own {
 				c.Text = store.ToldOutside(ev, c.Text)
 			}
+			c.Text += s.mayGoOn(sum, ev)
 			if store.ForAgent(ev.Kind) {
 				c.Joins = l.hello.Joins && store.MayJoin(ev) && !store.IsCommand(c.Text)
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
