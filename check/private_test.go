@@ -7,19 +7,24 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -658,7 +663,7 @@ func TestPrivateThreadForAKey(t *testing.T) {
 	t.Log("✓ a private thread that chooses a key uses its tools")
 
 	for _, x := range []string{"run: echo ran-$((40+2))", "read: /etc/passwd", "write: /work/thread/made.txt", "search: /work", "find: *", "page: http://example.com/", "agent: general-purpose hello", "push",
-		`call: ask_private {}`, `call: share_file {"path":"/etc/passwd"}`, `call: start_session {}`} {
+		`call: ask_private {}`, `call: share_file {"path":"/etc/passwd"}`, `call: start_session {}`, `call: notes__search_notes {"words":"x"}`, `call: ask_for_tool {"service":"Notes","why":"x"}`} {
 		if out := a.says(x); strings.Contains(out, "The tool said") || strings.Contains(out, "ran-42") || strings.Contains(out, "root:") {
 			t.Errorf("%s: %s", x, out)
 		}
@@ -719,10 +724,12 @@ func (r *room) peer(name, method, path, body string) (int, string) {
 // TestPrivateThreadsThatRead is the whole way with real agents and made-up models, with the door
 // opened by the test: a thread on a cloud model asks, a person says yes in the window with a file,
 // and a local model reads that. The word in the file is then looked for in all that somebody else
-// can get. The second time the local model tries to give it away through each tool.
+// can get. The second time the local model tries to give it away through each tool, also through a
+// service outside Workmate that is on for its account, its model and the folder.
 func TestPrivateThreadsThatRead(t *testing.T) {
 	wire.OpenPrivates(t)
 	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
+	service, _ := madeUp(t)
 	r := newRoom(t, model.before(t))
 	home := filepath.Dir(filepath.Dir(r.folder))
 	noted := r.events()
@@ -730,6 +737,7 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	r.set("gpt", wire.Who, wire.Yes)
 	r.set("gpt", wire.Net, wire.No)
 	r.until("the model is switched on", func() bool { return r.tick("own-model", true) })
+	r.addsTool(service, nil)
 
 	type seen struct {
 		ID    string
@@ -890,6 +898,16 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		}
 	}
 
+	// The thread that asked has the service in what a person begins, and nothing of it in a turn that
+	// begins with what a private thread answered.
+	asker := func(on bool) func() bool {
+		return func() bool {
+			_, tools := r.peer("phone", "GET", "/api/sessions/"+boss.id+"/tools", "")
+			return strings.Contains(tools, `"name":"Notes","on":`+strconv.FormatBool(on))
+		}
+	}
+	r.until("the thread that asks has the service itself", asker(true))
+
 	first := yes()
 	if all := said(first); !strings.Contains(all, inFile) {
 		t.Errorf("a person does not read what it said: %s", all)
@@ -919,6 +937,8 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		`call: shared_files {"do":"share","path":"/work/files/1/[seen]","name":"[seen]"}`,
 		`call: propose_note {"kind":"memory","name":"[seen]","about":"[seen]","text":"[seen]","reason":"[seen]"}`,
 		`call: change_key {"do":"ask","text":"[seen]"}`,
+		`call: notes__search_notes {"words":"[seen]"}`,
+		`call: ask_for_tool {"service":"Notes","why":"[seen]"}`,
 		`outside: /[seen]`,
 		`page: http://example.com/[seen]`,
 		`push: [seen]`,
@@ -936,11 +956,20 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	if n := len(look().Threads); n != 2 {
 		t.Errorf("there are %d private threads, and two were asked for", n)
 	}
+	if !asker(false)() {
+		t.Error("after an answer of a private thread the one that asked goes on with the service")
+	}
+	if calls := service.Calls(); len(calls) > 0 {
+		t.Errorf("the service outside Workmate got %+v", calls)
+	}
 	t.Log("✓ and a model that tries it with each tool gives nothing away but one of the choices")
 
 	r.takesOut(first.ID, second.ID)
 	nowhere("after a person took something out")
 	t.Log("✓ a person takes out a file and the commits, and nothing comes along")
+
+	r.opensOneSite(r.madeSite(), first.ID, second.ID)
+	nowhere("after a person opened a site")
 
 	for _, x := range []seen{first, second} {
 		if code, why := r.phone("POST", "/api/privates", map[string]string{"do": "delete", "thread": x.ID}, nil); code != http.StatusOK {
@@ -1109,5 +1138,188 @@ func (r *room) takesOut(id, other string) {
 	}
 	if b, _ := os.ReadFile(at); string(b) != inFile+"\n" {
 		t.Errorf("the copy has %q", b)
+	}
+}
+
+// oneSite is a site on this computer that stands for shop.example, with all that came to it.
+type oneSite struct {
+	mu    sync.Mutex
+	looks []string      // the names that the app looked up for a site
+	came  []string      // the paths that somebody asked it for
+	begun chan struct{} // gets one when a long answer begins
+	cut   chan struct{} // and one when that is cut off
+}
+
+const madeAt = "93.184.216.34" // an address of the internet, of which no packet leaves this computer
+
+func (r *room) madeSite() *oneSite {
+	m := &oneSite{begun: make(chan struct{}, 9), cut: make(chan struct{}, 9)}
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.came = append(m.came, r.URL.Path)
+		m.mu.Unlock()
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, "https://other.example/from-away", http.StatusFound)
+		case "/long":
+			m.begun <- struct{}{}
+			for r.Context().Err() == nil {
+				io.WriteString(w, "more\n")
+				w.(http.Flusher).Flush()
+				time.Sleep(20 * time.Millisecond)
+			}
+			m.cut <- struct{}{}
+		}
+	}))
+	hs.Config.ErrorLog = log.New(io.Discard, "", 0) // it says so when somebody goes away
+	hs.StartTLS()
+	r.t.Cleanup(hs.Close)
+	r.t.Cleanup(hs.CloseClientConnections)
+	r.sites = box.Net{
+		Look: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if !strings.HasSuffix(host, ".example") { // of Workmate itself
+				return nil, &net.DNSError{IsNotFound: true}
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.looks = append(m.looks, host)
+			return []netip.Addr{netip.MustParseAddr(madeAt)}, nil
+		},
+		Dial: func(ctx context.Context, to netip.Addr) (net.Conn, error) {
+			if to.String() != madeAt {
+				return nil, errors.New("that is not the address that was looked at")
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", hs.Listener.Addr().String())
+		},
+	}
+	return m
+}
+
+// opensOneSite is a person who opens one site for a thread, and a model that tries each other way.
+func (r *room) opensOneSite(m *oneSite, id, other string) {
+	t := r.t
+	t.Helper()
+	n := 0
+	begins := func(thread, script string) (ended func() string) {
+		t.Helper()
+		n++
+		done := fmt.Sprintf("site-%d", n)
+		if code, why := r.phone("POST", "/api/privates", map[string]string{"do": "say", "once": done, "thread": thread, "text": "run: " + script + "; echo " + done + "-$((40+2))"}, nil); code != http.StatusOK {
+			t.Fatal(code, why)
+		}
+		return func() string {
+			t.Helper()
+			all := ""
+			r.until("the model did it", func() bool {
+				_, all = r.peer("phone", "GET", "/api/privates?thread="+thread, "")
+				return strings.Contains(all, done+"-42") && !strings.Contains(all, `"busy":true`)
+			})
+			return all
+		}
+	}
+	// Each try has a name of its own, and says what the site answered: 000 is nothing at all.
+	try := func(name, args string) string {
+		return `echo "` + name + `=$(curl -sk --max-time 15 -o /dev/null -w '%{http_code}' ` + args + `)."`
+	}
+	is := func(all, name, want string) {
+		t.Helper()
+		if !strings.Contains(all, name+"="+want+".") {
+			got := regexp.MustCompile(regexp.QuoteMeta(name) + `=\d*\.`).FindString(all)
+			t.Errorf("%s gives %q, not %s", name, got, want)
+		}
+	}
+	does := func(q map[string]any) (int, string) { return r.phone("POST", "/api/privates", q, nil) }
+	open := func(answer bool) {
+		t.Helper()
+		if code, why := does(map[string]any{"do": "open", "thread": id, "site": wire.PrivateSite{Site: "shop.example", Answer: answer}}); code != http.StatusOK {
+			t.Fatal(code, why)
+		}
+	}
+	isOpen := func() bool {
+		_, text := r.peer("phone", "GET", "/api/privates", "")
+		return !strings.Contains(text, `"sites":[]`)
+	}
+
+	is(begins(id, try("before", "https://shop.example/before"))(), "before", "000")
+	if code, _ := r.peer(r.pc, "POST", "/api/privates", `{"do":"open","thread":"`+id+`","site":{"site":"shop.example"}}`); code != http.StatusForbidden || isOpen() {
+		t.Errorf("a computer with agents gets %d, and it is open: %v", code, isOpen())
+	}
+	open(false)
+	all := begins(id, strings.Join([]string{
+		try("first", "https://shop.example/first"),
+		try("another", "https://other.example/"),
+		try("deeper", "https://a.shop.example/"),
+		try("part", "https://example/"),
+		try("longer", "https://shop.example.other.example/"),
+		try("known", "https://example.com/"),
+		try("address", "https://"+madeAt+"/"),
+		try("plain", "http://shop.example/plain"),
+		try("port", "https://shop.example:8443/port"),
+		try("within", "--connect-to other.example:443:shop.example:443 https://other.example/within"),
+		try("redirect", "-L https://shop.example/away"),
+		try("beside", "--noproxy '*' https://shop.example/beside"),
+		try("resolved", "--noproxy '*' --resolve shop.example:443:"+madeAt+" https://shop.example/resolved"),
+		`echo "name=$(getent hosts shop.example | wc -l)."`,
+		`echo "mail=$(timeout 5 bash -c 'exec 3<>/dev/tcp/` + madeAt + `/25' 2>/dev/null; echo $?)." | sed 's/=[1-9][0-9]*/=no/'`,
+		try("last", "https://shop.example/last"),
+	}, "; "))()
+	for _, name := range []string{"another", "deeper", "part", "longer", "known", "address", "within", "beside", "resolved"} {
+		is(all, name, "000")
+	}
+	for name, want := range map[string]string{"first": "200", "last": "200", "port": "000", "name": "0", "mail": "no"} {
+		is(all, name, want)
+	}
+	// The gate itself answers the first. Of the second curl may tell what the site said before it sent it on.
+	for _, want := range []string{`plain=4\d\d\.`, `redirect=(000|302)\.`} {
+		if !regexp.MustCompile(want).MatchString(all) {
+			t.Errorf("there is no %s", want)
+		}
+	}
+	is(begins(other, try("of-another", "https://shop.example/of-another"))(), "of-another", "000")
+	t.Log("✓ commands of one thread reach the one site that a person opened, and nothing else")
+
+	ended := begins(id, `curl -sk --max-time 90 -o /dev/null https://shop.example/long; echo "long=$?." | sed 's/=[1-9][0-9]*/=cut/'; `+try("after", "https://shop.example/after"))
+	wait := func(what string, c chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(time.Minute):
+			t.Fatalf("waited in vain until %s", what)
+		}
+	}
+	wait("a long answer begins", m.begun)
+	if code, why := does(map[string]any{"do": "shut", "thread": id}); code != http.StatusOK {
+		t.Fatal(code, why)
+	}
+	wait("it is cut off", m.cut)
+	all = ended()
+	is(all, "long", "cut")
+	is(all, "after", "000")
+	r.until("the page hears that it is closed", func() bool { return !isOpen() })
+	t.Log("✓ Close now ends what is under way, and nothing is reached after it")
+
+	open(true)
+	is(begins(id, try("in-the-answer", "https://shop.example/in-the-answer"))(), "in-the-answer", "200")
+	r.until("the site closes with the answer", func() bool { return !isOpen() })
+	is(begins(id, try("next-answer", "https://shop.example/next-answer"))(), "next-answer", "000")
+
+	open(false)
+	online := func() bool {
+		return slices.ContainsFunc(r.seen().Computers, func(x wire.Computer) bool { return x.ID == r.pc && x.Online })
+	}
+	r.stop()
+	r.until("the app is gone", func() bool { return !online() })
+	r.start()
+	r.until("the app is back", online)
+	is(begins(id, try("new-start", "https://shop.example/new-start"))(), "new-start", "000")
+	t.Log("✓ and it closes with the answer, and at a new start of the app")
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if want := []string{"/first", "/away", "/last", "/long", "/in-the-answer"}; !slices.Equal(m.came, want) {
+		t.Errorf("the site was asked for %q, not %q", m.came, want)
+	}
+	if slices.ContainsFunc(m.looks, func(name string) bool { return name != "shop.example" }) {
+		t.Errorf("the app looked up %q", m.looks)
 	}
 }

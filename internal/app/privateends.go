@@ -211,8 +211,10 @@ func (a *App) privateLine(on bool, own string, knows bool) {
 	if e.to = (privateHome{}); on && knows {
 		e.to, e.asks = privateHome{cfg.Home, cfg.host(), own}, true
 	}
+	to := e.to
 	e.mu.Unlock()
 	if on {
+		a.shutSites(func(s *privateSite) bool { return s.to != to })
 		e.unsent.rings()
 		e.rings()
 	}
@@ -403,6 +405,7 @@ func (t *PrivateThread) unticked() bool {
 // privateOver writes down that a thread has to go. What still waited of it is not told any more. If
 // the disk does not take the word, the app knows it all the same, and tries again.
 func (a *App) privateOver(id store.PrivateID) {
+	a.shutSitesOf(id.String())
 	e := &a.ends
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -652,6 +655,7 @@ func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 
 // notKnownAt notes that a server does not know this computer: it was removed there, or never let in.
 func (a *App) notKnownAt(server string) {
+	a.shutAllSites()
 	a.ends.mu.Lock()
 	defer a.ends.mu.Unlock()
 	a.ends.unknown = server

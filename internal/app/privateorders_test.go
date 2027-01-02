@@ -649,7 +649,10 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	if _, err := a.takesOut(t.Context(), id, wire.PrivateOut{Do: wire.OutFiles}); err != errPrivateShut {
 		t.Errorf("something goes out: %v", err)
 	}
-	if a.orders.many() > 0 {
+	ok(t, a.ends.book.Put(id, privateRests))
+	a.do(t.Context(), wire.Command{Type: wire.DoPrivate, Order: &wire.PrivateOrder{Do: wire.PrivateOpen, Thread: id.String(), Account: "o", Model: local, Site: &wire.PrivateSite{ID: "x", Site: "shop.example"}}})
+	ok(t, a.ends.book.Put(id, ""))
+	if a.orders.many()+len(a.sites.all) > 0 {
 		t.Error("an order of the server counts")
 	}
 	if _, err := a.StartPrivate(t.Context(), PrivateStart{ID: id, Account: "o", Model: local}); err != errPrivateShut {

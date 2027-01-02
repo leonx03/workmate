@@ -99,6 +99,7 @@ type Options struct {
 	Ask     bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
 	Close   func()                      // ends the program as a person does, so that it can be replaced
 	Holder  func() []byte               // the program that holds agents, packed; nothing if this build has none
+	Sites   box.Net                     // in place of the internet for a site that a person opens, for tests
 }
 
 // App is one running app.
@@ -131,6 +132,7 @@ type App struct {
 	vpn     vpns
 	repos   repos
 	sends   sends
+	sites   privateSites
 	comes   arrivals
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
@@ -411,6 +413,7 @@ func (a *App) keep(f func(*Config)) error {
 		return err
 	}
 	if a.cfg.Home != old.Home || a.cfg.Server != old.Server {
+		a.shutAllSites()
 		a.newest = &newest{}
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
@@ -542,6 +545,7 @@ func (a *App) Run(ctx context.Context) {
 	a.tries.close()
 	a.Quit()
 	a.works.pending.Wait()
+	a.shutAllSites()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
 	a.lookPrivates(a.ends.now()) // one that came to rest just now, or the next start ends it
@@ -594,6 +598,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		Waiting  bool
 		Private  bool
 		Privates bool
+		Sites    bool
 		Wide     bool  // it knows wire.ThisComputer
 		Tools    int   // the rules of tools that it knows
 		Since    int64 // when this computer was linked
@@ -632,7 +637,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Moves, hello.Private, hello.Joins = true, true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
-	hello.Takes = hello.Orders
+	hello.Takes, hello.Sites = hello.Orders, hello.Orders
 	hello.Again = a.opt.Agent.GiveBack != nil
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
@@ -666,6 +671,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	on.anew, a.line, a.addrsAt = a.relink, on, hello.Addrs
 	a.mu.Unlock()
 	a.setLink(Linked)
+	if !me.Sites { // it does not say after this connection what may be open
+		a.shutAllSites()
+	}
 	a.privateLine(true, me.ID, me.Private)
 	a.orders.knows.Store(me.Privates)
 	defer a.privateLine(false, "", false)

@@ -225,7 +225,7 @@ details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5p
 .then table{width:100%;table-layout:fixed;overflow-wrap:anywhere}.then :is(th,td){white-space:normal;padding-right:12px}.then :is(th,td):first-child{width:36%}.then thead td{border-color:var(--ink)}.then tbody th{font-weight:400;border-color:var(--line)}.then .of th{font-weight:650;padding-top:16px}.then small{display:block;font-size:13px;color:var(--dim)}.then b.bad{font-weight:650}
 #fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
 input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
-.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}.warn.opened{margin-top:8px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}.opened>span{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.sited{flex:none;max-height:40vh;overflow-y:auto}
 .cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .packed>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px 1.5ch;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.packed>div:first-child::after{content:"";flex:1;border-top:1px solid var(--line)}.packed b.is{color:var(--on);background:var(--z);padding:0 8px}
 .packed .a{margin-top:8px;padding-left:12px;border-left:3px solid var(--line);font-size:13px;color:var(--dim)}.packed .a :is(h3,h4){font-size:inherit}.packed .a.short{max-height:6.4em;line-height:1.6;overflow:hidden}.packed .more{min-height:36px;margin-top:6px;padding-left:15px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.packed .more:hover{color:var(--ink)}@media(pointer:coarse){.packed .more{min-height:44px}}
@@ -245,7 +245,7 @@ body.first :is(#side,#sub,#threads,#pre,#upd,#newer){display:none!important}body
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
-.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg textarea[rows="1"]{min-height:48px;height:48px;resize:none}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
 .pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 .aims{list-style:none;padding:0;margin:10px 0 14px}.aims li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0}.aims li>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.num{text-align:right;font-variant-numeric:tabular-nums}.step details>.aims{margin-top:0}.step details>p+div{margin-top:12px!important}@media(max-width:700px){.aims li:has(.num){display:block}.num{text-align:left;margin-top:4px}}
@@ -6829,7 +6829,7 @@ const keyBox = (kind, title, ...kids) => el('div', {class: kind, role: 'group', 
 // ---- A local model that chooses the old key, because a person let it ----
 const keyHelper = c => theirs(c.help.model, 80), keyHelps = (c, ...is) => is.includes(c.help?.is);
 // keyWord says what its private thread is on that computer, and why.
-const keyWord = (word, closed) => el('p', {}, el('b', {}, word === 'private' ? 'Private: ' : 'Shielded, not private: '), word === 'private' ? 'it works in a closed sandbox without internet, and no agent may work directly on that computer.' : closed ? 'it works in a closed sandbox without internet, but the server of Workmate is somewhere else, and has what the model says.' : 'it works in a closed sandbox without internet, but agents may work directly on that computer, and those have your rights there.');
+const keyWord = (word, closed, but = '') => el('p', {}, el('b', {}, word === 'private' ? 'Private: ' : 'Shielded, not private: '), word === 'private' ? `it works in a closed sandbox without internet${but}, and no agent may work directly on that computer.` : closed ? `it works in a closed sandbox without internet${but}, but the server of Workmate is somewhere else, and has what the model says.` : `it works in a closed sandbox without internet${but}, but agents may work directly on that computer, and those have your rights there.`);
 function keyWho(x, s) {
   const list = x.helpers || [], form = keyForm; if (!list.length || !s || s.hand) return [];
   const id = h => h.account + '/' + h.model, h = list.find(h => id(h) === form.help), who = (k, t, on) => el('button', {class: 'b', 'data-k': 'who/' + k, 'aria-pressed': String(on), onclick: () => keySet({help: k, wrong: ''})}, t);
@@ -6991,7 +6991,7 @@ const keysPart = () => !keySpots().length ? '' : el('div', {class: 'it', 'data-k
 // when this device may not see it any more, and while a session uses the desktop of this computer.
 let privs = null, privsWhy = '', privAsked = 0, privNewest = 0, privSure = false; // what the server said; why this device may not see it; whether anybody knows if there is any of this
 let priv = null; // what is open: {at, kind, id, fields, files, steps, ...}
-let privShown = '', privEnds = 0; // what is drawn; when the last end that a person saw was
+let privShown = '', privLate = 0, privEnds = 0; // what is drawn; when the last end that a person saw was
 const privNumbers = [], privHeard = new Set, MOSTFILES = 20;
 const privThere = () => APP ? !!app?.privates : !!me.privates, privMay = () => privThere() && (APP ? !deskHeld() : !!me.mayApprove && !me.waiting);
 const privPage = () => /^p(rivates$|\/)/.test(view || ''), privAt = () => APP ? '/app/privates' : '/api/privates';
@@ -7003,6 +7003,7 @@ async function readPrivs() {
   if (n < privNewest) return;
   if (!privMay()) return hidePrivs(); // that changed meanwhile
   const first = !privs, fresh = (got?.asks || []).filter(x => !privHeard.has(x.id)), had = !!privs; privNewest = n; privs = got; privsWhy = why;
+  clearTimeout(privLate); if (privs?.sites?.length) privLate = setTimeout(readPrivs, Math.max(5e3, Math.min(...privs.sites.map(s => s.until)) - Date.now() + 1e3)); // then the server knows that it is over
   for (const x of fresh) privHeard.add(x.id); if (!first && fresh.length) needs([{id: privWay('ask', fresh[0].id), last: 0, need: {kind: 'ask', seq: 1}}]);
   drawList(); if (privPage()) { await readPriv(); showPrivs() } else if (view === 'settings' && had !== !!privs && !typing()) again();
 }
@@ -7025,7 +7026,7 @@ async function privSay(word) {
   const p = priv, key = JSON.stringify(word), k = document.activeElement?.dataset.k; if (p.busy) return;
   if (p.sent?.key !== key) p.sent = {key, once: newName()};
   p.busy = true; p.wrong = ''; showPrivs();
-  try { const x = await call('POST', privAt(), {...word, once: p.sent.once}); p.sent = null; return x || {} } catch (e) { p.wrong = isLost(e) ? 'There was no answer. Try it again: it only counts once.' : sentence(e.message) } finally { p.busy = false; await readPrivs(); if (priv === p) { showPrivs(); if (k && document.activeElement === document.body) $('main').querySelector(`[data-k="${CSS.escape(k)}"]:not(:disabled)`)?.focus() } }
+  try { const x = await call('POST', privAt(), {...word, once: p.sent.once}); p.sent = null; return x || {} } catch (e) { p.wrong = isLost(e) ? word.do === 'open' ? 'There was no answer. Look on top of this page whether it is open, before you try it again.' : 'There was no answer. Try it again: it only counts once.' : sentence(e.message) } finally { p.busy = false; await readPrivs(); if (priv === p) { showPrivs(); if (k && document.activeElement === document.body) $('main').querySelector(`[data-k="${CSS.escape(k)}"]:not(:disabled)`)?.focus() } }
 }
 const privLine = (t, most) => honestly(keyCut(String(t || ''), most)); // for a line that is cut off
 const privSet = more => { Object.assign(priv, more); showPrivs() };
@@ -7048,7 +7049,7 @@ const privGoes = x => x.keep ? 'stays until you delete it' : x.goes ? 'goes ' + 
 // privRow stands in the first column as long as there is something.
 function privRow() {
   if (!privs) return null; const {asks, threads, ends, refused} = privs, busy = threads.filter(x => x.busy || x.waits).length, news = ends.filter(x => x.at > privEnds).length; if (!asks.length && !threads.length && !news && !refused.length) return null;
-  const says = [asks.length && many(asks.length, 'question'), busy && busy + ' at work', threads.length > busy && threads.length - busy + ' finished', refused.length && refused.length + ' that cannot be opened', news && news + ' did not go on'].filter(Boolean).join(', ');
+  const says = [asks.length && many(asks.length, 'question'), busy && busy + ' at work', threads.length > busy && threads.length - busy + ' finished', refused.length && refused.length + ' that cannot be opened', news && news + ' did not go on', privs.sites?.length && many(privs.sites.length, 'site') + ' open'].filter(Boolean).join(', ');
   return {n: asks.length, row: el('button', {class: 'row', 'data-k': 'privates', 'aria-current': String(privPage()), onclick: () => go(asks.length === 1 ? privWay('ask', asks[0].id) : 'privates')}, el('b', {}, 'Private threads'), privSt(asks.length ? ['asking', 'asks you'] : busy ? ['running', 'at work'] : news || refused.length ? ['failed', 'look at it'] : ['idle', 'done']), el('small', {}, says))};
 }
 const privPart = () => !privMay() || privsWhy ? '' : el('div', {class: 'it', 'data-k': 'privpart'}, el('div', {}, el('b', {}, 'Private threads'), el('div', {class: 'dim sm'}, 'A local model reads files that no other thread may see. Only you read what it says.')), el('button', {class: 'b', 'aria-label': 'Open private threads', onclick: () => go('privates')}, 'Open'));
@@ -7101,6 +7102,7 @@ function privStep(s, results) {
   if (s.kind === 'text') return [privText(s.text || ''), hide];
   if (s.kind === 'tool') { const r = results.get(s.id); return [keyFold(`st/${priv.id}/${s.seq}`, theirs([s.tool, s.text].filter(Boolean).join(' '), 90), s.detail ? el('pre', {}, ...honest(s.detail)) : '', r?.stop ? el('p', {}, 'Held back, see below.') : r?.text ? el('pre', {}, ...honest(r.text)) : r ? el('p', {}, r.ok ? 'It gave nothing back.' : 'It did not work.') : el('p', {}, 'Nothing came back yet.')), hide] }
   if (s.kind === 'result') return s.was ? [el('pre', {}, ...honest(s.text || '')), hide] : '';
+  if (s.kind === 'site') return el('p', {class: 'dim sm'}, `${s.by || 'A person'} opened `, theirs(s.text, 260), ` ${s.ok ? 'for one answer' : 'for 1 hour'} · ${dayTime(s.at)}`);
   if (s.kind === 'done' || s.kind === 'stopped') return s.text || s.kind === 'stopped' ? el('p', {class: 'bad'}, 'The turn stopped' + (s.text ? ': ' : '.'), ...honest(s.text || '')) : '';
   return '';
 }
@@ -7112,9 +7114,9 @@ function privThread(x) {
   const p = priv, results = new Map(p.steps.filter(s => s.kind === 'result' && s.id).map(s => [s.id, s])), word = more => () => privSay({thread: x.id, ...more});
   const model = accounts(computer(x.computer)).find(a => a.id === x.account);
   return [el('p', {class: 'dim sm'}, privSt(privWord(x)), ` · began ${atTime(x.began)}${privOn(x.computer)} · `, theirs(x.model, 60), ...(x.files?.length ? [' · reads ', theirs(x.files.join(', '), 90)] : []), model ? '' : ' · its account is gone'),
-    keyWord(privs.words[x.computer], privs.closed.includes(x.computer)), el('p', {}, x.ask ? 'The thread that asked gets one choice for each question, and cannot read this.' : 'No other thread hears anything of this.'), privShut(x),
+    keyWord(privs.words[x.computer], privs.closed.includes(x.computer), privSite(x) ? ' but for the one site on top of this page' : ''), el('p', {}, x.ask ? 'The thread that asked gets one choice for each question, and cannot read this.' : 'No other thread hears anything of this.'), privShut(x),
     p.steps[0]?.seq > 1 ? el('div', {class: 'ops'}, privB('older', 'Show what was before', async () => { await readPriv(true); showPrivs() })) : '', ...p.steps.map(s => privStep(s, results)), p.last ? '' : el('p', {class: 'spin sm', role: 'status'}, 'Looking…'),
-    x.waits ? el('p', {role: 'status'}, 'It did not begin yet. More than one file at a time goes in turns.') : x.busy ? el('p', {class: 'spin', role: 'status'}, 'At work') : '', privEnd(x), p.wrong ? el('div', {class: 'step no'}, privWrong()) : '',
+    x.waits ? el('p', {role: 'status'}, 'It did not begin yet. More than one file at a time goes in turns.') : x.busy ? el('p', {class: 'spin', role: 'status'}, 'At work') : '', privEnd(x), p.wrong && !p.site ? el('div', {class: 'step no'}, privWrong()) : '',
     p.sure ? el('div', {class: 'step no', role: 'group', 'aria-label': 'Delete this private thread?'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'Delete this private thread?'), el('p', {}, 'The conversation, its files and its sandbox go, and the key they were locked with. This cannot be undone.'), el('p', {class: 'sm'}, (x.holds ? 'The thread that asked did not hear this answer yet, and will not get it then. ' : x.ask?.answer ? 'What the thread that asked got stays there. ' : '') + 'Workmate cannot clear what the program of the model keeps itself, or a picture of a screen.'), el('div', {class: 'ops'}, privB('not', 'Keep it', () => privSet({sure: false})), privB('delete', 'Delete', async () => { if (await privSay({do: 'delete', thread: x.id})) go('privates', true) })))
       : [el('p', {class: 'sm dim'}, x.keep ? 'It stays until you delete it.' : x.goes ? `It clears itself up ${atTime(x.goes)}, a day after its last step.` : x.busy ? 'It clears itself up a day after this turn ends.' : x.holds ? 'It stays until the thread that asked has heard its answer, and at least a day.' : 'It clears itself up a day after its last step.'), el('div', {class: 'ops'}, x.busy ? privB('stop', 'Stop', word({do: 'stop'})) : '', x.waits ? '' : privB('keep', 'Keep', word({do: 'keep', keep: !x.keep}), {has: {'aria-pressed': String(!!x.keep)}}), privB('sure', 'Delete…', () => { privSet({sure: true}); const ask = $('main').querySelector('[data-k="ask"]'); ask?.focus(); ask?.parentElement.scrollIntoView({block: 'nearest'}) }))], privCheck()];
 }
@@ -7160,9 +7162,40 @@ function privOut(x) {
 // privShut is what is closed in a thread, and the way to take something out.
 function privShut(x) {
   if (!privs.out) return ''; // the server is older
-  const here = APP && x.computer === me.id, why = x.waits ? 'It did not begin yet, so there is nothing to take out.' : x.busy ? 'It is at work. You can take something out once its turn ends, or after you stop it.' : !privs.out.includes(x.computer) ? `${nameUp(computer(x.computer))} is not reachable, or has a Workmate that is older. Nothing can be taken out now.` : '';
-  const row = (title, text, ...b) => el('div', {class: 'it'}, el('div', {}, el('b', {}, title), el('div', {class: 'dim sm'}, text)), ...b), go = (what, text) => privB('out/' + what, text, () => privLook(what), {off: why || priv.out?.busy});
-  return [keyFold('privshut', 'Closed: internet, files, commits', row('Internet', 'It reaches no site, only the local model.'), row('Files', 'What it makes stays in its sandbox.' + (here ? '' : ` You can take a file out in the Workmate window of ${ofComputer(x.computer)}.`), here ? go('files', 'Take a file out…') : ''), row('Commits', 'No commit, branch or push leaves it.', go('commits', 'Take the commits out…')), why ? el('p', {}, why) : ''), priv.out ? privOut(x) : ''];
+  const site = privSite(x), can = privs.opens?.includes(x.computer) && !x.waits;
+  const here = APP && x.computer === me.id, why = x.waits ? 'It did not begin yet, so there is nothing to take out.' : x.busy ? 'It is at work. You can take something out once its turn ends, or after you stop it.' : !privs.out.includes(x.computer) ? `${nameUp(computer(x.computer))} is not reachable, or has a Workmate that is older. Nothing can be taken out${privs.opens ? ' or opened' : ''} now.` : '';
+  const row = (title, text, ...b) => el('div', {class: 'it'}, el('div', {}, el('b', {}, title), el('div', {class: 'dim sm'}, ...[text].flat())), ...b), go = (what, text) => privB('out/' + what, text, () => privLook(what), {off: why || priv.out?.busy});
+  return [keyFold('privshut', site ? 'Closed: other sites, files, commits' : 'Closed: internet, files, commits', row('Internet', site ? ['Its commands can reach ', theirs(site.site, 260), ' and no other site.'] : 'It reaches no site, only the local model.', privs.opens ? privB('site', site ? 'Open another…' : 'Open a site…', () => { privSet({site: {}, wrong: ''}); const f = $('main').querySelector('[data-k="field/Site"]'); f?.closest('.step').scrollIntoView({block: 'nearest'}); f?.focus({preventScroll: true}) }, {off: !can || !!priv.site, has: {'aria-label': site ? 'Open another site…' : 'Open a site…'}}) : ''), row('Files', 'What it makes stays in its sandbox.' + (here ? '' : ` You can take a file out in the Workmate window of ${ofComputer(x.computer)}.`), here ? go('files', 'Take a file out…') : ''), row('Commits', 'No commit, branch or push leaves it.', go('commits', 'Take the commits out…')), why ? el('p', {}, why) : ''), priv.site ? privAskSite(x) : '', priv.out ? privOut(x) : ''];
+}
+// ---- One open site ----
+// A person opens one site for the commands of a thread. They type its name: nothing of the thread fills it in.
+const privSite = x => privs.sites?.find(s => s.thread === x.id);
+// privSiteName gives the whole name of a site in the plain form in which it counts, or nothing if it is none.
+function privSiteName(t) {
+  let name = ''; if (!/[\s/\\:@?#*%[\]]|\.$/.test(t)) try { name = new URL('https://' + t).hostname } catch {}
+  return name.length < 254 && /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(name) ? name : '';
+}
+function privAskSite(x) {
+  const p = priv, o = p.site, old = privSite(x), f = privField('Site', {rows: '1', inputmode: 'url', oninput: () => f.shows(), onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); f.send() } }}), counts = el('p', {class: 'sm', role: 'status'});
+  const done = to => { p.site = null; p.fields.delete('Site'); f.value = ''; showPrivs(); $('main').querySelector(to)?.focus() };
+  f.shows = () => { const name = privSiteName(f.value.trim()); counts.replaceChildren(...name ? ['It counts as ', el('b', {}, theirs(name, 260)), '. Every other name stays closed, also one that begins or ends like it.'] : ['The whole name, such as shop.example.']) }; f.shows();
+  f.send = async () => {
+    const name = privSiteName(f.value.trim()); if (p.busy) return; if (!name) { privSet({wrong: 'This is not the whole name of one site. Leave out https://, what comes after the name, a port, a star and a sign-in. An address in numbers does not count.'}); return f.focus() }
+    o.looks = true; const got = await privSay({do: 'open', thread: x.id, site: {site: name, answer: !o.hour}}); o.looks = false; if (priv !== p) return; got ? done('.opened .b') : showPrivs();
+  };
+  const pick = (hour, title, text) => el('button', {class: 'opt', 'data-k': 'site/' + (hour ? 'hour' : 'answer'), 'aria-pressed': String(!!o.hour === hour), disabled: !!p.busy, onclick: () => { o.hour = hour; showPrivs() }}, el('i', {'aria-hidden': 'true'}, !!o.hour === hour ? '✓' : ''), el('b', {}, title), el('small', {}, text));
+  return el('div', {class: 'step', role: 'group', 'aria-label': 'Open one site'}, el('b', {}, 'Open one site for this thread?'), el('p', {}, 'What this thread knows can leave through this site. Workmate cannot see what is sent, and cannot take it back. The check for keys and for numbers of cards and bank accounts does not work here: the connection is encrypted.'),
+    el('label', {}, el('span', {class: 'lb'}, 'Site'), f), privWrong(), counts, old ? el('p', {}, 'It takes the place of ', theirs(old.site, 260), '.') : '',
+    el('div', {class: 'may', role: 'group', 'aria-label': 'How long'}, pick(false, x.busy ? 'This answer' : 'Its next answer', x.busy ? 'Until this answer is finished, and 1 hour at most.' : 'Until that answer is finished, and 1 hour from now at most. Closed until it begins.'), pick(true, '1 hour', 'Also between its answers.')),
+    o.looks ? el('p', {class: 'spin', role: 'status'}, 'Looking where it leads…') : '', el('div', {class: 'ops'}, privB('site/no', 'Cancel', () => done('[data-k="site"]')), privB('site/yes', 'Open this site', f.send, {main: true})));
+}
+// privOpen is the line that stays in sight as long as a site can be open, with what nobody knows.
+function privOpen(x, list) {
+  const s = privSite(x); if (!s) return '';
+  const away = !computer(x.computer).online, on = lone() ? 'that computer' : computer(x.computer).name, at = dayTime(s.until), site = theirs(s.site, 260), rests = s.answer && !x.busy;
+  const says = s.shuts && away ? [el('b', {}, 'Nobody knows whether ', site, ' is closed. '), `There is no connection with ${on} now. It closes there by itself: ${at} at the latest.`] : s.shuts ? [el('b', {}, 'Closing ', site, '…')]
+    : [el('b', {}, rests ? 'Opens with the next answer: ' : 'Open: ', site), s.answer ? `, until ${rests ? 'that' : 'this'} answer is finished, ${at} at the latest. ` : `, until ${at}. `, `What this thread knows can leave through it${rests ? ' then' : ''}.`, away ? ` There is no connection with ${on} now, so Close now only gets there once that is back.` : ''];
+  return el('div', {class: 'warn opened', role: 'group', 'aria-label': 'Open site'}, el('span', {}, list ? el('small', {}, privLine(x.title || 'Private thread', 90), el('br')) : '', ...says), s.shuts ? '' : privB('shut/' + x.id, 'Close now', async () => { await privSay({do: 'shut', thread: x.id}); if (document.activeElement === document.body) $('main').querySelector('[data-k="sum/privshut"], [data-k="new"]')?.focus() }));
 }
 function privBox(x) {
   const send = async () => { const p = priv, text = f.value.trim(); if (!text || p.busy) return; if (await privSay({do: 'say', thread: x.id, text}) && priv === p) { f.value = ''; f.focus() } };
@@ -7174,7 +7207,7 @@ function privList() {
   const {asks, threads, ends, refused} = privs, part = (title, ...rows) => rows.length ? [el('h1', {}, title), el('div', {class: 'notes'}, ...rows)] : [];
   privEnds = Math.max(privEnds, ...ends.map(x => x.at));
   const row = (k, name, st, small, onclick) => el('button', {class: 'row', 'data-k': k, onclick}, el('b', {}, privLine(name, 90)), st, el('small', {}, small));
-  return [el('p', {class: 'dim sm'}, 'A private thread works on a local model, in a closed sandbox without internet. No other thread can read it. A day after its last step it clears itself up, unless you keep it.'),
+  return [el('p', {class: 'dim sm'}, 'A private thread works on a local model, in a closed sandbox without internet' + (privs.opens ? ', unless you open one site for it' : '') + '. No other thread can read it. A day after its last step it clears itself up, unless you keep it.'),
     el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'new', onclick: () => go('p/new')}, 'New private thread')), priv.wrong ? el('div', {class: 'step no'}, privWrong()) : '',
     ...part('Waits for your yes', ...asks.map(x => row('one/' + x.id, x.title || 'A session', privSt(['asking', 'asks you']), privLine(x.task, 200), privGo('ask', x.id)))),
     ...part('Threads', ...[...threads].sort((a, b) => b.updated - a.updated).map(x => row('one/' + x.id, x.title || 'Private thread', privSt(privWord(x)), [x.ask && (x.ask.part > 1 || x.files) && 'file ' + x.ask.part, privGoes(x), dayTime(x.updated) + privOn(x.computer)].filter(Boolean).join(' · '), privGo('thread', x.id)))),
@@ -7192,20 +7225,20 @@ function showPrivs(changed) {
   const says = JSON.stringify([view, now, steps.length, privs, privsWhy, privSure, privMay(), me.id, sites().map(c => [c.id, c.name, c.online]), state.computers.map(c => accounts(c).map(a => a.private))]);
   if (!changed && old && says === privShown) return;
   privShown = says;
-  const focus = holdFocus(main), end = old && atEnd(old), top = old?.scrollTop || 0, empty = t => [el('p', {role: 'status'}, t)], all = el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'all', onclick: () => go('privates')}, 'All private threads')); let title = 'Private threads', kids, foot = '';
+  const focus = holdFocus(main), end = old && atEnd(old), top = old?.scrollTop || 0, empty = t => [el('p', {role: 'status'}, t)], all = el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'all', onclick: () => go('privates')}, 'All private threads')); let title = 'Private threads', kids, foot = '', open = [];
   if (APP && deskHeld()) kids = empty(DESKHELD);
   else if (privsWhy) kids = empty(sentence(privsWhy));
   else if (privSure && !privMay()) kids = empty('This device cannot see private threads. Use a phone that may approve, or the Workmate window of the computer that they are on.');
   else if (!privs) kids = empty('Looking…');
-  else if (at.kind === 'list') kids = privList();
+  else if (at.kind === 'list') { kids = privList(); open = privs.threads.map(x => privOpen(x, true)) }
   else if (at.kind === 'new') { title = 'New private thread'; kids = privNew() }
   else if (!x) kids = [...empty(at.kind === 'ask' ? 'Nobody waits for this answer any more.' : 'This private thread is not there any more, and nothing of it is on this page.'), all];
   else if (at.kind === 'ask') { title = 'Private thread'; kids = privAsk(x) }
-  else { title = privLine(x.title || 'Private thread', 90); kids = privThread(x); foot = privBox(x) }
+  else { title = privLine(x.title || 'Private thread', 90); kids = privThread(x); foot = privBox(x); open = [privOpen(x)] }
   const pg = el('div', {class: 'pg key'}, ...kids.flat(9).filter(Boolean));
-  main.replaceChildren(el('div', {class: 'head'}, view === 'privates' ? back() : el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('privates')}, '←'), el('h2', {}, title)), pg, ...foot ? [foot] : []);
-  pg.scrollTop = at.kind === 'thread' && !priv.sure && !priv.out && (first || end || !priv.seen) ? pg.scrollHeight : first ? 0 : top; if (steps.length) priv.seen = true; focus(pg.parentElement, first && !changed);
-  if (x && at.kind === 'thread') { const is = privWord(x)[1]; if (priv.is && priv.is !== is) $('told').textContent = 'Private thread: ' + is; priv.is = is }
+  main.replaceChildren(el('div', {class: 'head'}, view === 'privates' ? back() : el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('privates')}, '←'), el('h2', {}, title)), ...open.some(Boolean) ? [el('div', {class: 'sited'}, ...open.filter(Boolean))] : [], pg, ...foot ? [foot] : []);
+  pg.scrollTop = at.kind === 'thread' && !priv.sure && !priv.out && !priv.site && (first || end || !priv.seen) ? pg.scrollHeight : first ? 0 : top; if (steps.length) priv.seen = true; focus(pg.parentElement, first && !changed);
+  if (x && at.kind === 'thread') { const is = privWord(x)[1]; if (priv.is && priv.is !== is) $('told').textContent = 'Private thread: ' + is; priv.is = is; const has = !!privSite(x); if (priv.has !== undefined && priv.has !== has) $('told').textContent = has ? 'A site is open for this thread' : 'The site of this thread is closed'; priv.has = has }
 }
 
 // ---- Sessions without a folder, on this computer ----

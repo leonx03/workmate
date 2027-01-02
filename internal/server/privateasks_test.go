@@ -862,7 +862,7 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	n.join("browser", "")
 	n.join("other", "key2")
 	hello := n.srv.linkOf(pc).hello
-	hello.Private, hello.Orders, hello.Closed, hello.Takes = true, true, true, true // as an app of which the door is open
+	hello.Private, hello.Orders, hello.Closed, hello.Takes, hello.Sites = true, true, true, true, true // as an app of which the door is open
 	hello.Accounts[2].Private = []wire.Privately{{Model: "zebramodel"}}
 	old := n.srv.linkOf(pc)
 	n.connect("pc", "key", hello)
@@ -873,7 +873,7 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 		{"a phone", "phone", "", "POST", "/api/privates"}, {"a phone reads", "phone", "", "GET", "/api/privates"}, {"a page on that computer", "browser", "", "POST", "/api/privates"},
 		{"the app", "pc", "key", "POST", "/api/privates"}, {"its window", "pc", "key", "POST", "/api/app/private/word"}, {"its window looks", "pc", "key", "POST", "/api/app/private/look"},
 		{"another computer", "other", "key2", "POST", "/api/privates"}, {"another window", "other", "key2", "POST", "/api/app/private/word"},
-		{"a state", "pc", "key", "POST", "/api/app/private/state"}, {"what was taken out", "pc", "key", "POST", "/api/app/private/out"}, {"an answer", "pc", "key", "POST", "/api/app/private/answer"},
+		{"a state", "pc", "key", "POST", "/api/app/private/state"}, {"what was taken out", "pc", "key", "POST", "/api/app/private/out"}, {"a site", "pc", "key", "POST", "/api/app/private/site"}, {"an answer", "pc", "key", "POST", "/api/app/private/answer"},
 	} {
 		if code := n.do(c.peer, c.key, c.method, c.path, start); code != http.StatusForbidden {
 			t.Errorf("%s: %d", c.who, code)
@@ -891,6 +891,9 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	for _, c := range [][3]string{{"phone", "", "/api/privates"}, {"pc", "key", "/api/app/private/word"}} {
 		if code := n.do(c[0], c[1], "POST", c[2], map[string]any{"do": "take", "thread": store.NewID(), "out": wire.PrivateOut{Do: wire.OutCommits}}); code != http.StatusForbidden {
 			t.Errorf("%s takes something out: %d", c[0], code)
+		}
+		if code := n.do(c[0], c[1], "POST", c[2], map[string]any{"do": "open", "thread": store.NewID(), "site": wire.PrivateSite{Site: "shop.example"}}); code != http.StatusForbidden {
+			t.Errorf("%s opens a site: %d", c[0], code)
 		}
 	}
 	_, unknown := n.ask(wire.SupervisorAsk{Session: boss, Do: "a word that nobody knows"})

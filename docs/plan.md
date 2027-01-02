@@ -1629,7 +1629,7 @@ A private thread works in a [sandbox](#sandbox) with the same image, limits and 
 | --- | --- | --- |
 | Files | Commits of your repository, and new ones come out after each turn | Only the files that a person chose. Nothing comes out by itself: no commit, branch or stash. A person can [take something out](#taking-something-out) |
 | Volumes | One for the work of the session, one for the sign-in that sandboxes of an account share | Two of its own, for the work and for what the agent keeps |
-| Way out | Each host by its rules, GitHub, the provider, the VPN | Only answers of its own model |
+| Way out | Each host by its rules, GitHub, the provider, the VPN | Only answers of its own model, and for its commands the one site that a person [opened](#opening-a-site) |
 | Tools of Workmate | Those of the session | Only the ones that it was started with, carried out by who started it |
 | Tools of the agent | All | All that work inside. In a key change none |
 | Questions | A person answers | None. What would need one is refused. In the sandbox its commands run without one |
@@ -1637,7 +1637,7 @@ A private thread works in a [sandbox](#sandbox) with the same image, limits and 
 
 **Its gate has a mark of its own** (`box.Gate.Private`), and a gate with that mark goes another path in the code from the first line. If something is missing there, the answer is no: without a way, a yes, a model, or the channel that cuts it off. A sandbox for a private thread does not start with a gate that has no such mark. What it lets through:
 
-- Only `POST` to `/v1/messages` under the address of the account, written in exactly that way, and only from the agent itself. Nothing that lists, loads, fetches or counts, and no other host.
+- Only `POST` to `/v1/messages` under the address of the account, written in exactly that way, and only from the agent itself. Nothing that lists, loads, fetches or counts, and no other host. The one thing beside it is [a site that a person opened](#opening-a-site), only for commands.
 - Only a question that names the one model, once. Names that are there twice, or that differ only in capitals, are refused, because servers differ in which one they take. So are fields that Workmate does not know, at each level of the question, pictures and documents behind an address, and tools that run at the server. Only the input of a tool and the schema of that are free, and a schema cannot point to an address.
 - At most 64 levels deep, and four questions of one thread at a time.
 - Workmate writes the request anew: the address, the headers and the key come from the app. The agent never has the address or the key.
@@ -1686,7 +1686,7 @@ This holds for each private thread, also one that chooses a key. That one never 
 
 | Place | What Workmate does | If that cannot be done now |
 | --- | --- | --- |
-| The app | Writes down that it has to go, with nothing but the ID. What waited in memory is dropped, its agent and sandbox end | If the disk is full, the app knows it as long as it runs |
+| The app | Shuts [the site](#opening-a-site) that is open for it. Writes down that it has to go, with nothing but the ID. What waited in memory is dropped, its agent and sandbox end | If the disk is full, the app knows it as long as it runs |
 | The conversation at the server | Deleted, [its key first](#where-private-threads-are-kept) | The server writes down the ID and tries again each minute, also after a new start |
 | The sandbox and both volumes | Removed. The volumes are not locked before that, and old blocks of them can stay on the disk after it | Tried again: after 5 seconds, then ever less often up to 5 minutes, when the line is back, and at the next start |
 | What another sandbox could notice meanwhile | Nothing: [they share a kernel](#the-sandbox-of-a-private-thread) | It stays with who noticed it |
@@ -1718,7 +1718,7 @@ This holds for each private thread, also one that chooses a key. That one never 
 
 | Who | What they get |
 | --- | --- |
-| A phone or another device that may approve | All: ask, start, read, answer, stop, delete (`/api/privates`), and take the commits out. No file |
+| A phone or another device that may approve | All: ask, start, read, answer, stop, delete (`/api/privates`), open and close [one site](#opening-a-site), and take the commits out. No file |
 | The window of the computer that the thread is on | The same, for the threads on that computer only (`/app/privates`), and also take a file out. It goes by the app, because the server refuses the browser of a computer with agents |
 | Another computer, its window, and a browser on a computer with agents | A refusal. Asked by its ID, a thread is the same as one that was never there |
 | Any of these while a session uses the desktop there | Nothing, and nothing is done |
@@ -1740,7 +1740,7 @@ It never hears the name of a file, what the private thread said, or why somethin
 
 **The private thread answers with a tool of its own**, `give_answer`: one choice for each question, all in one call. The server compares it with what was laid down and passes on its own text, never what came in. What is wrong is only told to the private thread. It has three tries. An answer that is not taken is one, and so is a turn that Workmate asked for and that the model ended without an answer: then Workmate asks for it. A turn that a person asked for is none. Neither is what broke off or did not arrive, for example because of an update: Workmate asks for that again a minute later, and gives up after 60 of those in a row. After a good answer no second one is taken. If a person deletes a thread before its answer was told, that answer is gone too.
 
-**When it is called Private, and when Shielded.** Both work in the same closed sandbox. The difference is who else could read along on the computer itself.
+**When it is called Private, and when Shielded.** Both work in the same closed sandbox. The difference is who else could read along on the computer itself. [A site that is open](#opening-a-site) does not change the word: it has a line of its own beside it.
 
 | Direct work on the computer of the thread | The server | The word |
 | --- | --- | --- |
@@ -1798,6 +1798,44 @@ They go to a new branch, `workmate/out-` with eight random letters, in a project
 - If the computer stops in the middle of the last step, a part of the file can be at the place that the person chose. Of commits the objects can then be in the project without a branch; git clears those up by itself, some weeks later.
 - Commits come only from the folder where the thread works, and not from another repository that it made. They go only to a project that names its commits with SHA-1, as nearly all do. At most 100 MB at once, and no history that was cut off.
 
+#### Opening a site
+
+A person can open one site for the commands of one private thread, until an answer is finished or for one hour. It stands behind [the same shut door](#who-reads-who-asks-who-hears). The code is in `internal/box/site.go`, and in `privatesite.go` in `internal/app` and `internal/server`.
+
+**Closed is the rule.** What is open is only in memory, at the app and at the server. If one of them starts anew, or if anything is not sure, nothing is open. No yes for an ordinary session, folder or project counts here, and this one counts for nothing else.
+
+**Who can.** A device that may approve, or the window of the computer that the thread is on, for a thread that [a person can read](#who-reads-who-asks-who-hears). No tool of an agent has it, and nothing that a thread says makes the page ask for it. The thread itself, another thread, a computer with agents and another computer get the refusals of the table above. A thread that chooses a key never has one: its gate does not know the word. An app or server of before this says that it cannot, and then the page has no button.
+
+**Which site.** One whole name, typed by the person. The page shows it as it will count: in small letters, and a name in another script in its plain form (`xn--…`). The server and the app take only that form. An address with numbers, a star, a part of a name, a path, a sign-in, a port, and endings for networks at home such as `.local` and `.internal` are refused. Another name, also one that begins or ends like it, stays closed. A second yes takes the place of the first once it counts.
+
+**It opens in two steps**, so that nobody has to guess:
+
+1. The server looks at who asks and sends the question to the app. The app looks where the name leads and whether the thread can have it.
+2. The app tells the server that it can. The server looks once more whether that person still may, writes the line in the thread, and says yes. Only then the app opens it.
+
+If the second answer gets lost, the app shuts it, and the one before it too. The same if something ended it after the server said yes. If it ended before the app told that it can, the app says so, and the one before it stays.
+
+**Where it may lead.** Each address of the name has to be one on the internet. Refused is a name of which one address is this computer, a private network, a network that this computer is part of, the server of Workmate, or the server of its model, and a name of which Workmate cannot find that out. The gate looks at each connection anew, and connects to the very address that it looked at. So a name that changes its address in between leads nowhere else. It takes only https on port 443, without the VPN or a proxy. The connection has to begin with a greeting that has the same name in it, once; else no byte goes to the site. A site that sends a command on to another one gets it nowhere. Commands still have no network of their own and cannot look up a name. The agent itself cannot use the site, only what it runs.
+
+**How long.** One hour at most, always counted from the yes. With "this answer" it ends with the answer that the thread works on now. If the thread rests, that is its next answer, and nothing is open until that begins. The app and the page see by the same signs whether it works on one, so this also holds for an answer to a message that waited, and for one that the agent begins by itself when something that it left running ends. The app counts the time, by the time that the computer was awake and by the clock on the wall, so sleep counts too; if that clock was put back, it is over. The server counts the same hour by itself.
+
+It closes earlier with Close now, Stop, each [end of the thread](#what-happens-at-the-end-of-a-private-thread), when the yes to its model goes, when a session starts to use the desktop of that computer, when the app stops, also for an update, and once the app hears from a server that started anew. It does not open again by itself after that. Connections that are open end at the same moment, also in the middle of a file, and what still waits in the app to go out is dropped.
+
+**When the line between the app and the server is gone,** Close now cannot arrive. The app goes on with the hour by itself. The page says that nobody knows whether the site is closed, and until when that can take at most. When the line is back the app hears which site may be open, and shuts each other one. After a new start of the server that is all of them; until the app is back, that takes the same hour at most, and the page has no line for it, because the server does not know of it any more.
+
+**What the page says.** Before the yes: what the thread knows can leave through this site, Workmate cannot see what is sent and cannot take it back, and [the check on the way out](#the-check-on-the-way-out) does not work there, because the connection is encrypted. While it is open there is a line on top of the thread and of the list, which stays in sight, with the site, until when, and Close now.
+
+**What stays.** The thread has a line of Workmate with the site, who opened it and when, in the locked store and nowhere else. No log, error, notice or file has the name of a site.
+
+**What this does not stop:**
+
+- **All that the thread knows can go to that site**, and to who runs it. Workmate counts no bytes and sets no limit to how much. The next step is what that site does with it.
+- **A server that has more than one site.** Workmate sees the name in the greeting and nothing after it. Where many sites share a server, a command can ask for another one inside the encrypted connection, or hide a second name in the greeting. It then depends on that server whether that works. The same holds for a site where everybody can put something down.
+- **The name goes to the name service** that the computer uses, and the provider sees it too, just as with a browser. A command cannot choose what is looked up, so it cannot put words in that.
+- **Not all that is yours can be seen as nearby.** Workmate knows the networks that this computer is part of. It does not know the address of your router on the internet, or another part of your own network with addresses of the internet.
+- What was given to the network before the end cannot be called back. A computer that wakes up can still send what was already there.
+- A device that loses its right to approve does not shut what it opened before. Each other one that may, and the window, can.
+
 #### What a page keeps of a private thread
 
 Nothing on the device. No draft, no message that was not sent or got no answer, no last steps, and nothing for use without a connection: all of that is only in the memory of the page. Its address has a number that means something to that page alone, and after the page loads again it shows the list. Without a connection it then shows nothing of a private thread. A page that was open keeps showing what it had until the connection is back or the person goes away from it.
@@ -1838,8 +1876,13 @@ What closes each way, who holds it, and the test that tries it. The tests with a
 | Files | A person [takes out](#taking-something-out) one at a time, in the window of its computer, after the check. What changed since, a link, and what is no plain file is refused | Server, app, sandbox | `TestWhoTakesSomethingOut`, `TestAThreadOutOfWhichNothingGoes`, `TestAFileInWhichSomethingIsFound`, `TestAllThatIsFoundInAFileIsSaid`, `TestAFileThatIsNotWhatWasChecked`, `TestPrivateThreadsThatRead` |
 | Commits | A person takes out those of now, after a check of each message, name and file in them, to a new branch. Nothing else of the repository comes along, and nothing of it starts | Server, app, git | `TestCommitsGoOut`, `TestCommitsInWhichSomethingIsFound`, `TestAllThatIsFoundInCommitsIsSaid`, `TestALongNameIsWholeOrRefused`, `TestAHistoryStaysSmallInMemory`, `TestOnlyTheCommitsComeAlong`, `TestATakeThatIsBrokenOff`, `TestAProjectThatDoesNotTakeThemStaysAsItWas`, `TestPrivateThreadsThatRead` |
 | What the check of those says | Only for who asked, and no more once the right is gone | Server | `TestAnAnswerAboutTakingOutIsKeptNowhere`, `TestARightThatGoesWhileAnAppLooks` |
-| Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
+| Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through, and commands to a site that a person opened | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
+| Opening a site by itself, or by somebody who may not | Only [a person](#opening-a-site) can, and the server looks again just before it opens | Server, app | `TestWhoOpensASite`, `TestARightThatGoesWhileASiteOpens`, `TestASiteThatIsRefused`, `TestTheDoorOfPrivateThreadsIsShut` |
+| Another site while one is open | One whole name, for one thread, on port 443, with the same name in the greeting | App | `TestSiteName`, `TestOneSiteOfAPrivateThread`, `TestASiteWantsAGreeting`, `TestOneSiteForOneThread`, `TestPrivateThreadsThatRead` |
+| An address nearby, by way of a site | The app connects to the address that it looked at, and only if each one of that name is on the internet | App | `TestASiteLeadsNowhereNearby`, `TestASiteWhoseAddressChanges` |
+| A site that stays open | An hour at most, and each end shuts it with the connections in it. Nothing is written down that opens it again | App, server | `TestASiteThatIsOverIsCutOff`, `TestWhenASiteIsShut`, `TestTheHourOfASite`, `TestASiteForOneAnswer`, `TestASiteWithoutAConnection`, `TestASiteAfterANewStart`, `TestSitesAfterANewConnection`, `TestASiteThatGoesWhileItOpens`, `TestASiteForAnAnswerThatWaited`, `TestPrivateThreadsThatRead` |
 | Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadsThatRead`, `TestPrivateThreadForAKey` |
+| [Tools of services outside Workmate](#tools) | It has none, whatever is switched on or given along. Not in its list, refused when it calls or asks for one, refused to who uses its ID, and its gate lets no question with such a tool through. A turn that begins with its answer has none either | App, server | `TestNoPrivateThreadGetsAnOutsideTool`, `TestNoPrivateThreadHasAnOutsideTool`, `TestPrivateThreadsThatRead`, `TestPrivateThreadForAKey` |
 | Handing it to another app, account or model | There is no request for it, and packing it is refused | App, server | `TestAPrivateThreadIsNotPacked` |
 | Docker, logs, errors, diagnostics, the state of an update | They have at most its random ID, or that one is at work | App, server | `TestDockerHearsOnlyFixedWordsOfAPrivateThread`, `TestAPrivateGateLogsNothing`, `TestAnUpdateSaysNothingOfAPrivateThread` |
 | The disk of the app and the server | Locked with a key for each thread. What waits to be sent is only in memory | App, server | `TestPrivateTextIsNowhereInTheFolder`, `TestWhatAPrivateThreadSaysGoesToItsStore` |
@@ -1866,6 +1909,7 @@ And for the keeper, in a key change:
 - The program that runs the model sees all that the model sees, and can keep it or pass it on. In a key change that is names, dates, and what a session wrote about the key.
 - The original of a file stays where it was, for each agent that may work in that folder.
 - What a person took out is an ordinary file or branch from then on.
+- What went to [a site that a person opened](#opening-a-site) is out, and nobody can see what it was.
 - A choice is one of at most eight, so with every answer a model can say a little. Six questions for 20 files can carry a short word, if the task was made for that. That is why a person reads the whole task before the yes.
 
 ### Where private threads are kept

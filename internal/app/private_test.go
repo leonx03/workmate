@@ -232,7 +232,7 @@ func (p *privateTest) serve() {
 	line := httptest.NewServer(srv)
 	p.t.Cleanup(line.Close)
 	p.t.Cleanup(line.CloseClientConnections)
-	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Takes: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
+	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Takes: true, Sites: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
 	r, _ = ask("/api/app/link?hello=" + url.QueryEscape(string(hello)))
 	r.Host, r.URL.Host = r.URL.Host, strings.TrimPrefix(line.URL, "http://")
 	resp, err := http.DefaultClient.Do(r)

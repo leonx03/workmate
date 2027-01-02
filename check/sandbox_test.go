@@ -10,8 +10,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -51,6 +53,7 @@ type room struct {
 	data   string // the folder of that
 	start  func() // the app, again on the same folder
 	stop   func()
+	sites  box.Net // in place of the internet for a site that a person opens in a private thread
 }
 
 // newRoom makes one. With before, what that gives is the address of the model instead.
@@ -110,7 +113,9 @@ func roomWith(t *testing.T, link func(r *room, home string, opt app.Options), be
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
 	r.hub = &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}
-	link(r, home, app.Options{Sandbox: engine, GitHub: r.hub})
+	link(r, home, app.Options{Sandbox: engine, GitHub: r.hub, Sites: box.Net{
+		Look: func(ctx context.Context, host string) ([]netip.Addr, error) { return r.sites.Look(ctx, host) },
+		Dial: func(ctx context.Context, to netip.Addr) (net.Conn, error) { return r.sites.Dial(ctx, to) }}})
 	if err := r.core.LinkFolder(r.folder); err != nil {
 		t.Fatal(err)
 	}

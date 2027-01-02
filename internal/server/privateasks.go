@@ -304,6 +304,7 @@ func noTo(all []privateAsk, id string) []privateAsk {
 
 // haltPrivate stops the answer that a thread works on. The one that asked gets no answer then.
 func (s *Server) haltPrivate(t store.PrivateThread) error {
+	s.shutSite(t)
 	st, err := s.privates.open(false)
 	if err != nil {
 		return err
@@ -610,7 +611,7 @@ func (s *Server) tellAsker(x privateAsk, text string) bool {
 // privateSays is one word of a person. A place for another model, for an account of a service or for
 // giving it to others is not there.
 type privateSays struct {
-	Do     string `json:"do"`             // start, refuse, say, stop, keep, delete or take
+	Do     string `json:"do"`             // start, refuse, say, stop, keep, delete, take, open or shut
 	Once   string `json:"once,omitempty"` // of its own for each start and message, so that one that is sent again counts once
 	Ask    string `json:"ask,omitempty"`
 	Thread string `json:"thread,omitempty"`
@@ -627,7 +628,8 @@ type privateSays struct {
 
 	Keep bool `json:"keep,omitempty"` // for keep: whether it stays
 
-	Out *wire.PrivateOut `json:"out,omitempty"` // for take
+	Out  *wire.PrivateOut  `json:"out,omitempty"`  // for take
+	Site *wire.PrivateSite `json:"site,omitempty"` // for open
 }
 
 // privateLooks asks for the list, or with a Thread for that one and its steps.
@@ -694,9 +696,12 @@ func (s *Server) sayPrivatesHere(w http.ResponseWriter, r *http.Request, c calle
 
 // doesPrivates keeps apart what an app has to look up first: nothing else waits for that.
 func (s *Server) doesPrivates(w http.ResponseWriter, r *http.Request, q privateSays, c caller, only string) {
-	if q.Do == "take" {
+	switch q.Do {
+	case "take":
 		s.takeOut(w, r, q, c, only)
-	} else {
+	case "open":
+		s.openSite(w, r, q, c, only)
+	default:
 		s.doPrivates(w, q, c.name, only)
 	}
 }
@@ -739,7 +744,7 @@ type shownAsk struct {
 // says of which call it is, if that has nothing in it either: else that call seems to wait for it.
 func outward(ev wire.Event, anyway bool) store.PrivateStep {
 	out := store.PrivateStep{Event: wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, OK: ev.OK}}
-	if ev.Kind != wire.User && !anyway {
+	if ev.Kind != wire.User && ev.Kind != wire.PrivateSiteStep && !anyway { // those are of a person
 		stop := store.PrivateStop{}
 		for _, text := range []string{ev.Text, ev.Detail, ev.Tool + "\n" + ev.ID + "\n" + ev.Parent} {
 			found, err := sift.Look(strings.NewReader(text))
@@ -803,8 +808,10 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 		Closed  []string          `json:"closed"`  // the computers on which no agent may work directly, to say why it is Shielded
 		On      []string          `json:"on"`      // those where one can start now
 		Out     []string          `json:"out"`     // those where a person can take something out of one
+		Opens   []string          `json:"opens"`   // those where a person can open a site for one
+		Sites   []shownSite       `json:"sites"`   // that can be open now
 		Ends    []privateEnd      `json:"ends"`
-	}{[]shownAsk{}, []json.RawMessage{}, []string{}, map[string]string{}, []string{}, []string{}, []string{}, []privateEnd{}}
+	}{[]shownAsk{}, []json.RawMessage{}, []string{}, map[string]string{}, []string{}, []string{}, []string{}, []string{}, s.sitesOf(only), []privateEnd{}}
 	st, err := s.privates.open(false)
 	p := &s.asks
 	p.mu.Lock()
@@ -839,6 +846,9 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 			if l := s.linkOf(d.ID); l != nil && l.hello.Orders {
 				if out.On = append(out.On, d.ID); l.hello.Takes {
 					out.Out = append(out.Out, d.ID)
+				}
+				if l.hello.Sites {
+					out.Opens = append(out.Opens, d.ID)
 				}
 				if l.hello.Closed {
 					out.Closed = append(out.Closed, d.ID)
@@ -888,7 +898,7 @@ func (s *Server) doPrivates(w http.ResponseWriter, q privateSays, by, only strin
 			threads, err = s.startPrivates(q, by, only)
 		case "refuse":
 			err = s.refuseAsk(q.Ask, only)
-		case "say", "stop", "keep", "delete":
+		case "say", "stop", "keep", "delete", "shut":
 			err = s.onPrivate(q, by, only)
 		default:
 			err = errPrivateWord
@@ -1044,6 +1054,9 @@ func (s *Server) onPrivate(q privateSays, by, only string) error {
 	switch {
 	case x.Waits:
 		return errPrivateSoon
+	case q.Do == "shut":
+		s.shutSite(x)
+		return nil
 	case q.Do == "stop":
 		return s.haltPrivate(x)
 	case text == "" || len(text) > mostPrivateText:
@@ -1412,6 +1425,7 @@ func (s *Server) askAfterPrivates(l *link) {
 	if !wire.PrivatesOpen(wire.PrivateReading) || !l.hello.Orders {
 		return
 	}
+	s.onlySites(l)
 	if st, err := s.privates.open(false); err == nil && st != nil {
 		list, _ := st.List()
 		for _, x := range list {

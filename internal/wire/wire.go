@@ -2084,6 +2084,7 @@ type Hello struct {
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
+	Sites  bool `json:"sites,omitempty"`  // with Orders: it knows PrivateOpen
 
 	Again bool `json:"again,omitempty"` // it gives an agent again what was asked after a summary, and knows Command.Again
 }
@@ -2874,9 +2875,11 @@ type PrivateOrder struct {
 	File    *PrivateChosen  `json:"file,omitempty"` // for a start: what the person chose
 	Word    string          `json:"word,omitempty"` // for a start: Private or Shielded, as that person saw it
 	Text    string          `json:"text,omitempty"`
-	Form    []laid.Question `json:"form,omitempty"` // that it can answer
-	Last    int64           `json:"last,omitempty"` // to look: the number of the last step that the server has
-	Out     *PrivateOut     `json:"out,omitempty"`  // to take
+	Form    []laid.Question `json:"form,omitempty"`  // that it can answer
+	Last    int64           `json:"last,omitempty"`  // to look: the number of the last step that the server has
+	Out     *PrivateOut     `json:"out,omitempty"`   // to take
+	Site    *PrivateSite    `json:"site,omitempty"`  // to open or shut
+	Sites   []string        `json:"sites,omitempty"` // for PrivateOnly: the IDs of what the server knows as open
 }
 
 // PrivateChosen is a file as it was when a person chose it in the window of its computer.
@@ -2892,7 +2895,54 @@ const (
 	PrivateStop  = "stop" // the answer that it works on
 	PrivateLook  = "look" // tell with a PrivateState how it is
 	PrivateTake  = "take" // a word of a person who takes something out: Out. Only an app with Hello.Takes gets it
+
+	// These are about a site for the commands of a thread. Only an app with Hello.Sites gets them.
+	PrivateOpen = "open" // a word of a person: Site
+	PrivateShut = "shut" // the one of Site.ID, or without that any of this thread
+	PrivateOnly = "only" // after each new connection, about no thread: all but Sites is shut
 )
+
+// PrivateSite is one site on the internet that a person opens for the commands of one private thread.
+type PrivateSite struct {
+	ID     string `json:"id"`               // of this yes; the server gives it
+	Site   string `json:"site,omitempty"`   // as SiteName takes it
+	Answer bool   `json:"answer,omitempty"` // only until an answer is finished: this one, or else the next. SiteTime counts too
+}
+
+// SiteTime is how long a site is open at most. The app counts it, also while the server is away.
+const SiteTime = time.Hour
+
+// PrivateSited is what an app says of such a site. First that it can be opened, or why not: it opens it
+// only once the server took that. Then, once, that it is shut again.
+type PrivateSited struct {
+	ID      string `json:"id"`
+	Thread  string `json:"thread"`
+	Shut    bool   `json:"shut,omitempty"`
+	Problem string `json:"problem,omitempty"` // for the person
+}
+
+// PrivateSiteStep is the kind of the step in the store of a private thread that says which site a person
+// opened: Text, and with OK only until an answer is finished. An app cannot send one.
+const PrivateSiteStep = "site"
+
+// notSites are the last parts of names that are not for sites on the internet.
+var notSites = []string{"localhost", "local", "localdomain", "internal", "intranet", "private", "corp", "home", "lan", "arpa", "onion", "workmate"}
+
+// SiteName says whether a text is the whole name of one site, in the plain form in which it counts:
+// small letters, and a name in another script as its xn-- form. It is no address and no part of a name.
+func SiteName(name string) bool {
+	parts := strings.Split(name, ".")
+	last := parts[len(parts)-1]
+	if len(name) > 253 || len(parts) < 2 || len(last) < 2 || last[0] < 'a' || slices.Contains(notSites, last) {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || len(p) > 63 || p[0] == '-' || p[len(p)-1] == '-' || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
+}
 
 // PrivateOut is one word of a person who takes a file or the commits of now out of a private thread. The
 // answer is a PrivateOutcome. First comes a check, and then the yes for just what that looked at.

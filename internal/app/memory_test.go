@@ -187,6 +187,11 @@ func answersAsAgent() {
 			fmt.Println(`{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":9000}}`)
 			fmt.Println(`{"type":"user","isSynthetic":true,"message":{"role":"user","content":"This session is being continued from a previous conversation.\n\nSummary:\nA file."}}`)
 		}
+		if _, names, is := strings.Cut(text, "calls: "); is { // tools of Workmate, whether it has them or not
+			callsTools(in, file, names)
+			fmt.Println(`{"type":"result"}`)
+			continue
+		}
 		switch {
 		case strings.HasPrefix(text, "/compact"):
 			packs()
@@ -215,6 +220,19 @@ func answersAsAgent() {
 		case strings.HasSuffix(text, "(waits)"):
 			waitsFor(file + ".goes")
 			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(works)"):
+			fmt.Println(saysAtWork)
+			waitsFor(file + ".goes")
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(works later)"): // what it left running ends, and it begins by itself
+			fmt.Println(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
+			fmt.Println(`{"type":"result"}`)
+			go func() {
+				waitsFor(file + ".wakes")
+				fmt.Println(`{"type":"system","subtype":"init","session_id":"` + madeUpTalk + `"}` + "\n" + saysAtWork)
+				waitsFor(file + ".goes")
+				fmt.Println(`{"type":"result"}`)
+			}()
 		case strings.HasSuffix(text, "(breaks)"):
 			fmt.Println(`{"type":"result","is_error":true,"result":"it broke"}`)
 		case strings.HasSuffix(text, "(dies)"):
@@ -260,6 +278,8 @@ func answersAsAgent() {
 	}
 	runtime.KeepAlive(hog)
 }
+
+const saysAtWork = `{"type":"assistant","message":{"content":[{"type":"text","text":"at work"}]}}`
 
 // gone takes a file away, and reports whether it was there.
 func gone(file string) bool { return os.Remove(file) == nil }
