@@ -699,12 +699,13 @@ func (q *quest) elsewhere() {
 // gitHub is what App.gitHub says to a command in the sandbox, and what the tool for pushing does.
 func (q *quest) gitHub() {
 	a, own := q.a, "me/shop"
-	levels, things := map[string]string{}, map[string][]string{}
+	levels, things, from := map[string]string{}, map[string][]string{}, map[string]string{own: q.w.Folder}
 	if q.itself {
 		levels[own], things[own] = a.mayPush(q.w), []string{wire.Push, wire.Local}
 	}
 	for _, c := range q.w.Copies {
 		levels[c.Repo], things[c.Repo] = a.mayPushCopy(q.w, c), []string{wire.Push + " " + c.Repo, wire.Repo + " " + c.Repo, wire.Local}
+		from[c.Repo] = c.Clone
 	}
 	runs := map[string]got{doesMake: q.command(doesMake), doesIssue: q.command(doesIssue, usesHub...), doesLook: q.command(doesLook, usesHub...)}
 	for _, r := range append([]string{own}, linkedHere...) {
@@ -714,7 +715,7 @@ func (q *quest) gitHub() {
 			switch {
 			case level == wire.No:
 				q.put("push "+r, got{stop: hubNo})
-			case a.pushAsks(q.w, level):
+			case a.pushAsks(q.w, from[r], level):
 				q.put("push "+r, got{wire.Asks, pushAsks, by()})
 			default:
 				q.put("push "+r, got{level: wire.Yes, by: by()}) // also where auto mode does it: that is about this repository

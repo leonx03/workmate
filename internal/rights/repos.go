@@ -82,6 +82,14 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 	return level, true
 }
 
+// PushSetToAsk reports whether somebody set that pushing asks for an account in a folder, there or in
+// one around it. Pushing never gets more than changing files, so that counts too.
+func PushSetToAsk(list []wire.Folder, f *wire.Folder, account string) bool {
+	return slices.ContainsFunc([]string{wire.Push, wire.Write}, func(what string) bool {
+		return level(f, account, what) == wire.Asks && RuleOf(list, f, account, what) != nil
+	})
+}
+
 // keepsAway reports whether a session in a folder gets a copy of a repository that stays away from
 // GitHub, by the folder that it is linked to or by its own clone. Directly on the computer no
 // command of that session uses GitHub then.
