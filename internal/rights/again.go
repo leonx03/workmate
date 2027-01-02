@@ -9,37 +9,18 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// An Again is a folder that is linked to GitHub again, with who goes there from then on without
-// a question. That is also a session in another folder, if it gets a copy of what is in this one,
-// or merges there with a command.
+// An Again is a folder that is linked to GitHub again, with who pushes or merges anywhere in it from
+// then on without a question, by a tool or by a command, and could not before. It rather names
+// somebody too many than too few.
 type Again struct {
 	Folder string
 	Push   []string            // accounts that push
 	Auto   []string            // accounts that only push so by auto mode, where a rule asks that nobody set
 	Merge  map[string][]string // accounts that merge, for each repository where that was approved for good
-	Unsure bool                // git did not say in time what is a repository, and fewer may go there than stand here
 }
 
-// A going is what one account does.
-type going struct {
-	push, auto bool
-	merge      map[string]bool
-}
-
-func (g *going) add(x going) {
-	g.push, g.auto = g.push || x.push, g.auto || x.auto
-	for r := range x.merge {
-		if g.merge == nil {
-			g.merge = map[string]bool{}
-		}
-		g.merge[r] = true
-	}
-}
-
-// Relinked gives the folders that are linked again between two lists, each of Fill. Inside says
-// of a folder whether it is a repository or in one, and whether that is known: a session there gets
-// no copies. It is asked only where that makes a difference.
-func Relinked(old, now []wire.Folder, accounts []string, inside func(path string) (is, known bool)) (out []Again) {
+// Relinked gives the folders that are linked again between two lists, each of Fill.
+func Relinked(old, now []wire.Folder, accounts []string) (out []Again) {
 	paths := []string{}
 	for _, f := range slices.Concat(old, now) {
 		if Local(old, f.Path) && Around(now, f.Path) != nil && !Local(now, f.Path) {
@@ -49,10 +30,9 @@ func Relinked(old, now []wire.Folder, accounts []string, inside func(path string
 	slices.Sort(paths)
 	for _, path := range slices.Compact(paths) {
 		x := Again{Folder: path, Merge: map[string][]string{}}
-		places := workedIn(now, path)
-		shut := shutAt(now, path)
+		shut, places := shutAt(now, path), workedIn(now, path)
 		for _, id := range accounts {
-			x.look(now, shut, places, id, inside)
+			x.look(now, shut, places, id)
 		}
 		out = append(out, x)
 	}
@@ -93,135 +73,130 @@ func workedIn(list []wire.Folder, path string) []string {
 	return out
 }
 
-// look adds what an account does, with any of its models.
-func (x *Again) look(list, shut []wire.Folder, places []string, id string, inside func(path string) (is, known bool)) {
-	all := []*wire.Folder{}
+// A way is one way to get something to GitHub without a question.
+type way struct {
+	how  string // by what, and from where
+	auto bool   // a push that only goes by auto mode
+	repo string // for a merge: of which repository
+}
+
+// look adds the ways that an account gets, with any of its models.
+func (x *Again) look(list, shut []wire.Folder, places []string, id string) {
+	all, lands := []*wire.Folder{}, landed(list)
 	for i := range list {
 		all = append(all, &list[i])
 	}
-	sure, most := going{}, going{}
-	for _, m := range slices.Compact(slices.Sorted(slices.Values(modelsIn(id, all...)))) {
-		direct := slices.ContainsFunc(all, func(f *wire.Folder) bool { // a session there can merge what is elsewhere
-			return f.Direct && !f.Local && Free(f, id) && Of(f, id).Push == wire.Yes && Reach(f, id, m) != wire.No
-		})
-		for _, at := range places {
-			f := Around(list, at)
-			if f == nil || !f.Sandbox && !f.Direct || Reach(f, id, m) == wire.No {
-				continue
-			}
-			does := func(itself bool) going {
-				g := byTools(list, x.Folder, at, id, m, direct, itself)
-				g.add(byCommands(list, shut, at, id, m, itself))
-				return g
-			}
-			no, yes := does(false), does(true)
-			if no.push == yes.push && no.auto == yes.auto && maps.Equal(no.merge, yes.merge) {
-				sure.add(no)
-				most.add(no)
-				continue
-			}
-			switch is, known := inside(at); {
-			case !known:
-				most.add(no)
-				most.add(yes)
-			case is:
-				sure.add(yes)
-				most.add(yes)
+	push, auto, merge, seen := false, false, map[string]bool{}, map[string]bool{}
+	for _, m := range modelsIn(id, all...) {
+		may := "" // models that may the same everywhere go the same ways
+		for _, f := range all {
+			may += Reach(f, id, m) + Level(f, id, m) + ","
+		}
+		if seen[may] {
+			continue
+		}
+		seen[may] = true
+		had := waysOf(shut, lands, x.Folder, places, id, m)
+		for w := range waysOf(list, lands, x.Folder, places, id, m) {
+			switch {
+			case had[w]:
+			case w.repo != "":
+				merge[w.repo] = true
+			case w.auto:
+				auto = true
 			default:
-				sure.add(no)
-				most.add(no)
+				push = true
 			}
 		}
+		if push && len(merge) == len(lands) {
+			break // there is no more to say
+		}
 	}
-	x.Unsure = x.Unsure || sure.push != most.push || !most.push && sure.auto != most.auto || !maps.Equal(sure.merge, most.merge)
-	if most.push {
+	if push {
 		x.Push = append(x.Push, id)
-	} else if most.auto {
+	} else if auto {
 		x.Auto = append(x.Auto, id)
 	}
-	for r := range most.merge {
+	for r := range merge {
 		x.Merge[r] = append(x.Merge[r], id)
 	}
 }
 
-// byTools is what a session at a place does with a folder by the tools for pushing and merging.
-// Itself says that it works in a repository, so it gets no copies.
-func byTools(list []wire.Folder, folder, at, id, m string, direct, itself bool) (g going) {
-	f, here := Around(list, at), at == folder
-	from := ReposFor(list, at, id, m)
-	if here && (from == nil || itself) {
-		from = nil
-		g.push = !f.Local && Least(Of(f, id).Push, Least(Of(f, id).Write, wire.Yes)) == wire.Yes
+// waysOf gives what sessions at these places do without a question. What is not known here, such as
+// which folders are repositories and where those lead to, counts as what lets more go.
+func waysOf(list []wire.Folder, lands []string, folder string, places []string, id, m string) map[way]bool {
+	out := map[way]bool{}
+	sends := func(how string, f *wire.Folder, to string, set bool) {
+		if to == wire.Yes || sendsBy(f, id, to, set) == wire.Yes {
+			out[way{how: how, auto: to != wire.Yes}] = true
+		}
 	}
-	about := []string{} // the repositories of a session there that this folder has a say in
-	if from != nil {
-		for _, r := range from.Repos {
-			if !here && from.Path != folder && !Within(folder, cloneIn(from.Path, r)) {
+	commands := func(f *wire.Folder) bool { // also those that push
+		return f != nil && !f.Local && f.Direct && Free(f, id) && Of(f, id).Push == wire.Yes && Reach(f, id, m) != wire.No
+	}
+	lets := func(f *wire.Folder) bool { // one that asks only does so where somebody set that
+		r := Of(f, id)
+		to := Least(r.Push, Least(r.Write, wire.Yes))
+		return !f.Local && (to == wire.Yes || to == wire.Asks && !PushSetToAsk(list, f, id)) && Reach(f, id, m) != wire.No
+	}
+	direct := false
+	for i := range list {
+		direct = direct || commands(&list[i])
+	}
+	for _, at := range places {
+		f := Around(list, at)
+		if f == nil || f.Local || !f.Sandbox && !f.Direct || Reach(f, id, m) == wire.No {
+			continue
+		}
+		sends("from "+at, f, Least(Of(f, id).Push, Of(f, id).Write), PushSetToAsk(list, f, id))
+		if from := ReposFor(list, at, id, m); from != nil {
+			for _, r := range from.Repos {
+				to, set, _ := pushes(list, at, id, m, r)
+				sends("a copy of "+r+" from "+at, f, to, set)
+			}
+		}
+		free := !keepsAway(list, at, id, m) // else no command of a session with copies reaches GitHub
+		if free && commands(f) && Within(folder, at) {
+			out[way{how: "a command from " + at}] = true
+		}
+		for _, r := range lands {
+			if direct && Free(f, id) && merges(list, at, id, m, r) == wire.Yes {
+				out[way{how: "the tool at " + at, repo: r}] = true
+			}
+			if !commands(f) || !Reaches(list, r, at) {
 				continue
 			}
-			about = append(about, r)
-			to, set, _ := pushes(list, at, id, m, r)
-			g.push, g.auto = g.push || to == wire.Yes, g.auto || to != wire.Yes && sendsBy(f, id, to, set) == wire.Yes
-		}
-	}
-	for _, r := range landed(list) {
-		if (here || holds(about, r)) && direct && Free(f, id) && merges(list, at, id, m, r) == wire.Yes {
-			g.add(going{merge: map[string]bool{r: true}})
-		}
-	}
-	return g
-}
-
-// byCommands is what it merges with a command, and could not while the folder was unlinked.
-func byCommands(list, shut []wire.Folder, at, id, m string, itself bool) (g going) {
-	if f := Around(list, at); !f.Direct || !Free(f, id) {
-		return g
-	}
-	for _, r := range landed(list) {
-		if lands(list, at, id, m, r, itself) && !lands(shut, at, id, m, r, itself) {
-			g.add(going{merge: map[string]bool{r: true}})
-		}
-	}
-	return g
-}
-
-// lands reports whether a command of a session at a place reaches the main branch of a repository
-// without a question, where that was approved for good: as decide has it in the app, for a merge that
-// names the repository and for a push from the place itself.
-func lands(list []wire.Folder, at, id, m, repo string, itself bool) bool {
-	f := Around(list, at)
-	if f == nil || f.Local || !f.Direct || !Free(f, id) || Of(f, id).Push != wire.Yes || Reach(f, id, m) == wire.No || !Reaches(list, repo, at) {
-		return false
-	}
-	other := false // it is the clone of another repository
-	for _, up := range list {
-		for _, r := range up.Repos {
-			if Within(cloneIn(up.Path, r), at) {
-				if strings.EqualFold(r, repo) {
-					return true // there its own folder has the say alone
+			if Within(folder, at) { // a push to the main branch of what is there
+				out[way{how: "from " + at, repo: r}] = true
+				if free {
+					out[way{how: "a command from " + at, repo: r}] = true
 				}
-				other, itself = true, true
+			}
+			if to, set, got := pushes(list, at, id, m, r); got && free && sendsBy(f, id, to, set) == wire.Yes {
+				out[way{how: "a copy from " + at, repo: r}] = true
+			}
+			says := linkedTo(list, at, r)
+			if len(says) == 0 {
+				says = linkedTo(list, "", r)
+			}
+			if !slices.ContainsFunc(says, func(g *wire.Folder) bool { return !lets(g) || SetToAsk(list, g, id, m) }) {
+				out[way{how: "by its name from " + at, repo: r}] = true
 			}
 		}
 	}
-	if !itself {
-		if keepsAway(list, at, id, m) {
-			return false
-		} else if to, set, got := pushes(list, at, id, m, repo); got {
-			return sendsBy(f, id, to, set) == wire.Yes
+	// A command from elsewhere in a clone goes by the clone and by the folder that it is linked to.
+	for i := range list {
+		for _, r := range list[i].Repos {
+			clone := cloneIn(list[i].Path, r)
+			if in := Around(list, clone); direct && commands(in) && lets(&list[i]) {
+				out[way{how: "into " + clone}] = true
+				if holds(lands, r) {
+					out[way{how: "into " + clone, repo: r}] = true
+				}
+			}
 		}
-	} else if !other {
-		return true // it can be a clone of that repository
 	}
-	says := linkedTo(list, at, repo)
-	if len(says) == 0 {
-		says = linkedTo(list, "", repo)
-	}
-	return !slices.ContainsFunc(says, func(g *wire.Folder) bool {
-		r := Of(g, id)
-		to := Least(r.Push, Least(r.Write, wire.Yes))
-		return g.Local || to == wire.No || to == wire.Asks && PushSetToAsk(list, g, id) || Reach(g, id, m) == wire.No || SetToAsk(list, g, id, m)
-	})
+	return out
 }
 
 // linkedTo gives the folders that a repository is linked to, with its clones: those around a place, or
@@ -272,9 +247,6 @@ func (x Again) Says(name func(id string) string) (out []string) {
 	}
 	for _, r := range slices.Sorted(maps.Keys(x.Merge)) {
 		out = append(out, "Merging into the main branch of "+r+" was approved for good before, and counts here from now on: "+names(x.Merge[r]))
-	}
-	if x.Unsure && len(out) > 0 {
-		out = append(out, "Git did not answer in time. So these are all who may go there, and it can be fewer")
 	}
 	return out
 }

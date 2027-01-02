@@ -342,6 +342,27 @@ func (a *App) closeFor(path string) error {
 	return a.replace(cfg.Name, "", now, text)
 }
 
+// linksFor gives the changes that link a folder for a repository: with it go the folders in it that
+// were closed for that. The caller holds a.setup.
+func (a *App) linksFor(path string) []wire.Change {
+	a.sends.mu.Lock()
+	inner := slices.Clone(a.sends.inner[path])
+	a.sends.mu.Unlock()
+	cfg := a.Config()
+	changes := []wire.Change{}
+	if rights.Find(cfg.Folders, path) == nil {
+		changes = append(changes, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
+	}
+	changes = append(changes, wire.Change{Folder: path, What: wire.Local, To: wire.No})
+	held := rights.Held(rights.Outer(cfg.Folders, path)) // then nothing in it opens for all of GitHub either
+	for _, p := range inner {
+		if f := rights.Find(cfg.Folders, p); f != nil && (f.OnlyFor == "" && !held || f.OnlyFor != "" && a.leadsStill(context.Background(), cfg.Folders, f) == nil) {
+			changes = append(changes, wire.Change{Folder: p, What: wire.Local, To: wire.No})
+		}
+	}
+	return changes
+}
+
 // openFor is the last step: the folder is linked, and the ones in it that were
 // closed for this are as they were. It looks and opens in one go, so nobody can
 // unlink something in between.
@@ -360,22 +381,8 @@ func (a *App) openFor(path, repo, text string, may ...func() error) error {
 	if err := a.stillOpen(path); err != nil {
 		return errors.New(text + ". But " + err.Error() + ". If it may be linked, link it again.")
 	}
-	a.sends.mu.Lock()
-	inner := slices.Clone(a.sends.inner[path])
-	a.sends.mu.Unlock()
 	cfg := a.Config()
-	changes := []wire.Change{}
-	if rights.Find(cfg.Folders, path) == nil {
-		changes = append(changes, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
-	}
-	changes = append(changes, wire.Change{Folder: path, What: wire.Local, To: wire.No})
-	held := rights.Held(rights.Outer(cfg.Folders, path)) // then nothing in it opens for all of GitHub either
-	for _, p := range inner {
-		if f := rights.Find(cfg.Folders, p); f != nil && (f.OnlyFor == "" && !held || f.OnlyFor != "" && a.leadsStill(context.Background(), cfg.Folders, f) == nil) {
-			changes = append(changes, wire.Change{Folder: p, What: wire.Local, To: wire.No})
-		}
-	}
-	now, _, _, err := a.planned(changes, true)
+	now, _, _, err := a.planned(a.linksFor(path), true)
 	if err == nil {
 		now, err = a.onlyTo(now, path, repo)
 	}

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
@@ -157,151 +156,247 @@ func mergeBy(dir, repo string) agent.Action {
 	return agent.Action{What: wire.Run, Command: "gh pr merge 3 -R " + repo, Dir: dir}
 }
 
-// TestWhoMergesByAnyRules compares the names with what decide and the merge tool let sessions do, for
-// many sets of rules, before and after a clone is linked again.
-func TestWhoMergesByAnyRules(t *testing.T) {
+func pushBy(dir, to, branch string) agent.Action {
+	return agent.Action{What: wire.Run, Command: "git -C '" + filepath.ToSlash(to) + "' push origin " + branch, Dir: dir}
+}
+
+// TestWhoGoesThereByAnyRules compares the names with what decide and the tools let sessions do in and
+// around a folder, for many sets of rules, before and after it is linked again. Nobody may be missing.
+func TestWhoGoesThereByAnyRules(t *testing.T) {
 	a, home := newApp(t)
-	withGitHub(t, a, home, "me/shop")
+	withGitHub(t, a, home, "me/shop", "me/site")
 	outer, inner, other := folder(t, home, "all"), folder(t, home, "all", "client"), folder(t, home, "other")
 	clone := filepath.Join(outer, "shop")
-	a.LinkFolder(outer)
-	a.LinkFolder(inner)
-	a.LinkFolder(other)
+	for _, dir := range []string{outer, inner, other} {
+		a.LinkFolder(dir)
+	}
 	let(t, a, link(outer, "me/shop", wire.Yes))
 	a.getRepos(t.Context())
 	a.LinkFolder(clone)
-	dirs := []string{outer, inner, other, clone}
+	ruled, gits := []string{outer, inner, other, clone}, []string{clone}
+	for _, dir := range [][]string{{outer, "tool"}, {inner, "tool"}, {outer, "a", "deep"}} { // others, without rules of their own
+		at := folder(t, dir...)
+		gitIn(t, home, "clone", "-q", filepath.Join(home, "github.com", "me", "site.git"), at)
+		gits = append(gits, at)
+	}
+	dirs := slices.Concat(ruled, gits[1:])
 	begin := rights.Clone(a.Config().Folders)
 	r := rand.New(rand.NewPCG(1, 2))
-	some, none, never := 0, 0, 0
 	holds := func(list []wire.Folder) { // without what a change writes to the disk
 		a.mu.Lock()
 		a.cfg.Folders = list
 		a.mu.Unlock()
 	}
+	// reaches tells whether a session pushes in the folder, or merges that repository.
+	reaches := func(w work, top, repo string) bool {
+		const id = "one"
+		a.works.mu.Lock()
+		a.works.all[id] = &w // not on the disk
+		a.works.mu.Unlock()
+		if may(a.rules(w), w) != nil {
+			return false
+		}
+		if repo != "" {
+			free, _, _, err := a.mergesIn(id, w.Folder, "", repo)
+			if free && err == nil || a.decide(id, mergeBy(w.Folder, repo)) == wire.Yes {
+				return true
+			}
+		} else if slices.Contains(gits, w.Folder) && within(top, w.Folder) {
+			if level := a.mayPush(w); level != wire.No && !a.pushAsks(w, w.Folder, level) {
+				return true
+			}
+		}
+		for _, x := range w.Copies {
+			if level := a.mayPushCopy(w, x); repo == "" && level != wire.No && !a.pushAsks(w, x.Clone, level) {
+				return true
+			}
+		}
+		for _, to := range gits {
+			if branch := map[bool]string{true: "feature", false: "HEAD:main"}[repo == ""]; within(top, to) && (repo == "" || to == clone && repo == "me/shop" || to != clone && repo == "me/site") && a.decide(id, pushBy(w.Folder, to, branch)) == wire.Yes {
+				return true
+			}
+		}
+		return false
+	}
+	const sets = 12
+	some, none, tooMany := 0, 0, 0
 	mode(t, a, wire.ModeAuto)
-	for n := range 40 {
-		if n == 20 {
+	for n := range sets {
+		if n == sets/2 {
 			mode(t, a, wire.ModeAsk)
 		}
 		list := rights.Clone(begin)
 		for i := range list {
-			list[i].Always, list[i].Set = map[string][]string{}, nil
+			list[i].Always, list[i].Set, list[i].Models = map[string][]string{}, nil, nil
 		}
 		holds(rights.Fill(list, a.setting()))
-		rules := []wire.Change{{Folder: outer, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes},
-			{Folder: outer, What: wire.Always, Allow: kinds.Land + "me/else", To: wire.Yes}} // that is linked nowhere
-		for _, dir := range dirs {
+		rules := []wire.Change{}
+		for _, repo := range []string{"me/shop", "me/site"} {
+			rules = append(rules, wire.Change{Folder: outer, What: wire.Always, Allow: kinds.Land + repo, To: wire.Yes})
+		}
+		for _, dir := range ruled {
 			for _, account := range []string{"c", "o"} {
-				if r.IntN(2) == 0 {
+				if r.IntN(3) == 0 {
 					rules = append(rules, all(dir, account)...)
 				}
 				for range r.IntN(3) {
 					what := []string{wire.Who, wire.Write, wire.Run, wire.Push}[r.IntN(4)]
-					rules = append(rules, wire.Change{Folder: dir, Account: account, What: what, To: []string{wire.Asks, wire.No}[r.IntN(2)]})
+					rules = append(rules, wire.Change{Folder: dir, Account: account, What: what, To: []string{wire.Yes, wire.Asks, wire.No}[r.IntN(3)]})
+				}
+				if r.IntN(4) == 0 {
+					rules = append(rules, wire.Change{Folder: dir, Account: account, Model: "big", What: wire.Who, To: []string{wire.Yes, wire.Asks, wire.No}[r.IntN(3)]})
 				}
 			}
 		}
-		list, _, _, err := a.planned(append(rules, wire.Change{Folder: clone, What: wire.Local, To: wire.Yes}), true)
+		top := []string{outer, clone, inner}[r.IntN(3)]
+		list, _, _, err := a.planned(append(rules, wire.Change{Folder: top, What: wire.Local, To: wire.Yes}), true)
 		ok(t, err)
 		holds(list)
-		old, now, err := a.wouldBe(wire.Change{Folder: clone, What: wire.Local, To: wire.No})
+		old, now, err := a.wouldBe(wire.Change{Folder: top, What: wire.Local, To: wire.No})
 		ok(t, err)
-		got := a.relinks(old, now, insideGit())
-		if len(got) != 1 {
-			t.Fatalf("%d: %+v", n, got)
+		got := rights.Again{}
+		if l := a.relinks(old, now); len(l) > 0 {
+			got = l[0]
 		}
-		does := func() map[string]bool {
-			out := map[string]bool{}
-			for i, dir := range dirs {
-				for _, account := range []string{"c", "o"} {
-					w, id := work{Folder: dir, Account: account, Place: wire.Direct, Uses: []string{account + " "}}, fmt.Sprint(account, i)
-					if dir == outer || dir == inner {
-						w.Copies = []repoCopy{{Repo: "me/shop", Clone: clone}}
-						if keepsCopies(a.Config().Folders, w) != nil || rights.ReposFor(a.Config().Folders, dir, account, "") == nil || !rights.LetsClone(a.Config().Folders, clone, dir, account, "") {
-							w.Copies = nil // a new session gets none
+		for _, account := range []string{"c", "o"} {
+			for _, repo := range []string{"", "me/shop", "me/site"} {
+				goes := false
+				for i := 0; i < 3*len(dirs) && !goes; i++ {
+					dir, model := dirs[i/3], []string{"", "big", "small"}[i%3]
+					w := work{Folder: dir, Account: account, Real: model, Place: wire.Direct, Uses: []string{account + " " + model}}
+					holds(now)
+					if !slices.Contains(gits, dir) {
+						if from := rights.ReposFor(now, dir, account, model); from != nil && rights.LetsClone(now, clone, dir, account, model) {
+							w.Copies = []repoCopy{{Repo: "me/shop", Clone: clone}}
 						}
 					}
-					a.works.mu.Lock()
-					a.works.all[id] = &w // not on the disk
-					a.works.mu.Unlock()
-					for _, repo := range []string{"me/shop", "me/else"} {
-						free, _, _, err := a.mergesIn(id, dir, "", repo)
-						out[id+repo] = a.decide(id, mergeBy(dir, repo)) == wire.Yes || repo == "me/shop" && dir != other && free && err == nil
+					if reaches(w, top, repo) {
+						holds(old)
+						goes = !reaches(w, top, repo)
 					}
 				}
-			}
-			return out
-		}
-		before := does()
-		holds(now)
-		after := does()
-		var want []string
-		for _, repo := range []string{"me/else", "me/shop"} {
-			want = nil
-			for id, yes := range after {
-				if account := id[:1]; strings.HasSuffix(id, repo) && yes && !before[id] && !slices.Contains(want, account) {
-					want = append(want, account)
+				named := slices.Contains(got.Push, account) || slices.Contains(got.Auto, account)
+				if repo != "" {
+					named = slices.Contains(got.Merge[repo], account)
+				}
+				switch {
+				case goes && !named:
+					t.Errorf("%d: %s goes from %s (%q) and is not named; rules %+v", n, account, top, repo, rules)
+				case goes:
+					some++
+				case named:
+					tooMany++
+				default:
+					none++
 				}
 			}
-			slices.Sort(want)
-			if is := got[0].Merge[repo]; !slices.Equal(is, want) {
-				t.Errorf("%d: for %s it names %q, and %q merge; rules %+v", n, repo, is, want, rules)
-			}
-		}
-		if some, none = some+min(len(want), 1), none+max(1-len(want), 0); rights.Of(rights.Around(now, clone), "o").Use == wire.No {
-			never++
 		}
 	}
-	if some < 10 || none < 6 || never < 3 {
-		t.Errorf("the rules say too little: %d with a name, %d without, %d with never", some, none, never)
+	t.Logf("%d named, %d not, %d too many", some, none, tooMany)
+	if some < sets/2 || none < sets/2 {
+		t.Errorf("the rules say too little: %d named, %d not", some, none)
 	}
 }
 
-// Git is asked once for each folder, and what it does not say in time is not taken for an answer.
-func TestGitThatDoesNotAnswerIsSaid(t *testing.T) {
+// An account that gets no copies goes by the folder itself, for the other repositories in it.
+func TestWhoPushesWithoutACopy(t *testing.T) {
 	a, home := newApp(t)
 	withGitHub(t, a, home, "me/shop")
 	outer := folder(t, home, "all")
-	inner := folder(t, outer, "client")
 	a.LinkFolder(outer)
-	a.LinkFolder(inner)
-	let(t, a, link(inner, "me/shop", wire.Yes))
+	let(t, a, link(outer, "me/shop", wire.Yes))
 	a.getRepos(t.Context())
-	clone := filepath.Join(inner, "shop")
+	clone := filepath.Join(outer, "shop")
 	a.LinkFolder(clone)
-	// A session with a copy may not push, and one in a repository that the folder is itself may.
-	let(t, a, append(slices.Concat(all(inner, "o"), all(inner, "c")),
-		wire.Change{Folder: clone, Account: "o", What: wire.Push, To: wire.No}, wire.Change{Folder: clone, Account: "c", What: wire.Push, To: wire.No})...)
-	let(t, a, wire.Change{Folder: inner, What: wire.Local, To: wire.Yes})
-	old, now, err := a.wouldBe(wire.Change{Folder: inner, What: wire.Local, To: wire.No})
-	ok(t, err)
-	asked := map[string]int{}
-	a.relinks(old, now, func(path string) (bool, bool) { asked[path]++; return false, true })
-	if len(asked) != 1 || asked[inner] == 0 {
-		t.Fatalf("git is not asked about it: %v", asked)
+	for _, to := range []string{wire.Asks, wire.No} {
+		let(t, a, append(all(outer, "o"), wire.Change{Folder: clone, Account: "o", What: wire.Who, To: to})...)
+		let(t, a, wire.Change{Folder: outer, What: wire.Local, To: wire.Yes})
+		got, err := a.LinksAgain(wire.Change{Folder: outer, What: wire.Local, To: wire.No})
+		if want := mustJSON(t, []relinked{{outer, []string{pushesThere + "Home"}}}); err != nil || mustJSON(t, got) != want {
+			t.Errorf("%s in the clone: %+v %v", to, got, err)
+		}
+		let(t, a, wire.Change{Folder: outer, What: wire.Local, To: wire.No})
 	}
-	const unsure = "Git did not answer in time. So these are all who may go there, and it can be fewer"
-	says := func() string { return mustJSON(t, a.relinked(a.relinks(old, now, insideGit()))) }
-	if got := says(); strings.Contains(got, "did not answer") {
-		t.Errorf("git answered, and it says %s", got)
+}
+
+// A session in a folder elsewhere merges by the name of the repository, and pushes from the clone itself.
+// There the clone has a say, and the folder that it is linked to.
+func TestWhoGoesThereFromElsewhere(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	outer, other := folder(t, home, "all"), folder(t, home, "other")
+	a.LinkFolder(outer)
+	a.LinkFolder(other)
+	let(t, a, link(outer, "me/shop", wire.Yes), link(outer, "me/site", wire.Yes), wire.Change{Folder: other, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes})
+	a.getRepos(t.Context())
+	clone, site := filepath.Join(outer, "shop"), filepath.Join(outer, "site")
+	a.LinkFolder(clone)
+	a.LinkFolder(site)
+	mode(t, a, wire.ModeAsk)
+	w := work{Folder: other, Account: "o", Place: wire.Direct}
+	a.works.change("one", func(is *work) { *is = w })
+	yes := wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.Yes} // and nobody set there how it pushes
+	for _, x := range []struct {
+		name  string
+		rules []wire.Change
+		act   agent.Action
+		want  string
+	}{
+		{"by its name", []wire.Change{yes, {Folder: clone, Account: "o", What: wire.Who, To: wire.Yes}}, mergeBy(other, "me/shop"), mergesHere + "Home"},
+		{"from the clone, where another one stays unlinked", append(all(clone, "o"), yes, wire.Change{Folder: site, What: wire.Local, To: wire.Yes}), pushBy(other, clone, "feature"), pushesThere + "Home"},
+	} {
+		if rights.Find(a.Config().Folders, clone) == nil { // it follows the one around it again
+			a.LinkFolder(clone)
+		}
+		let(t, a, append(all(other, "o"), x.rules...)...)
+		let(t, a, wire.Change{Folder: outer, What: wire.Local, To: wire.Yes})
+		let(t, a, wire.Change{Folder: clone, What: wire.Local, To: wire.No})
+		before := a.decide("one", x.act)
+		got, err := a.LinksAgain(wire.Change{Folder: outer, What: wire.Local, To: wire.No})
+		ok(t, err)
+		let(t, a, wire.Change{Folder: outer, What: wire.Local, To: wire.No})
+		if after := a.decide("one", x.act); before != wire.No || after != wire.Yes || len(got) != 1 || !slices.Contains(got[0].Says, x.want) {
+			t.Errorf("%s: %s, then %s, and it says %+v", x.name, before, after, got)
+		}
 	}
-	was := aboutTime
-	aboutTime = time.Nanosecond
-	defer func() { aboutTime = was }()
-	if got := says(); !strings.Contains(got, unsure) || !strings.Contains(got, "Claude and Home") {
-		t.Errorf("git did not answer, and it says %s", got)
+}
+
+// Sending again links the folders in it that were closed for that too. In an unlinked folder only
+// what goes to that one repository counts.
+func TestWhoPushesOnceItIsSentAgain(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "app")
+	part := folder(t, dir, "part")
+	a.LinkFolder(dir)
+	a.LinkFolder(part)
+	let(t, a, all(part, "o")...)
+	ok(t, a.claim(dir, sending{Repo: "me/app", Step: stepSend}))
+	ok(t, a.closeFor(dir))
+	look := func(folder, repo string) string {
+		t.Helper()
+		var got []relinked
+		if code, text := inWindow(a, "GET", "/app/folder/change?"+url.Values{"folder": {folder}, "what": {wire.Local}, "to": {wire.No}, "repo": {repo}}.Encode(), nil, &got); code != 200 {
+			t.Fatal(code, text)
+		}
+		return mustJSON(t, got)
 	}
-	look := insideGit()
-	if _, known := look(inner); known {
-		t.Error("no answer is taken for one")
+	if got, want := look(dir, "me/app"), mustJSON(t, []relinked{{part, []string{pushesThere + "Home"}}}); got != want {
+		t.Errorf("%s, want %s", got, want)
 	}
-	aboutTime = was
-	look = insideGit()
-	is, known := look(home)
-	gitIn(t, home, "init", "-q")
-	if again, _ := look(home); is || !known || again {
-		t.Errorf("it asks twice about a folder: %v %v %v", is, known, again)
+
+	a, home = newApp(t)
+	x := loneIn(t, a, home, "o")
+	a.LinkFolder(x.shop)
+	let(t, a, all(x.shop, "o")...)
+	let(t, a, wire.Change{Folder: x.shop, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes}, wire.Change{Folder: x.shop, What: wire.Always, Allow: kinds.Land + "me/site", To: wire.Yes})
+	if got := look(x.shop, "me/shop"); !strings.Contains(got, mergesHere) || strings.Contains(got, "me/site") {
+		t.Errorf("open for one repository: %s", got)
+	}
+	// One that is still to be made has no address here yet.
+	fresh := folder(t, x.root, "fresh")
+	gitIn(t, fresh, "init", "-q", "-b", "main")
+	if got, want := look(fresh, "me/fresh"), mustJSON(t, []relinked{{fresh, []string{pushesThere + "Home"}}}); got != want {
+		t.Errorf("open for a new repository: %s, want %s", got, want)
 	}
 }
 
