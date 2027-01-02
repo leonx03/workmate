@@ -5958,7 +5958,7 @@ function folderCard(f, list, change, all, nested, page, c) {
         only && here.length < list.length ? el('p', {class: 'dim sm'}, `Not here: ${andAll(list.filter(a => !only.has(a.id)).map(a => a.name))}.`) : ''],
       f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command asks, also with "Yes", for an account without auto mode.') : '',
       all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for some hours or the rest of the session if you choose that. A session whose commands go on by themselves can also use every program, once you let it use the computer. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
-      change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
+      change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(async () => `Remove the own rules of ${f.path}? Then those of the folder around it count.` + againSays(await goesAgain('/app/folder/change', {folder: f.path, what: 'link', to: 'no'})), () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
   return d;
@@ -6224,7 +6224,7 @@ function linksAt(x, f, change, is, from, up) {
   const dim = t => el('div', {class: 'dim sm'}, t), line = (title, ...t) => el('div', {}, el('b', {}, title), ...t.filter(Boolean).map(dim)), ops = (...b) => b.some(Boolean) ? el('div', {class: 'ops'}, ...b.filter(Boolean)) : '';
   const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go(spotAt('f', x.id, path)));
   const elsewhere = what => !here ? dim(`You ${what} in the Workmate window on ${x.name}.`) : '', comes = from && f.local && `This comes from ${base(from.path)}.`;
-  const again = path => here && change && button('Link again', e => change(path, '', 'local', 'no')(e)), there = here ? 'this computer' : x.name, STAYS = `The work stays on ${there}. Nothing can be pushed from here, also not by an earlier yes.`, ONLY = `The work is only on ${there}.`;
+  const again = path => here && change && button('Link again', e => linkAgain(path, change(path, '', 'local', 'no'))(e)), there = here ? 'this computer' : x.name, STAYS = `The work stays on ${there}. Nothing can be pushed from here, also not by an earlier yes.`, ONLY = `The work is only on ${there}.`;
   const key = `stopped/${x.id}/${f.path}`, stopped = el('details', {ontoggle: e => e.target.open ? unfolded.add(key) : unfolded.delete(key)}, el('summary', {}, el('b', {}, 'What is stopped')),
     el('div', {class: 'in'}, dim('Workmate pushes nothing and shows no pull requests. The sandbox cannot reach GitHub. Directly on the computer Workmate refuses what it sees and git refuses to push, but that is no wall.')));
   stopped.open = unfolded.has(key);
@@ -6270,6 +6270,18 @@ function linksAt(x, f, change, is, from, up) {
     mine && is.empty && !(creating?.path === f.path) ? el('div', {}, dim('There is no git here yet, so sessions share this folder. With git each gets a copy of its own.'), ops(button('Begin with git here', act('/app/folder/git', () => ({path: f.path}))))) : '',
     f.local ? stopped : ''];
 }
+// goesAgain asks the app which folders a change links again, with who goes to GitHub from there
+// without a question. againSays puts that in a question that is there anyway.
+const goesAgain = (path, q) => call('GET', path + '?' + new URLSearchParams(q)), againSays = list => list.map(x => `\n\n${base(x.folder)} is linked to GitHub again. ${x.says.map(t => honestly(t) + '.').join(' ')}`).join('');
+// linkAgain asks only where somebody does, and once more if that changed while the question stood there.
+const linkAgain = (path, go) => e => { const b = e.currentTarget; return attempt(async () => {
+  for (let seen = '[]';;) {
+    const list = await goesAgain('/app/folder/change', {folder: path, what: 'local', to: 'no'}), now = JSON.stringify(list); if (!list.length || now === seen) break;
+    if (!await agreed(`Link ${base(path)} to GitHub again?`, ['Work from here can go to GitHub then.', ...list.flatMap(x => x.says).map(t => honestly(t) + '.')], 'Link again')) return;
+    seen = now;
+  }
+  await go({currentTarget: b});
+}, b) };
 // The step that asks before a folder, or one of its repositories, is unlinked. It
 // shows first what is not on GitHub yet, and needs no connection for that.
 let unlinking = null; // {key, at, path, look, repo, names, only, got}
@@ -7247,7 +7259,7 @@ function changes(act) {
     unfolded.add('changes');
     const list = await attempt(() => call('GET', '/app/setup')) || [];
     box.replaceChildren(...(list.length ? list.map(c => el('div', {class: 'it'}, el('div', {}, el('div', {class: 'dim sm'}, `${new Date(c.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${c.by}`), ...c.text.map(t => el('div', {class: 'sm'}, ...honest(t)))),
-      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: sure('Put the setup back to how it was before this change?', () => c.before || [], act('/app/setup/restore', () => ({at: c.at})), () => apartAfter(c))}, 'Put back'))))
+      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: sure(async () => 'Put the setup back to how it was before this change?' + againSays(await goesAgain('/app/setup/restore', {at: c.at})), () => c.before || [], act('/app/setup/restore', () => ({at: c.at})), () => apartAfter(c))}, 'Put back'))))
       : [el('p', {class: 'dim sm'}, 'Nothing changed yet.')]));
   }}, el('summary', {}, el('b', {}, 'Changes of the setup')), box);
   d.open = unfolded.has('changes');
@@ -7339,8 +7351,9 @@ async function mayStop(c, folder, what, to) {
 // only those accounts can still work without a folder after it.
 const sure = (text, after, go, keep) => e => { const b = e.currentTarget; return attempt(async () => {
   await askApp();
+  const says = typeof text === 'function' ? await text() : text;
   const c = computer(me.id), hit = [...new Set([...stopped(c, after()), ...keep ? apartHit(keep()) : []])];
-  if (confirm(text + (hit.length ? '\n\nA place to work goes away with it. ' + saysStop(hit, c) : ''))) await go({currentTarget: b});
+  if (confirm(says + (hit.length ? '\n\nA place to work goes away with it. ' + saysStop(hit, c) : ''))) await go({currentTarget: b});
 }, b) };
 const changeHere = (folder, account, what, to, one) => e => { const b = e.currentTarget; return attempt(async () => await mayStop(computer(me.id), folder, what, to) && act('/app/folder/change', () => ({folder, account, what, to, ...one}))({currentTarget: b}), b) };
 const changeFar = c => (folder, account, what, to, one) => e => attempt(async () => await mayStop(c, folder, what, to) && call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
@@ -7725,7 +7738,7 @@ function openName() {
   // The rules of the folder around it, or those that count now. With no difference there is nothing to choose.
   const which = () => n.both || n.keep ? [el('div', {class: 'duo', role: 'group', 'aria-label': 'Which rules', 'data-k': 'which'},
     el('button', {'data-k': 'follow', 'aria-pressed': String(!n.keep), disabled: n.busy, onclick: choose(false)}, `Follow ${base(place())}`, el('small', {}, 'The rules of its new place')), el('button', {'data-k': 'keep', 'aria-pressed': String(n.keep), disabled: n.busy, onclick: choose(true)}, 'Keep what counts now', el('small', {}, 'As rules of its own'))),
-    p('keeps', `With “Keep what counts now” all that counts here now becomes a rule of this folder, also what comes from the choice for this computer. Later changes in ${base(place())} do not reach it. An account that is added later is not in it, and goes by ${base(place())}.`, true)] : [];
+    p('keeps', `With “Keep what counts now” all that counts here now becomes a rule of this folder, also what comes from the choice for this computer. Later changes in ${base(place())} do not reach it. An account that is added later is not in it, and goes by ${base(place())}. A local model that is added later may read this folder without a question, from the folder around it.`, true)] : [];
   // What is something else at the new place: the rules, and what every model gets to know there.
   const thereRules = x => {
     const old = base(rightsOf(c, aroundOf(path))?.path || aroundOf(path)), at = base(move ? place() : rightsOf(c, aroundOf(x.to))?.path || aroundOf(x.to)), t = x.table, rows = t?.rows || [], names = old === at ? [placeName(c, aroundOf(path)), placeName(c, aroundOf(x.to))] : [old, at];
@@ -7887,10 +7900,10 @@ function rulesOf(f) {
 }
 // agreed asks in a box of its own what does not fit in a question of the browser,
 // which cuts a long text off.
-const agreed = (title, text) => new Promise(done => {
+const agreed = (title, text, yes = 'Go on') => new Promise(done => {
   const head = el('h2', {tabindex: '-1', style: 'outline:none'}, title); // it gets the focus, or a long text begins at its end
   const box = el('dialog', {class: 'put', 'aria-label': title, onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); done(box.returnValue === 'yes') }}, head, ...text.map(t => typeof t === 'string' ? el('p', {}, t) : t),
-    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => box.close('yes')}, 'Go on'), el('button', {class: 'b shut', onclick: () => box.close()}, 'Cancel')));
+    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => box.close('yes')}, yes), el('button', {class: 'b shut', onclick: () => box.close()}, 'Cancel')));
   document.body.append(box); box.showModal(); head.focus();
 });
 // modeCard is the one choice for the whole computer, and what differs from it.

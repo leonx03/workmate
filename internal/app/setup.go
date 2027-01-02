@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -190,7 +191,63 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 // describes says in words what changes. A folder that gets another name is in it once.
 func (a *App) describes(old, now []wire.Folder) []string {
 	old, now = a.moves.here(old), a.moves.here(now)
-	return append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
+	text := append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
+	return append(text, inWords(a.relinked(old, now))...)
+}
+
+// A relinked is a folder that is linked to GitHub again, with what goes there without a question.
+type relinked struct {
+	Folder string   `json:"folder"`
+	Says   []string `json:"says"`
+}
+
+// relinked gives those of which there is something to say, before a person lets that happen.
+func (a *App) relinked(old, now []wire.Folder) []relinked {
+	out := []relinked{}
+	ctx, cancel := context.WithTimeout(context.Background(), aboutTime) // a disk can be slow, and a person waits
+	defer cancel()
+	inside := func(path string) bool { return git.Inside(ctx, path) }
+	for _, x := range rights.Relinked(old, now, slices.Sorted(maps.Keys(a.setting().Accounts)), inside) {
+		if says := x.Says(a.accountName); len(says) > 0 {
+			out = append(out, relinked{x.Folder, says})
+		}
+	}
+	return out
+}
+
+func inWords(list []relinked) (out []string) {
+	for _, x := range list {
+		for _, t := range x.Says {
+			out = append(out, x.Folder+": "+t)
+		}
+	}
+	return out
+}
+
+// LinksAgain gives that for a change by a person in the window, without doing it.
+func (a *App) LinksAgain(c wire.Change) ([]relinked, error) {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	changes, err := a.changesHere(c)
+	if err != nil {
+		return nil, err
+	}
+	now, _, _, err := a.planned(changes, true)
+	if err != nil {
+		return nil, err
+	}
+	return a.relinked(a.moves.here(a.Config().Folders), a.moves.here(now)), nil
+}
+
+// RestoreLinksAgain gives it for putting back an earlier setup.
+func (a *App) RestoreLinksAgain(at int64) ([]relinked, error) {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	next, _, err := a.earlier(at)
+	if err != nil {
+		return nil, err
+	}
+	return a.relinked(a.Config().Folders, next.Folders), nil
 }
 
 // once remembers what a look at a folder found, for as long as one change takes.
@@ -504,8 +561,20 @@ func (a *App) sendCuts(ctx context.Context) {
 func (a *App) Restore(at int64) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	if err := a.moves.waits(); err != nil { // an earlier setup only knows one of its names
+	next, text, err := a.earlier(at)
+	if err != nil {
 		return err
+	}
+	if err := a.mayLeave(next.Folders); err != nil {
+		return err
+	}
+	return a.put(a.Config().Name, "", next, text)
+}
+
+// earlier works that out, and what changes by it, without doing it. The caller holds a.setup.
+func (a *App) earlier(at int64) (next setup, text []string, err error) {
+	if err := a.moves.waits(); err != nil { // an earlier setup only knows one of its names
+		return next, nil, err
 	}
 	for _, c := range a.History(1000) {
 		if c.At != at {
@@ -514,7 +583,7 @@ func (a *App) Restore(at int64) error {
 		cfg := a.Config()
 		now, err := a.sinceThen(rights.Clone(c.Before), c.After)
 		if err != nil {
-			return err
+			return next, nil, err
 		}
 		if !c.Asking {
 			keepOut(now, cfg.Accounts)
@@ -527,11 +596,8 @@ func (a *App) Restore(at int64) error {
 			// A disk that is not connected is no reason to unlink.
 			return err != nil && !(notThere(f.Path) && rights.Find(cfg.Folders, f.Path) != nil)
 		})
-		if err := a.mayLeave(now); err != nil {
-			return err
-		}
-		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, both(c.Apart, cfg.apart()), now}
-		text := []string{}
+		s := a.setting()
+		next = setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, both(c.Apart, cfg.apart()), now}
 		if c.Mode == "" { // from before there was a setting, so that stays
 			next.Folders = rights.Keep(now, s)
 		} else if c.Mode != cfg.Mode || c.Chosen != cfg.Chosen || c.Direct != cfg.Direct {
@@ -543,9 +609,10 @@ func (a *App) Restore(at int64) error {
 			text = append(text, a.saysApart(cfg.Apart, next.Apart))
 		}
 		next.Folders = a.shutClones(cfg.Folders, stillOnly(cfg.Folders, rights.Fill(next.Folders, s), s), s)
-		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
+		text = append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...)
+		return next, append(text, inWords(a.relinked(cfg.Folders, next.Folders))...), nil
 	}
-	return errors.New("this change is not in the history")
+	return next, nil, errors.New("this change is not in the history")
 }
 
 // mayLeave refuses a new list of folders if a session that is at work would lose

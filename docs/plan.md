@@ -560,7 +560,7 @@ A session may read the folder in which it started, and everything below that. Fo
   | --- | --- | --- |
   | What a person set in the folder itself, its own models, its choice about the VPN and what was approved for good there | goes along, also where the new place says less | goes along |
   | What it had from the folder around it | what the new place has, now and later | what it was, as rules of its own. That is so too for what comes from the choice for this computer |
-  | An account that is added later | goes by the new place | is not in those rules, and goes by the new place |
+  | An account that is added later | goes by the new place | is not in those rules, and goes by the new place. The page says that a local model that is added later may read the folder from the one around it |
   | Repositories of the folder around it | those of the new place | those of the new place |
 
   Workmate keeps whether a person unlinked a folder itself or only the one around it. That changes no right by itself. It says what happens with GitHub here:
@@ -679,6 +679,8 @@ The page of a folder says whether it is linked to GitHub and to what, with only 
 A phone or another computer shows the same lines. It can unlink a folder that has rules of its own; the rest says that it goes in the Workmate window on that computer. An older app does not tell a phone what is in a folder, and then the page says so. The page also says it if git cannot read a repository or takes longer than 12 seconds, and Unlink is still there. Nothing is made or linked from such a folder.
 
 **Before unlinking** the page names the folders inside that have rules of their own, because those are unlinked with it. It shows what is not on GitHub yet: for each branch the commits that no remote has, and the files that are in no commit. It names the other place if the folder is linked elsewhere, and says it if there is no clone of a repository. It also shows open pull requests, which stay open there, and the sessions at work: for one of several repositories only those that have a copy of it. This goes by what the computer knows, so it works without a connection. It warns, and does not refuse. Only for one of several repositories on a computer with an app that is too old for it, Unlink stays off and the page says that the app has to be updated.
+
+**Before linking again** the page names the accounts that push from then on without asking, also those that only do so by auto mode, and the merges that were approved for good with who does them. That is also for sessions in another folder that get a copy of what is in this one. It is one question, with **Link again**, and only if there is somebody to name; else the press links at once. If the answer changed while the question stood there, it asks once more. The app works it out from the rules (`internal/rights/again.go`), by the functions of the table before a move. The same words are in the question about a proposal of an agent, in the one before putting back an earlier setup, and in the one before a folder loses its own rules, where that links a folder again.
 
 **Unlinking deletes nothing**, here or on GitHub. The remote stays too, and is blocked, so linking again is one button. What is blocked:
 

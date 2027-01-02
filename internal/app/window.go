@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -531,6 +532,24 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.ChangeHere(q))
+	})
+	// Who goes to GitHub without a question once this change, or putting back a setup, links a folder again.
+	again := func(w http.ResponseWriter, list []relinked, err error) {
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	}
+	mux.HandleFunc("GET /app/folder/change", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		list, err := a.LinksAgain(wire.Change{Folder: q.Get("folder"), What: q.Get("what"), To: q.Get("to")})
+		again(w, list, err)
+	})
+	mux.HandleFunc("GET /app/setup/restore", func(w http.ResponseWriter, r *http.Request) {
+		at, _ := strconv.ParseInt(r.URL.Query().Get("at"), 10, 64)
+		list, err := a.RestoreLinksAgain(at)
+		again(w, list, err)
 	})
 	mux.HandleFunc("POST /app/folder/models", func(w http.ResponseWriter, r *http.Request) {
 		var q ModelChoice
