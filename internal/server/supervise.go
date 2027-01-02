@@ -511,6 +511,22 @@ func (s *Server) replied(me, x wire.Session) string {
 	return ""
 }
 
+// lockOf tells a coordinator that a lead right under it is locked, or that it may go on since the user
+// answered and waits for a message. What was stopped, put away or taken over is held up by that, and the
+// row says so.
+func lockOf(me, x wire.Session) string {
+	x.Own = private(me, x) // who is on a local model itself may know it of one
+	switch {
+	case !fitsUnder(me.ID, x):
+		return ""
+	case x.Alone >= maxAlone:
+		return fmt.Sprintf("\n  locked: %d messages without the user", maxAlone)
+	case x.Awaits:
+		return "\n  may go on, and waits for a message from you"
+	}
+	return ""
+}
+
 func conversationOf(me wire.Session, via string) string {
 	if me.ID == via {
 		return "this conversation"
@@ -672,7 +688,7 @@ func (s *Server) superviseLook(me wire.Session, l *link) (wire.SupervisorAnswer,
 			b.WriteString("The older ones are left out.\n")
 			break
 		}
-		b.WriteString("- " + s.row(me, x) + s.replied(me, x) + "\n")
+		b.WriteString("- " + s.row(me, x) + lockOf(me, x) + s.replied(me, x) + "\n")
 	}
 	if text := landText(me.Landings, math.MaxInt); text != "" {
 		b.WriteString("\n" + text)

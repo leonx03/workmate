@@ -311,6 +311,55 @@ func (s *Server) liftsLeft(boss string) {
 	}
 }
 
+// mayGoOn is what a coordinator hears from Workmate behind an answer that lifted the lock of a lead. It is
+// made on the way and never stored, so nothing that reads the words of the user has it. That the answer says
+// so is not enough: the lead itself has to have that step, and to wait for a message still. A turn that was
+// cut off before it did anything brings its message once more, and this with it.
+func (s *Server) mayGoOn(me wire.Session, ev wire.Event) (text string) {
+	if me.Role != wire.Coordinator || ev.Kind != wire.User || ev.From != "" {
+		return ""
+	}
+	again := map[string]bool{}
+	if ev.Cut != "" {
+		for _, found := range inCut.FindAllStringSubmatch(ev.Text, -1) {
+			again[found[1]] = true
+		}
+	}
+	for _, c := range s.store.Choices(me.ID) {
+		if c.Lifter == "" || c.Lifter != ev.ID && !again[c.ID] {
+			continue
+		}
+		x, err := s.store.Session(c.Session)
+		if err != nil || !fitsUnder(me.ID, x) || !x.Awaits || !s.hasLift(x.ID, c.Lifter) {
+			continue
+		}
+		text += fmt.Sprintf("\n\nThis comes from Workmate, not from the user: with this answer the lead %s %s may go on. It does nothing before you send it a message, and what it missed comes right after that. If the answer means that it should not go on, send it nothing. This approves nothing.", x.ID, quoted(x.Title))
+	}
+	return text
+}
+
+// hasLift reports whether a lead has the step of this answer that lifted its lock. The disk can have
+// refused it, and another answer can have lifted the lock since.
+func (s *Server) hasLift(lead, answer string) (has bool) {
+	err := s.store.Walk(lead, func(ev wire.Event) {
+		if ev.Kind == wire.Counted && ev.ID == answer {
+			has = ev.OK && ev.Lifted
+		}
+	})
+	return has && err == nil
+}
+
+// quoted is a title within a sentence of Workmate. A model can have given it, so nothing in it ends the
+// quote.
+func quoted(title string) string {
+	return `"` + strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Quotation_Mark, r) || strings.ContainsRune("\\`´ʺˮ″‶", r) {
+			return '\''
+		}
+		return r
+	}, clip(plain(title), 80)) + `"`
+}
+
 func closedChoice(err error) error {
 	switch {
 	case errors.Is(err, store.ErrAnswered):

@@ -695,7 +695,7 @@ func TestNobodyElseShowsTheList(t *testing.T) {
 
 func TestTheModelNeverSeesAMark(t *testing.T) {
 	when := regexp.MustCompile(`\d{4}-\d\d-\d\d \d\d:\d\d|\d+ (seconds?|minutes?) ago`)
-	const boss, thread = "bossbossboss", "threadthread"
+	const boss, thread, leads = "bossbossboss", "threadthread", "leadleadlead"
 	tells := func(marks bool) map[string]string {
 		p := &past{t: t, dir: t.TempDir()}
 		p.open()
@@ -703,6 +703,28 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 		p.id = p.session(wire.Session{ID: boss, Title: "work", Role: wire.Coordinator, Account: "c", Model: "big"}, "the first message")
 		p.id = store.Named(boss)
 		kid := p.session(wire.Session{ID: thread, Title: "one", Account: "c", Model: "big", Parent: p.id}, "do it")
+		lead := p.session(wire.Session{ID: leads, Title: "two", Role: wire.Lead, Account: "c", Model: "big", Parent: p.id}, "keep the stock")
+		// The steps of the count and of the lock stand in a lead, and there only the server writes them.
+		in := func(ev, mark wire.Event) {
+			if !marks {
+				mark = wire.Event{Kind: wire.Measured}
+			}
+			if _, err := p.srv.store.Append(lead, ev, mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		more := func(id, text string) wire.Event {
+			return wire.Event{Kind: wire.User, ID: id, Text: text, From: p.id, By: wire.Coordinator, Account: "c", Model: "big"}
+		}
+		for _, x := range p.srv.store.Pending(lead) {
+			in(wire.Event{Kind: wire.Got, ID: store.CommandID(x), OK: true}, wire.Event{Kind: wire.Counted, ID: "SECRETASK", OK: true})
+		}
+		in(wire.Event{Kind: wire.Text, Text: "the stock is counted"}, wire.Event{Kind: wire.Counted, ID: "SECRETASK"})
+		in(wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Counted, ID: "SECRETLIFT", OK: true, Lifted: true})
+		in(more("l2", "now the stock of the shop"), wire.Event{Kind: wire.Counted, ID: "SECRETLATER", OK: true})
+		in(wire.Event{Kind: wire.Got, ID: "user:l2", OK: true}, wire.Event{Kind: wire.Counted})
+		in(wire.Event{Kind: wire.Text, Text: "the stock of the shop is counted"}, wire.Event{Kind: wire.Counted, ID: "SECRETLATER"})
+		in(wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Counted, ID: "SECRETLAST", OK: true})
 		n := int64(0)
 		add := func(evs ...wire.Event) {
 			for _, ev := range evs {
@@ -728,12 +750,24 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 			wire.Event{Kind: wire.KeptState, Text: "halfway"}, wire.Event{Kind: wire.Decided, Decision: &wire.Decision{ID: "d1", About: "color", Words: "blue", Seq: 2}},
 			wire.Event{Kind: wire.Text, Text: "It is done"}, wire.Event{Kind: wire.Done},
 			wire.Event{Kind: wire.User, ID: "m2", Text: "make it red", By: "phone", Account: "c", Model: "big"}, wire.Event{Kind: wire.Got, ID: "user:m2", OK: true}, wire.Event{Kind: wire.Done})
+		// An answer has the mark of the lock that the card showed, and what became of that.
+		answer := wire.Event{Kind: wire.User, ID: "m3", Text: "The choice c1: option 1", By: "phone", Account: "c", Model: "big", Answers: &wire.AnswerTo{ID: "c1", Option: 1}}
+		if marks {
+			answer.Counts, answer.Answers.Lets, answer.Answers.Lock = true, "SECRETMARK", wire.LockLifted
+		}
+		add(wire.Event{Kind: wire.LeftChoice, Choice: &wire.Choice{ID: "c1", Question: "Which stock?", Options: []string{"the blue one", "the other"}, Session: lead}}, answer)
 		out := map[string]string{}
+		drain(p.srv.linkOf("pc"))
+		p.srv.deliver(p.id, []wire.Event{answer})
+		for _, x := range drain(p.srv.linkOf("pc")) {
+			x.Room = nil // else its place in memory
+			out["the answer"] += fmt.Sprintf("%+v", x)
+		}
 		for name, q := range map[string]wire.SupervisorAsk{"look_back": {}, "look_back open": {Open: true}, "look_back from": {From: 1}, "look_back find": {Find: "the"}, "look_back for a mark": {Find: "SECRETASK"}} {
 			out[name] = p.back(q)
 		}
 		me, _ := p.srv.store.Session(p.id)
-		for name, q := range map[string]wire.SupervisorAsk{"show_sessions": {Do: "look"}, "read_session": {Do: "read", To: kid}} {
+		for name, q := range map[string]wire.SupervisorAsk{"show_sessions": {Do: "look"}, "read_session": {Do: "read", To: kid}, "read_session of the lead": {Do: "read", To: lead}} {
 			q.Session = p.id
 			got, err := p.srv.supervised(me, p.srv.linkOf("pc"), q)
 			if err != nil {
@@ -744,6 +778,20 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 		out["History"] = p.srv.store.History(p.id, me.Last+1, store.MaxHistory)
 		out["recall"] = p.srv.recall(p.srv.linkOf("pc"), me, wire.Event{Seq: me.Last + 1, Kind: wire.User, Account: "d", Model: "big"}).text
 		out["what it said"] = p.srv.said(p.id, 4000, 0)
+		x, _ := p.srv.store.Session(lead)
+		out["the report of the lead"] = reportOf(me, p.srv.endingOf(x, x.Last, "")).Text
+		out["History of the lead"] = p.srv.store.History(lead, x.Last+1, store.MaxHistory)
+		out["a new conversation of the lead"], _ = p.srv.historyOf(p.srv.linkOf("pc"), x, wire.Event{Seq: x.Last + 1, Kind: wire.User, Account: "d", Model: "big"})
+		if got, err := p.srv.supervised(x, p.srv.linkOf("pc"), wire.SupervisorAsk{Session: lead, Do: "look"}); err != nil {
+			t.Fatal(err)
+		} else {
+			out["show_sessions of the lead"] = got.Text
+		}
+		for _, name := range []string{"the answer", "read_session of the lead", "the report of the lead", "History of the lead", "a new conversation of the lead"} {
+			if !strings.Contains(out[name], "stock") && !strings.Contains(out[name], "the blue one") {
+				t.Errorf("%s has nothing of the lead, so it proves nothing: %s", name, out[name])
+			}
+		}
 		return out
 	}
 	with, without := tells(true), tells(false)
