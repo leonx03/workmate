@@ -1333,7 +1333,7 @@ The sound starts from the message of the server and not from a timer, because ti
 
 ### A notice on a phone
 
-A [key change](#changing-a-key) can wait for a person who does not have Workmate open. A device can ask for notices, in Settings. They are off at first, and each device only chooses for itself. There are three for that, and three for [private threads](#who-reads-who-asks-who-hears). No other text can be sent:
+A [key change](#changing-a-key) can wait for a person who does not have Workmate open, or [a drive can run low](#when-a-drive-runs-low). A device can ask for notices, in Settings. They are off at first, and each device only chooses for itself. There are three for key changes, three for [private threads](#who-reads-who-asks-who-hears) and one for drives. No other text can be sent:
 
 | Notice | When |
 | --- | --- |
@@ -1343,20 +1343,21 @@ A [key change](#changing-a-key) can wait for a person who does not have Workmate
 | A thread worked. | The private threads of an ask gave their answers for all files, or one that owes no answer finished its turn |
 | A thread did not work. | One did not start, ended by itself, or gave no answer |
 | A thread needs you. | A thread asks for a private one |
+| A drive is almost full. | A drive of a linked computer, or the one with the data of the server, went under [the second limit](#when-a-drive-runs-low) |
 
-As long as private threads that read files are [not in use](#who-reads-who-asks-who-hears), the last three are never sent. They do not say private, because a notice shows on a locked screen. All of them can be caused by a session, so they count as that.
+As long as private threads that read files are [not in use](#who-reads-who-asks-who-hears), the three about a thread are never sent. They do not say private, because a notice shows on a locked screen. A session can cause these three and the one about a drive, so they count as that.
 
 What a person ended or refused gives none. Each thing is told once, also after a start of the server, and what was there before the first device asked is not told.
 
-- **What goes out:** the text, sealed for that browser (RFC 8291) and always equally long, and a signature of this server (RFC 8292). No name of a key, service, session, folder, person or computer is in it, nor in the headers, and those are the same for all of them. A push service wants an address to ask about the sender. It gets `https://example.com`, from every server, because a real one would point to a person.
+- **What goes out:** the text, sealed for that browser (RFC 8291) and always equally long, and a signature of this server (RFC 8292). No name of a key, service, session, folder, drive, person or computer is in it, nor in the headers, and those are the same for all of them. A push service wants an address to ask about the sender. It gets `https://example.com`, from every server, because a real one would point to a person.
 - **Where it goes:** only over https to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com`. The server looks at that when a device asks and again each time that it sends, goes through no proxy, follows nothing, and refuses a name that points inward. A server that may not reach the internet can send none.
 - **What the company of the phone or browser sees:** that this server sent something, from which network address, to which browser, and when. Not the text. The page says so before it is switched on.
 - **Who can ask:** a device that may approve, from a page at the server. A computer that runs agents cannot ask, and cannot see or change who gets them. The window of the app has no such setting. A device that is removed or may not approve any more loses them at once, and so does one of which the push service says that it is gone.
 - **When there is none:** while a page of Workmate is in sight on that device. A device gets at most 10 in an hour. Those that a session can cause by itself count apart, also at most 10, so they never take the place of what needs the owner. Of these the next one within an hour only comes after somebody looked at Workmate on that device, or said something about a key change on any device or in the window of the computer. The app tells the server when that was last in the window, and nothing else of it.
 - **If it does not arrive,** the server tries it twice more, after half a minute and after five minutes. Settings then says that the last one did not arrive. A push service keeps one for a day for a phone that is off.
 - **What stays at the server:** the key with which it signs, and the address and keys of each browser. They are in `notices.json` in its data folder, in no log, error or diagnostics, and a page never gets them back. Like the list of devices, they are in a copy of that folder.
-- **In the browser** `web/worker.js` shows one of the three texts, and a click opens Workmate. It keeps nothing and has no part in loading the page, so it cannot make an old one stay.
-- **What it needs:** https, and on an iPhone or iPad Workmate on the Home Screen. The page says which of these is missing, and the browser only asks after a click. As long as no computer of the server has a keeper and a vault, the setting is not there.
+- **In the browser** `web/worker.js` shows one of these texts, and a click opens Workmate. It keeps nothing and has no part in loading the page, so it cannot make an old one stay.
+- **What it needs:** https, and on an iPhone or iPad Workmate on the Home Screen. The page says which of these is missing, and the browser only asks after a click. The setting names only what there can be notices about here: key changes once a computer of the server has a keeper and a vault, and drives always.
 
 ### Stopping
 
@@ -2671,6 +2672,33 @@ A long conversation takes more, and so does what an agent starts: a build or a t
 A sandbox has its own limit of 4 GB, which Docker holds. When that is full, the kernel ends a command first, and not the agent or its way out, also if the agent is larger than each command. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
 
 On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
+
+### When a drive runs low
+
+On a full drive nothing can be kept, and making room takes time. So a person hears of it before that. Workmate itself deletes nothing and runs nothing for it.
+
+| | Getting full | Almost full |
+| --- | --- | --- |
+| Begins | Under 30 GB free, or a tenth of the drive if that is less | Under 10 GB free, or a thirtieth of the drive if that is less |
+| Ends | At 35 GB, a sixth above the limit, so that it does not come and go around it | At about 11.7 GB, also a sixth above |
+| The row | Quiet, and a person can hide it | In the colour of what needs a person, and nobody can hide it |
+| The dialog | Opens when you press the row | Also opens by itself, once |
+| A new session that another session started | Starts | Waits |
+| [A notice](#a-notice-on-a-phone) | None | One |
+
+Without the shares a small drive would be low for ever. A GB is 1024-based here, as in Windows.
+
+- **Who looks:** the app, once a minute (`internal/app/drives.go`), because only it sees the real drive. A server in WSL sees a virtual disk, which can have much room while the drive under it is full. A server that is not inside an app looks as often, but only at the drive with its own data.
+- **Which drives:** those with the settings of the app, the temporary folder, sessions without a folder, the linked folders and the disk of WSL. That list is made again each hour, and when a folder changes. What is on the network, in memory or on a drive that can be taken out is passed over. A drive that is gone or does not answer gives no row and no error.
+- **The disk of WSL** is the file in which WSL keeps a Linux. The app reads in the registry where those of this user are, so it starts no WSL and no Docker. The disk of Docker Desktop is found only if it is noted there too; the app never guesses. An app with [the server inside it](#the-server-inside-the-app) does not look for any.
+- **What goes to the server:** all drives when the app connects, and after that only news: another level, 1 GB more or less on a low drive, or other drives or things on them. The server has these numbers only in memory, so a computer that is off shows none.
+- **What the page shows:** one row in the first column, for the worst drive, with how many more there are. There is no bar at the top of the page. The dialog lists all that are low and not hidden, with what is on each and what you can do. By itself it opens only on a page in sight that is connected, over no other dialog and not while somebody types. Settings shows the room on every drive, also on one that is hidden.
+- **Hidden or closed on one device is so on all,** until that drive has another level. Only a device that may approve can do that. On another one a closed dialog stays closed only there.
+- **What the server keeps** is in `drives.json` in its data folder, for each computer and drive: the level at which a person hid or closed it, and whether its notice was given. The notice counts as given also if no device asked for any. It can come again only after there was room up to a sixth above the second limit. What it has of a computer goes when that is removed.
+- **Who waits:** a session that another session started and that has no copy and no conversation yet, as long as any drive of its computer is almost full, because it starts while nobody looks. One that a person started begins at once, so that they can clean up, and so does a lead that a person let take over. What began already goes on. The drive of a server elsewhere holds up nobody.
+- **Where it waits:** before its copy is made, and before the line for memory. The conversation says why, Stop takes the message back, an update of Workmate does not wait for it, and it starts by itself once there is room.
+- **That wait can take days, so it holds up nothing else:** no vault, no [key change](#changing-a-key), and not the stopping of a model after a private thread. Those look at who is on the way to an agent, and leave out who only waits for a drive (`onTheWay` in `internal/app/work.go`). The order closes the gap. They first keep others from beginning, and then look. A session first counts as on the way again, and then looks whether it may go on. So one of the two always sees the other. If its model went off meanwhile, the message is refused.
+- **Known limits.** Which level a drive had is only in the memory of who looks. So after a restart between 10 and about 11.7 GB the drive is only getting full, and the wait ends. And while `drives.json` cannot be written, only a server that saw the drive go under the limit gives the notice. If the file can be written again after a restart, one more is possible.
 
 ## Speed
 
