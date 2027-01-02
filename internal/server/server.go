@@ -2052,13 +2052,15 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	l.first.begins()
 	s.mu.Lock()
+	was, _ := s.drivesLocked(c.id)
 	if old := s.computers[c.id]; old != nil {
 		old.close()
 	}
 	s.computers[c.id] = l
 	s.drives.openLocked(c.id, hello.Drives)
+	dips, saw := s.drives.dipsLocked(c.id, was, hello.Drives)
 	s.mu.Unlock()
-	s.saveDrivesLater()
+	s.tellDips(dips, saw)
 	s.keepSeen(c.id)
 	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	s.desks.uses(c.id, hello.Uses)

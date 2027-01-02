@@ -8832,18 +8832,19 @@ document.addEventListener('visibilitychange', soundOn); // a phone can take the 
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
 // ---- Notices ----
-// A notice about a key change or a private thread reaches a device on which Workmate is closed. The server
+// A notice about a key change, a private thread or a drive reaches a device on which Workmate is closed. The server
 // sends one of its fixed texts, and worker.js shows it. This only switches that on, for this browser, once somebody
-// asks for it. Without a computer on which a key can be changed nothing of it shows.
-const NOTICES = ['worked.', 'did not work.', 'needs you.'], noticesOf = () => [keysMay() && 'key change', privMay() && 'thread'].filter(Boolean);
+// asks for it. The server says of what there can be any, so that nothing else is promised here.
+const ENDS = ['worked.', 'did not work.', 'needs you.'], NOTICES = {keys: ['key changes', ['key', 'service', 'session'], ENDS.map(t => 'A key change ' + t)], threads: ['threads', ['session'], ENDS.map(t => 'A thread ' + t)], drives: ['drives', ['drive', 'computer'], ['A drive is almost full.']]};
+const noticesMay = () => !APP && !!me.mayApprove && !me.waiting, noticesOf = () => (notices.about || ['keys', privMay() && 'threads']).filter(k => NOTICES[k]); // an older server does not say it, and has none about drives
 const TAB = Math.random().toString(36).slice(2); // so that the server and the other pages here know which page this is
-let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
+let notices = null, noticesAt = 0; // {key, about, mark, failed, on} from the server; when it was asked
 let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
 const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
 // addressMark is how the server names an address, which itself never comes back.
 const addressMark = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 async function readNotices() {
-  if (APP || !noticesOf().length || noticing || Date.now() - noticesAt < 10000) return;
+  if (!noticesMay() || noticing || Date.now() - noticesAt < 10000) return;
   noticesAt = Date.now(); let x = null;
   try {
     x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
@@ -8865,7 +8866,7 @@ async function setNotices(on) {
   noticing = on ? 'Switching on…' : 'Switching off…'; noticeWrong = ''; again();
   try {
     let way = await noticeWay().catch(() => null);
-    if (!on) { await call('DELETE', '/api/notices'); keep('notices', ''); await way?.unsubscribe().catch(() => {}); notices = {key: notices.key, on: false} }
+    if (!on) { await call('DELETE', '/api/notices'); keep('notices', ''); await way?.unsubscribe().catch(() => {}); notices = {key: notices.key, about: notices.about, on: false} }
     else if (await asks !== 'granted') noticeWrong = noticeNot() ? '' : 'The browser did not get a yes, so it stays off.';
     else {
       await navigator.serviceWorker.register('/worker.js', {scope: '/', updateViaCache: 'none'});
@@ -8873,17 +8874,17 @@ async function setNotices(on) {
       way = await at.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(notices.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))});
       const {endpoint: address, keys: {p256dh: key, auth}} = way.toJSON();
       try { await call('POST', '/api/notices', {address, key, auth}) } catch (e) { await way.unsubscribe().catch(() => {}); throw e }
-      const mark = await addressMark(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
+      const mark = await addressMark(address); keep('notices', mark); notices = {key: notices.key, about: notices.about, mark, on: true}; connect(); // which now says whether this page is in sight
     }
   } catch (e) { noticeWrong = e.status ? sentence(e.message) : on ? 'This browser could not be signed up at the push service of its maker. Try it again later.' : 'The server gave no answer, so it is still on. Try it again.' }
   noticing = ''; if (view === 'settings') { again(); $('main').querySelector('[data-k="notices"]')?.focus({preventScroll: true}) }
 }
 document.addEventListener('visibilitychange', () => { if (!APP && load('notices', '')) fetch('/api/notices/shown', {method: 'POST', keepalive: true, headers: {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({tab: TAB, shown: !document.hidden})}).catch(() => {}) });
 function noticeCard() {
-  readNotices(); if (APP || !noticesOf().length || !notices?.key) return [];
-  const on = notices.on, not = noticeNot(), name = 'Notices about ' + noticesOf().map(t => t + 's').join(' and '), bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
-  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of these things, and never which key, service or session it is about:'),
-    el('ul', {class: 'dim sm'}, ...noticesOf().flatMap(k => NOTICES.map(t => el('li', {}, `A ${k} ${t}`)))),
+  readNotices(); if (!noticesMay() || !notices?.key) return [];
+  const of = noticesOf().map(k => NOTICES[k]), texts = of.flatMap(x => x[2]), names = [...new Set(of.flatMap(x => x[1]))], on = notices.on, not = noticeNot(), name = 'Notices about ' + andSo(of.map(x => x[0])), bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
+  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, `You also get them while Workmate is closed, and not while you have it open here. A notice says ${texts.length > 1 ? 'one of these things' : 'only this'}, and never which ${names.slice(0, -1).join(', ')} or ${names.at(-1)} it is about:`),
+    el('ul', {class: 'dim sm'}, ...texts.map(t => el('li', {}, t))),
     el('p', {class: 'dim sm'}, el('b', {}, 'What others see: '), 'a notice goes through the company that made this phone or browser. It cannot read the text. It does see that Workmate sent one, and when.'),
     el('div', {class: 'it bell'}, el('div', {}, el('b', {}, name), noticing ? el('div', {class: 'spin sm', role: 'status'}, noticing) : bad ? el('div', {class: 'bad sm', role: 'status'}, bad) : el('div', {class: 'dim sm', role: 'status'}, on ? 'On, in this browser.' : 'Off. The browser asks you too, once you switch it on.')),
       not && !on ? '' : el('button', {class: 'b', 'data-k': 'notices', 'aria-label': name, 'aria-pressed': String(on), disabled: !!noticing, onclick: () => setNotices(!on)}, on ? 'On' : 'Off'))];
