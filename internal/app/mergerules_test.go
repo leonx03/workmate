@@ -14,8 +14,8 @@ import (
 // another one, with a yes for good for that repository.
 func TestMergingGoesByTheRules(t *testing.T) {
 	a, home := newApp(t)
-	outer, inner, far := folder(t, home, "all"), folder(t, home, "all", "client"), folder(t, home, "far")
-	for _, dir := range []string{outer, inner, far} {
+	outer, inner, clone, far := folder(t, home, "all"), folder(t, home, "all", "client"), folder(t, home, "all", "shop"), folder(t, home, "far")
+	for _, dir := range []string{outer, inner, clone, far} {
 		a.LinkFolder(dir)
 	}
 	rule := func(dir, account, what, to string) wire.Change {
@@ -28,9 +28,9 @@ func TestMergingGoesByTheRules(t *testing.T) {
 			}
 		}
 	})
-	for _, id := range []string{"lead", "boss"} {
-		account := map[string]string{"lead": "o", "boss": "c"}[id]
-		a.works.change(id, func(w *work) { *w = work{Folder: far, Account: account, Place: wire.Direct, Role: wire.Coordinator} })
+	for id, x := range map[string]work{"lead": {Folder: far, Account: "o"}, "boss": {Folder: far, Account: "c"}, "own": {Folder: clone, Account: "o"}} {
+		x.Place, x.Role = wire.Direct, wire.Coordinator
+		a.works.change(id, func(w *work) { *w = x })
 	}
 	for _, x := range []struct {
 		name  string
@@ -38,7 +38,17 @@ func TestMergingGoesByTheRules(t *testing.T) {
 		over  string
 		want  string
 		of    string // whose rule it is, where it is refused
+		own   bool   // it is about a session whose own folder is the clone, and a pull request of one there
 	}{
+		{name: "pushing is never for the clone", rules: []wire.Change{rule(clone, "o", wire.Push, wire.No)}, want: wire.No, of: clone},
+		{name: "changing files is never for the clone", rules: []wire.Change{rule(clone, "o", wire.Push, wire.Asks), rule(clone, "o", wire.Write, wire.No)}, want: wire.No, of: clone},
+		{name: "pushing asks for the clone", rules: []wire.Change{rule(clone, "o", wire.Push, wire.Asks)}, want: wire.Asks},
+		{name: "changing files asks for the clone", rules: []wire.Change{rule(clone, "o", wire.Write, wire.Asks)}, want: wire.Asks},
+		{name: "pushing is never for the clone, for its coordinator", rules: []wire.Change{rule(clone, "c", wire.Push, wire.No)}, over: "boss", want: wire.No, of: clone},
+		{name: "pushing is never for the clone, for another account", rules: []wire.Change{rule(clone, "c", wire.Push, wire.No)}, want: wire.Yes},
+		{name: "in the clone, all on yes", own: true, want: wire.Yes},
+		{name: "nobody set anything, in the clone", own: true, want: wire.Yes},
+		{name: "in the clone, pushing is never there", rules: []wire.Change{rule(clone, "o", wire.Push, wire.No)}, own: true, want: wire.No, of: clone},
 		{name: "nobody set anything", want: wire.Yes},
 		{name: "nobody set anything, under a coordinator", over: "boss", want: wire.Yes},
 		{name: "all on yes", want: wire.Yes},
@@ -59,7 +69,7 @@ func TestMergingGoesByTheRules(t *testing.T) {
 		{name: "pushing is never for another account", rules: []wire.Change{rule(far, "c", wire.Push, wire.No), rule(inner, "c", wire.Write, wire.No)}, want: wire.Yes},
 	} {
 		forget(t, a)
-		for _, dir := range []string{outer, inner, far} {
+		for _, dir := range []string{outer, inner, clone, far} {
 			if let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}); strings.HasPrefix(x.name, "nobody") {
 				let(t, a, rule(dir, "o", wire.Who, wire.Yes), rule(dir, "c", wire.Who, wire.Yes))
 				continue
@@ -70,7 +80,11 @@ func TestMergingGoesByTheRules(t *testing.T) {
 		}
 		let(t, a, landsBy(outer, wire.Yes))
 		let(t, a, x.rules...)
-		free, _, _, err := a.mergesIn("lead", inner, x.over, "me/shop")
+		session, in := "lead", inner
+		if x.own {
+			session, in = "own", clone
+		}
+		free, _, _, err := a.mergesIn(session, in, x.over, "me/shop")
 		got := wire.Asks
 		if err != nil {
 			got = wire.No
@@ -223,6 +237,43 @@ func TestAMergeThatWaitsGoesByTheRulesOfThen(t *testing.T) {
 			}
 			if t.Failed() {
 				t.Fatalf("%s, approved by a person: %v", x.name, asks)
+			}
+		}
+	}
+}
+
+// TestWhereAShellIsGoesByTheRules asks about commands that say no folder, from a shell that is in
+// another linked folder than that of the session.
+func TestWhereAShellIsGoesByTheRules(t *testing.T) {
+	a, home := newApp(t)
+	here, there := folder(t, home, "here"), project(t, "me/shop", home, "there")
+	a.LinkFolder(here)
+	a.LinkFolder(there)
+	a.works.change("s", func(w *work) { *w = work{Folder: here, Account: "o", Place: wire.Direct} })
+	rule := func(what, to string) wire.Change {
+		return wire.Change{Folder: there, Account: "o", What: what, To: to}
+	}
+	for _, x := range []struct {
+		name  string
+		rules []wire.Change
+		want  string
+	}{
+		{"nobody set anything", nil, wire.Yes},
+		{"changing files is never, and pushing asks", []wire.Change{rule(wire.Push, wire.Asks), rule(wire.Write, wire.No)}, wire.No},
+		{"pushing is never", []wire.Change{rule(wire.Push, wire.No)}, wire.No},
+		{"pushing asks", []wire.Change{rule(wire.Push, wire.Asks)}, wire.Asks},
+		{"changing files asks", []wire.Change{rule(wire.Write, wire.Asks)}, wire.Asks},
+	} {
+		forget(t, a)
+		for _, dir := range []string{here, there} {
+			let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes})
+		}
+		let(t, a, landsBy(here, wire.Yes))
+		let(t, a, x.rules...)
+		let(t, a, onward(here)...)
+		for _, c := range []string{"git push origin x", "gh issue create -t x -b y", "gh pr create --fill", "gh pr merge 3"} {
+			if got := a.decide("s", agent.Action{What: wire.Run, Command: c, Now: there}); got != x.want {
+				t.Errorf("%s: %s: %s, want %s", x.name, c, got, x.want)
 			}
 		}
 	}

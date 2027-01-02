@@ -121,6 +121,35 @@ func MergeSays(list []wire.Folder, f *wire.Folder, account string) string {
 	return Least(r.Push, wire.Yes)
 }
 
+// CloneRules gives the clone of a repository in the folder that it is linked to, if that is a linked
+// folder itself.
+func CloneRules(list []wire.Folder, linked *wire.Folder, repo string) *wire.Folder {
+	// The clone has the name as it is there, which can have other capitals.
+	i := slices.IndexFunc(linked.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
+	if i < 0 {
+		return nil
+	}
+	clone := cloneIn(linked.Path, linked.Repos[i])
+	if f := Around(list, clone); f != nil && Within(clone, f.Path) {
+		return f
+	}
+	return nil
+}
+
+// CloneSays is MergeSays for the rules of that clone, where another folder is the one of the pull
+// request. It asks only where somebody set that.
+func CloneSays(list []wire.Folder, linked *wire.Folder, repo, account string) string {
+	f := CloneRules(list, linked, repo)
+	if f == nil {
+		return wire.Yes
+	}
+	level := MergeSays(list, f, account)
+	if level == wire.Asks && !PushSetToAsk(list, f, account) {
+		return wire.Yes
+	}
+	return level
+}
+
 // NoMerge gives the folder with the rule by which an account never merges in a folder, or nothing if
 // its rules do not say never. That can be one around it.
 func NoMerge(list []wire.Folder, f *wire.Folder, account string) *wire.Folder {
@@ -150,7 +179,7 @@ func keepsAway(list []wire.Folder, path, account, model string) bool {
 
 // merges gives what an account may do in a folder with a pull request of a repository, as
 // mayMerge does in the app: that goes by each folder around it that the repository is linked
-// to as well. Yes is without a question, for who does not have to ask for commands.
+// to as well, and by its clone there. Yes is without a question, for who does not have to ask for commands.
 func merges(list []wire.Folder, path, account, model, repo string) string {
 	at := Around(list, path)
 	if at == nil || Reach(at, account, model) == wire.No {
@@ -174,6 +203,7 @@ func merges(list []wire.Folder, path, account, model, repo string) string {
 			return wire.No // it was unlinked by itself
 		} else if holds(f.Repos, repo) {
 			may(f)
+			to = Least(to, CloneSays(list, f, repo, account))
 		}
 	}
 	return to

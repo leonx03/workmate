@@ -476,7 +476,8 @@ func (a *App) askAsSupervisor(q wire.SupervisorAsk) (got wire.SupervisorAnswer, 
 }
 
 // mayMerge goes by the rights to push and to change files: in the folder, and in the
-// one around it that the repository is linked to. With least it has to be that much.
+// one around it that the repository is linked to, with its clone there. With least it has
+// to be that much.
 func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	may := func(f *wire.Folder) bool {
 		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.MergeSays(list, f, w.Account), least) == least
@@ -486,6 +487,9 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 			continue
 		}
 		if hasRepo(&f, repo) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
+			return false
+		}
+		if rights.Least(rights.CloneSays(list, &list[i], repo, w.Account), least) != least {
 			return false
 		}
 		// One that was unlinked is not in the list of the folder any more.
@@ -508,7 +512,7 @@ func neverMerges(list []wire.Folder, w work, folder, repo string) *wire.Folder {
 	says := []*wire.Folder{rights.Around(list, w.Folder), rights.Around(list, folder)}
 	for i, f := range list {
 		if within(f.Path, folder) && hasRepo(&f, repo) {
-			says = append(says, &list[i])
+			says = append(says, &list[i], rights.CloneRules(list, &list[i], repo))
 		}
 	}
 	for _, f := range says {
