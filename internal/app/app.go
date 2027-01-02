@@ -164,6 +164,7 @@ type App struct {
 	lands        landings
 	homes        homes
 	tries        tries
+	temps        ownTemps
 	through      through
 	vaults       vaults
 	keys         keychanges
@@ -330,6 +331,7 @@ func Open(opt Options) (*App, error) {
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
 	a.halts.path = filepath.Join(opt.Dir, "halts.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
+	a.temps.open(filepath.Join(opt.Dir, "temps.json"), a.journal.write)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
