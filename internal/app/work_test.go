@@ -631,3 +631,23 @@ func TestAListEndsWithItsTurn(t *testing.T) {
 		})
 	}
 }
+
+// The coordinator hears in the tool and in its note how a locked lead goes on, and nobody else does.
+func TestCountedHowALockedLeadGoesOn(t *testing.T) {
+	const says = "If a choice is about a lead that is locked, always give that session with it. Only the answer to such a choice lets it go on, or what the user does there. Workmate shows that on the card, so do not write it yourself. Start no other lead for that work."
+	for role, want := range map[string]int{wire.Coordinator: 1, wire.Lead: 0, "": 0} {
+		if n := strings.Count(roleNote(role), says); n != want {
+			t.Errorf("the note with the role %q has it %d times", role, n)
+		}
+		n := 0
+		for _, tool := range slices.Concat(tools, roleTools(role)) {
+			has := strings.Count(tool.Description, says)
+			if n += has; has > 0 && tool.Name != "leave_choice" {
+				t.Errorf("%s has it", tool.Name)
+			}
+		}
+		if n != want {
+			t.Errorf("the tools with the role %q have it %d times", role, n)
+		}
+	}
+}

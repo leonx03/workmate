@@ -2184,7 +2184,20 @@ const (
 	OnTemp     = "temp"     // the temporary folder
 	OnApart    = "apart"    // the folder of sessions without a linked one
 	OnWSL      = "wsl"      // the disk of WSL; the app does not know whether the server is in there
+	OnServer   = "server"   // the data of the server; only from a server that is not in an app
 )
+
+// ShownDrive is a drive as the pages get it.
+type ShownDrive struct {
+	Drive
+	Closed bool `json:"closed,omitempty"` // a person hid or closed it at this level, on any device
+}
+
+// DriveNews goes to the pages as "drives": all drives of one computer, as State would have them.
+type DriveNews struct {
+	Computer string       `json:"computer"` // empty for that with the data of the server
+	Drives   []ShownDrive `json:"drives"`
+}
 
 // Where an agent may work.
 const (
@@ -2609,6 +2622,8 @@ type Computer struct {
 	Offer    *Offer    `json:"offer,omitempty"`
 	Admin    *Admin    `json:"admin,omitempty"` // nothing while it is off, or where it cannot be
 	Wide     bool      `json:"wide,omitempty"`  // a session on it can get what ThisComputer gives
+
+	Drives []ShownDrive `json:"drives,omitempty"` // nothing while it is off, or from an app that does not tell them
 }
 
 // Device is anything that was, or wants to be, linked.
@@ -2636,6 +2651,8 @@ type State struct {
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 
 	Tools int `json:"tools,omitempty"` // another number after each change of a tool; the page then asks for them
+
+	Drives []ShownDrive `json:"drives,omitempty"` // that with the data of the server, if it is not in an app
 }
 
 // ToolRules is the number that app and server tell each other. It is one higher with each version
