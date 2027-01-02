@@ -2203,7 +2203,7 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 		about += notSeen
 	}
 	ev := message(me)
-	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, store.NewID(), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
+	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, cmp.Or(ev.ID, store.NewID()), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
 	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
 	evs, err := s.store.Tell(me.ID, ev)
 	if errors.Is(err, store.ErrStopped) { // just now
