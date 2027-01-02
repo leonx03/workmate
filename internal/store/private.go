@@ -193,11 +193,17 @@ type Private struct {
 
 	using sync.RWMutex // held for reading by each call until it is done, so that Close waits for those
 
-	// mu is never held while a file is read or written, or another program has one. It is not
-	// taken by who has the lock of a thread, except at the end of deleting that one.
+	// look is held while a new thread looks at the file that opens the keys, so that one at a time
+	// does. It is taken before mu.
+	look sync.Mutex
+
+	// mu is never held while a file is read or written, or another program has one, except for the
+	// file that opens the keys if that is not as it should be. It is not taken by who has the lock
+	// of a thread, except at the end of deleting that one.
 	mu      sync.RWMutex
 	here    *seal.Here // nil as long as there is none
 	why     error      // that here could not be opened
+	busy    int        // how many calls use here just now, for a thread that is in no list yet
 	all     map[PrivateID]*private
 	refused map[PrivateID]error
 	rests   map[PrivateID]bool          // deleted, with a file that is still there
@@ -645,17 +651,43 @@ func (t *private) steps(about *PrivateAbout, evs []wire.Event) (in inPart, out [
 	return in, out, nil
 }
 
-// locks gives what locks the key of a new thread. It makes the file for that if there is none or it
-// is damaged, but only if no thread can need the one that was there.
+// locks gives what locks the key of a new thread, and that is always what is in the file now.
+// Without an error, done comes once that thread is in a list or taken back.
 func (p *Private) locks() (*seal.Here, error) {
+	p.look.Lock()
+	defer p.look.Unlock()
+	p.mu.RLock()
+	here, err := p.here, p.why
+	p.mu.RUnlock()
+	if err == nil { // then nobody else puts another one in its place
+		err = here.In(filepath.Join(p.keys, hereFile))
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.why == nil {
-		return p.here, nil
+	if err != nil {
+		if here, err = p.another(err); err != nil {
+			return nil, err
+		}
+		p.here.Forget()
+		p.here, p.why = here, nil
 	}
+	p.busy++
+	return here, nil
+}
+
+func (p *Private) done() {
+	p.mu.Lock()
+	p.busy--
+	p.mu.Unlock()
+}
+
+// another gives what is in the file, if that is not what is in memory. err says what is wrong. It
+// makes the file if there is none or it is damaged, but only if no thread can need the one that
+// was there. p.mu is held.
+func (p *Private) another(err error) (*seal.Here, error) {
 	file := filepath.Join(p.keys, hereFile)
-	here, err := (*seal.Here)(nil), p.why
-	needed := len(p.all)+len(p.refused)+len(p.going) > 0
+	here := (*seal.Here)(nil)
+	needed := len(p.all)+len(p.refused)+len(p.going)+p.busy > 0
 	if !needed {
 		needed = p.others()
 		here, err = seal.OpenHere(file) // a person can have repaired it, or another server made it
@@ -671,11 +703,7 @@ func (p *Private) locks() (*seal.Here, error) {
 	case damaged && !needed && p.alone: // else another server could be at it too
 		here, err = seal.RenewHere(file)
 	}
-	if err != nil {
-		return nil, err // also if it could not be read just now: then it can be a good one
-	}
-	p.here, p.why = here, nil
-	return here, nil
+	return here, err // also if it could not be read just now: then it can be a good one
 }
 
 // others reports whether the folders can have a thread that is in no list here: on a disk without
@@ -706,6 +734,7 @@ func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, 
 	if err != nil {
 		return none(err)
 	}
+	defer p.done()
 	id := PrivateID{NewID()}
 	t := &private{id: id, key: make([]byte, chacha20poly1305.KeySize), seen: map[string]int64{}, row: PrivateThread{ID: id}}
 	kept := false
@@ -744,6 +773,13 @@ func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, 
 		// Windows can lose a new name if the power goes, and then the mark would be there again. This
 		// syncs the key under its own name, and changes nothing.
 		err = quietly(func() error { return privateDisk.write(p.keyFile(id), int64(len(key)), nil) })
+	}
+	if err == nil {
+		// The file can have changed since the look at it. From here on the folder shows that there is a
+		// thread that needs it.
+		if err = here.In(filepath.Join(p.keys, hereFile)); errors.Is(err, seal.ErrNoFile) {
+			err = seal.ErrOther
+		}
 	}
 	if err != nil {
 		if p.erase(id) == nil { // else the disk refuses all, and it can be there after the next start
@@ -820,7 +856,9 @@ func (p *Private) again(id PrivateID) error {
 	if passes(p.why) {
 		p.here, p.why = seal.OpenHere(filepath.Join(p.keys, hereFile))
 	}
+	p.busy++ // somebody can delete it meanwhile, and then it is in no list
 	p.mu.Unlock()
+	defer p.done()
 	t, err := p.load(id)
 	if errors.Is(err, os.ErrNotExist) {
 		err = ErrNoKey

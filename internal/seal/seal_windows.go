@@ -53,6 +53,9 @@ func OpenHere(string) (*Here, error)  { return &Here{}, nil }
 func NewHere(string) (*Here, error)   { return &Here{}, nil }
 func RenewHere(string) (*Here, error) { return &Here{}, nil }
 
+// In finds no other key here: there is no file.
+func (*Here) In(string) error { return nil }
+
 // Forget has nothing to do here: Windows has the key.
 func (*Here) Forget() {}
 
