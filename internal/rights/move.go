@@ -414,7 +414,7 @@ const (
 	commands = "commands"    // of that kind, wherever they run
 	boxed    = "sandbox"     // the same in the sandbox
 	atHub    = "github"      // for auto mode; with a name of a repository behind it, in a copy of that one
-	sending  = "tool"        // the tool for pushing, which auto mode lets go on
+	sending  = "tool"        // the tool for pushing, which auto mode lets go on where nobody set that it asks
 	ofCopy   = "copy"        // for a repository of which the session gets a copy
 	ofLinked = "linked"      // directly on the computer, in a session with copies: all of those are linked too
 	ofFolder = "folder"      // files of the folder itself, which come back from the sandbox if a session has no copies
@@ -505,7 +505,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
 		c.put(wire.Repo+" "+r, commits, yesNo(got && run != no && (f.Direct || Least(Of(from, account).Write, yes) != no)))
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
-		if c.put(wire.Push+" "+r, sending, to); goes && to != no {
+		if c.put(wire.Push+" "+r, sending, to); goes && to != no && !PushSetToAsk(list, from, account) {
 			c.put(wire.Push+" "+r, sending, yes)
 		}
 	}

@@ -489,8 +489,16 @@ func (a *App) whyPushes(w work, from string) string {
 	return a.whyAsks(w, wire.Push)
 }
 
-// pushAsks reports whether the tool for that asks first.
-func (a *App) pushAsks(w work, level string) bool { return level == wire.Asks && !a.auto(w) }
+// pushAsks reports whether the tool for that asks first. Auto mode goes by the folder of the
+// session. A clone follows the folder that it is linked to, and what somebody set there counts.
+func (a *App) pushAsks(w work, from, level string) bool {
+	if level != wire.Asks || !a.auto(w) {
+		return level == wire.Asks
+	}
+	list := a.rules(w)
+	f := rights.Find(list, filepath.Dir(from))
+	return f != nil && rights.PushSetToAsk(list, f, w.Account)
+}
 
 // push sends the branch of a session to where its repository came from. The
 // app does that itself, so the sign-in never reaches the agent.
@@ -531,7 +539,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if err := a.leadsOnly(ctx, p.folder, at...); err != nil { // nobody is asked for what cannot be
 		return err.Error(), false
 	}
-	if a.pushAsks(a.works.get(session), p.level()) {
+	if a.pushAsks(a.works.get(session), p.folder, p.level()) {
 		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
 			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
 			return no, false

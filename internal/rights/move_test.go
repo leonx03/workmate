@@ -1477,6 +1477,7 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 		who                   wire.Rule // of the folder around it
 		repos                 []string
 		away                  string // the clone that was unlinked by itself
+		open                  bool   // nobody set whether it may push
 	}
 	put := func(f *wire.Folder, p place) {
 		f.Sandbox, f.Direct, f.Repos, f.Who["a"] = p.sandbox, p.direct, p.repos, p.who
@@ -1484,7 +1485,9 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 			f.Always["a"] = []string{kinds.Auto}
 		}
 		for _, what := range marks {
-			mark(f, "a", what)
+			if what != wire.Push || !p.open {
+				mark(f, "a", what)
+			}
 		}
 	}
 	one, both := []string{"me/one"}, []string{"me/one", "me/two"}
@@ -1525,6 +1528,8 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 		{"pushing from a copy", wire.ModeAsk, place{sandbox: true, who: rule("", yes, yes, yes, no), repos: one}, place{sandbox: true, who: commands, repos: one},
 			nil, false, commands, yes, []string{"push me/one no yes more", "merge me/one no ask more"}},
 		{"pushing from a copy with the tool", wire.ModeAuto, place{sandbox: true, who: rule("", yes, no, yes, asks), repos: one}, place{sandbox: true, auto: true, who: rule("", yes, no, yes, asks), repos: one},
+			nil, false, rule("", yes, no, yes, yes), yes, []string{"auto no yes more but ask"}},
+		{"pushing from a copy with the tool, where nobody set that", wire.ModeAsk, place{sandbox: true, who: rule("", yes, no, yes, asks), repos: one, open: true}, place{sandbox: true, auto: true, who: rule("", yes, no, yes, asks), repos: one, open: true},
 			nil, false, rule("", yes, no, yes, yes), yes, []string{"auto no yes more but ask", "push me/one ask ask more"}},
 		{"commands about a copy, beside one that is away", wire.ModeAsk, place{direct: true, who: commands, repos: both, away: "two"}, place{sandbox: true, direct: true, who: commands, repos: both, away: "two"},
 			nil, false, wire.Rule{}, yes, []string{"push me/one yes yes more"}},
