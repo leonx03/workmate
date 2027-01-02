@@ -575,7 +575,7 @@ func TestTheRealAppLooksOnlyAtGitHub(t *testing.T) {
 	for _, name := range []string{"WORKMATE_RELEASES", "WORKMATE_ADDRESS", "WORKMATE_KEYS", "WORKMATE_LOOKS"} {
 		t.Setenv(name, "http://127.0.0.1:9/")
 	}
-	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}, FindsReleases: true}) // as cmd/workmate does; it never runs here
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,6 +607,24 @@ func TestTheRealAppLooksOnlyAtGitHub(t *testing.T) {
 	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, httptest.NewRequest("GET", "/app/status", nil))
 	if w.Code != 200 || strings.Contains(w.Body.String(), `"releases"`) {
 		t.Errorf("Settings hears of releases: %d %s", w.Code, w.Body)
+	}
+}
+
+// An app that a test makes has the real address, and with a key in this build it would ask
+// GitHub. So it only looks if it is told to.
+func TestOnlyTheRealAppLooks(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := ready.Keys
+	defer func() { ready.Keys = keys }()
+	ready.Keys = func() (release.Keys, error) { return release.Keys{"test": pub}, nil }
+	for _, looks := range []bool{true, false} {
+		var r releases
+		if r.open(looks); r.on != looks {
+			t.Errorf("told %v, it looks: %v", looks, r.on)
+		}
 	}
 }
 

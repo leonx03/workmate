@@ -84,22 +84,22 @@ type Config struct {
 
 // Options of the app.
 type Options struct {
-	Dir     string
-	Version string
-	Client  *http.Client // reaches the server by name
-	Addrs   func() []string
-	Near    box.Near      // other devices on that network; nothing if there is none
-	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
-	Agent   *agent.Host
-	Sandbox *box.Engine
-	GitHub  *github.Client              // empty means: with the sign-in on this computer
-	Memory  func() (memory.Room, error) // of this computer, for tests
-	Desk    Desk                        // the same
-	Admin   Admin                       // the same
-	Ask     bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
-	Looks   bool                        // this program looks for releases by itself; only the real one does, so that no test asks GitHub
-	Close   func()                      // ends the program as a person does, so that it can be replaced
-	Holder  func() []byte               // the program that holds agents, packed; nothing if this build has none
+	Dir           string
+	Version       string
+	Client        *http.Client // reaches the server by name
+	Addrs         func() []string
+	Near          box.Near      // other devices on that network; nothing if there is none
+	Network       func() string // the state of the private network, as Tailscale calls it; empty if not known
+	Agent         *agent.Host
+	Sandbox       *box.Engine
+	GitHub        *github.Client              // empty means: with the sign-in on this computer
+	Memory        func() (memory.Room, error) // of this computer, for tests
+	Desk          Desk                        // the same
+	Admin         Admin                       // the same
+	Ask           bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
+	FindsReleases bool                        // this program looks for releases by itself; only the real one does, so that no test asks GitHub
+	Close         func()                      // ends the program as a person does, so that it can be replaced
+	Holder        func() []byte               // the program that holds agents, packed; nothing if this build has none
 }
 
 // App is one running app.
@@ -219,7 +219,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
-	a.releases.open(opt.Looks)
+	a.releases.open(opt.FindsReleases)
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
