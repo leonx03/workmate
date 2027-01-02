@@ -764,7 +764,7 @@ func (a *App) farHolds(x *far, act agent.Action) (why string, err error) {
 	case to == wire.No:
 		return "", errors.New("This account may not do that in " + folders[0].Path + ".")
 	case a.pushThere(w, act) == wire.No:
-		return "", errors.New(whyNever + ".")
+		return "", errors.New(a.whyNoPush(w, act) + ".")
 	case a.changesThere(w, act) == wire.No:
 		return "", errors.New(whyHubNo + ".")
 	case !goes:

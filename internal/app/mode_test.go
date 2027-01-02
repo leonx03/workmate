@@ -187,7 +187,7 @@ func TestAPushThatIsNeverAllowed(t *testing.T) {
 			if got := a.decide("here", act); got != wire.No {
 				t.Errorf("%q: %s: %s", mode, got, c)
 			}
-			if why := a.why("here", act); why != whyNever {
+			if why := a.why("here", act); !strings.HasPrefix(why, whyNever) {
 				t.Errorf("%q: it says %q: %s", mode, why, c)
 			}
 		}

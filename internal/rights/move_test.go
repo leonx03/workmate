@@ -2381,6 +2381,21 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 				p.merges[r] = wire.No
 			}
 			p.merges[r] = Least(p.merges[r], Of(g, id).Push)
+			switch Least(Of(g, id).Write, wire.Yes) {
+			case wire.No:
+				p.merges[r] = wire.No
+			case wire.Asks:
+				if RuleOf(list, g, id, wire.Write) != nil {
+					p.merges[r] = Least(p.merges[r], wire.Asks)
+				}
+			}
+			if h := Find(list, clone); h != nil && slices.Contains(g.Repos, r) {
+				for what, l := range map[string]string{wire.Push: Of(h, id).Push, wire.Write: Of(h, id).Write} {
+					if l = Least(l, wire.Yes); l == wire.No || l == wire.Asks && RuleOf(list, h, id, what) != nil {
+						p.merges[r] = Least(p.merges[r], l)
+					}
+				}
+			}
 		}
 	}
 	return p

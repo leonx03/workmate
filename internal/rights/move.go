@@ -1041,7 +1041,7 @@ func (d *differ) copies(to, id string, repos []string) {
 					says = append(says, "What a session commits in its copy comes to the branch of this repository now.")
 				}
 				if away {
-					says = append(says, "A session gets no copy of "+r+" any more. A command can name it, and then goes by what this folder says about pushing.")
+					says = append(says, "A session gets no copy of "+r+" any more. A command can name it, and then goes by what this folder says about pushing, and the one that it is linked to.")
 				}
 				x.text = strings.Join(says, " ")
 			}
