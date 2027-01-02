@@ -7353,7 +7353,7 @@ const states = {
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   // ---- Tools ----
   ...Object.fromEntries(Object.entries({
-    empty: ['settings', {tools: []}, async (p, on) => { await p.getByRole('button', {name: 'Open the tools'}).click(); await says(p, 'main', 'A tool gives your sessions access to something outside Workmate', 'No tools yet', 'A new tool is off everywhere', ...on === 'phone' ? ['You add tools, and give them more, in the Workmate window on a computer.'] : []); await toolKeys(p, on === 'phone' ? '' : 'Add a tool') }],
+    empty: ['settings', {tools: []}, async (p, on) => { await p.getByRole('button', {name: 'Open the tools'}).click(); await p.locator('main').getByText('No tools yet').waitFor(); await says(p, 'main', 'A tool gives your sessions access to something outside Workmate', 'No tools yet', 'A new tool is off everywhere', ...on === 'phone' ? ['You add tools, and give them more, in the Workmate window on a computer.'] : []); await toolKeys(p, on === 'phone' ? '' : 'Add a tool') }],
     filled: ['tools', {tools: TOOLS}, async p => says(p, 'main', 'In webshop, with Opus 5.6 and GPT-A.', 'Off. Look at what it can do, and choose where it is on.', 'The service has new or changed actions, and those are off.')],
     'signed-out': ['tools', {tools: [aTool('t1', 'Notes', {state: 'signed-out'}), TOOLS[1]]}, async (p, on) => says(p, 'main', 'Signed out. No session can use it until you sign in again.')],
     'signed-out-one': ['tool/t1', {tools: [aTool('t1', 'Notes', {state: 'signed-out'})]}, async (p, on) => { await says(p, 'main', 'Signed out', on === 'phone' ? 'From here you can only take something away.' : 'No session can use it until you sign in again.'); if (on === 'window') { await toolPress(p, 'Sign in again'); await toolSent(p, 'POST /app/tools/t1/sign') } }],
@@ -8437,6 +8437,7 @@ function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, re
       if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible, #log > .passed:visible').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
+      if (/^tools?(\/|$)/.test(s.at || '')) await p.locator('main').getByText('Looking…', {exact: true}).waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p, on, async () => { const q = await context.newPage(); q.setDefaultTimeout(8000); q.on('pageerror', e => wrong.push([id, e.message])); await opens(q); return q }); // another page of the same browser
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
