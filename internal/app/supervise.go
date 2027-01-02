@@ -475,11 +475,11 @@ func (a *App) askAsSupervisor(q wire.SupervisorAsk) (got wire.SupervisorAnswer, 
 	return got, json.NewDecoder(resp.Body).Decode(&got)
 }
 
-// mayMerge goes by the right to push: in the folder, and in the one around it
-// that the repository is linked to. With least it has to be that much.
+// mayMerge goes by the rights to push and to change files: in the folder, and in the
+// one around it that the repository is linked to. With least it has to be that much.
 func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	may := func(f *wire.Folder) bool {
-		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
+		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.MergeSays(list, f, w.Account), least) == least
 	}
 	for i, f := range list {
 		if !within(f.Path, folder) {
@@ -502,6 +502,25 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	return may(rights.Around(list, folder))
 }
 
+// neverMerges gives the folder whose rule says that a session never merges a pull request of a
+// repository in a folder, or nothing if no rule says that. Its own folder has a say about each one.
+func neverMerges(list []wire.Folder, w work, folder, repo string) *wire.Folder {
+	says := []*wire.Folder{rights.Around(list, w.Folder), rights.Around(list, folder)}
+	for i, f := range list {
+		if within(f.Path, folder) && hasRepo(&f, repo) {
+			says = append(says, &list[i])
+		}
+	}
+	for _, f := range says {
+		if f != nil {
+			if at := rights.NoMerge(list, f, w.Account); at != nil {
+				return at
+			}
+		}
+	}
+	return nil
+}
+
 // mergesIn looks at the rights to merge a pull request of a session in that folder,
 // and with over also at those of the coordinator that started this one. Free says that
 // it does not have to ask; if it does, why, and land is what a person can approve for
@@ -515,13 +534,17 @@ func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []st
 		return false, nil, "", err
 	}
 	// Each of the two goes by its own rules: a short name of a model opens less.
-	if !mayMerge(a.rules(w), w, folder, repo, wire.Asks) {
+	if f := neverMerges(a.rules(w), w, folder, repo); f != nil {
+		return false, nil, "", errors.New("this account may not push, so it may not merge there either, by the rule of " + f.Path)
+	} else if !mayMerge(a.rules(w), w, folder, repo, wire.Asks) {
 		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")
 	}
 	who := []work{w}
 	if over != "" {
 		over := a.works.get(over)
-		if !mayMerge(a.rules(over), over, folder, repo, wire.Asks) {
+		if f := neverMerges(a.rules(over), over, folder, repo); f != nil {
+			return false, nil, "", errors.New("the coordinator that started this session may not push, so you may not merge there either, by the rule of " + f.Path)
+		} else if !mayMerge(a.rules(over), over, folder, repo, wire.Asks) {
 			return false, nil, "", errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
 		}
 		who = append(who, over)

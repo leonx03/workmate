@@ -108,6 +108,35 @@ func PushSetToAsk(list []wire.Folder, f *wire.Folder, account string) bool {
 	})
 }
 
+// MergeSays gives what the rules of a folder say about merging for an account: what they say about
+// pushing, and never where it may not change files. That changing files asks counts where somebody
+// set that.
+func MergeSays(list []wire.Folder, f *wire.Folder, account string) string {
+	r := Of(f, account)
+	if Least(r.Write, wire.Yes) == wire.No {
+		return wire.No
+	} else if PushSetToAsk(list, f, account) {
+		return Least(r.Push, wire.Asks)
+	}
+	return Least(r.Push, wire.Yes)
+}
+
+// NoMerge gives the folder with the rule by which an account never merges in a folder, or nothing if
+// its rules do not say never. That can be one around it.
+func NoMerge(list []wire.Folder, f *wire.Folder, account string) *wire.Folder {
+	if f.Local {
+		return f
+	} else if MergeSays(list, f, account) != wire.No {
+		return nil
+	}
+	for _, what := range []string{wire.Push, wire.Write} {
+		if at := RuleOf(list, f, account, what); at != nil && Least(level(f, account, what), wire.Yes) == wire.No {
+			return at
+		}
+	}
+	return f
+}
+
 // keepsAway reports whether a session in a folder gets a copy of a repository that stays away from
 // GitHub, by the folder that it is linked to or by its own clone. Directly on the computer no
 // command of that session uses GitHub then.
@@ -132,7 +161,7 @@ func merges(list []wire.Folder, path, account, model, repo string) string {
 		if f.Local || !Reaches(list, repo, f.Path) || !Lets(list, f, path, account, model) {
 			to = wire.No
 		}
-		to = Least(to, Of(f, account).Push)
+		to = Least(to, MergeSays(list, f, account))
 	}
 	may(at)
 	for i := range list {

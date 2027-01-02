@@ -1,0 +1,229 @@
+package app
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// TestMergingGoesByTheRules asks the merge tool about a pull request in a folder, for a session in
+// another one, with a yes for good for that repository.
+func TestMergingGoesByTheRules(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner, far := folder(t, home, "all"), folder(t, home, "all", "client"), folder(t, home, "far")
+	for _, dir := range []string{outer, inner, far} {
+		a.LinkFolder(dir)
+	}
+	rule := func(dir, account, what, to string) wire.Change {
+		return wire.Change{Folder: dir, Account: account, What: what, To: to}
+	}
+	a.keep(func(c *Config) { // as if it was linked
+		for i := range c.Folders {
+			if c.Folders[i].Path == outer {
+				c.Folders[i].Repos = []string{"me/shop"}
+			}
+		}
+	})
+	for _, id := range []string{"lead", "boss"} {
+		account := map[string]string{"lead": "o", "boss": "c"}[id]
+		a.works.change(id, func(w *work) { *w = work{Folder: far, Account: account, Place: wire.Direct, Role: wire.Coordinator} })
+	}
+	for _, x := range []struct {
+		name  string
+		rules []wire.Change
+		over  string
+		want  string
+		of    string // whose rule it is, where it is refused
+	}{
+		{name: "nobody set anything", want: wire.Yes},
+		{name: "nobody set anything, under a coordinator", over: "boss", want: wire.Yes},
+		{name: "all on yes", want: wire.Yes},
+		{name: "all on yes, under a coordinator", over: "boss", want: wire.Yes},
+		{name: "changing files is never, and pushing asks", rules: []wire.Change{rule(inner, "o", wire.Push, wire.Asks), rule(inner, "o", wire.Write, wire.No)}, want: wire.No, of: inner},
+		{name: "changing files is never where it is linked", rules: []wire.Change{rule(outer, "o", wire.Push, wire.Asks), rule(outer, "o", wire.Write, wire.No)}, want: wire.No, of: outer},
+		{name: "changing files asks", rules: []wire.Change{rule(inner, "o", wire.Write, wire.Asks)}, want: wire.Asks},
+		{name: "changing files asks where it is linked", rules: []wire.Change{rule(outer, "o", wire.Write, wire.Asks)}, want: wire.Asks},
+		{name: "pushing is never", rules: []wire.Change{rule(inner, "o", wire.Push, wire.No)}, want: wire.No, of: inner},
+		{name: "pushing is never where it is linked", rules: []wire.Change{rule(outer, "o", wire.Push, wire.No)}, want: wire.No, of: outer},
+		{name: "pushing asks", rules: []wire.Change{rule(inner, "o", wire.Push, wire.Asks)}, want: wire.Asks},
+		{name: "pushing is never in its own folder", rules: []wire.Change{rule(far, "o", wire.Push, wire.No)}, want: wire.No, of: far},
+		{name: "changing files is never in its own folder", rules: []wire.Change{rule(far, "o", wire.Write, wire.No)}, want: wire.No, of: far},
+		{name: "its own folder is not linked", rules: []wire.Change{{Folder: far, What: wire.Local, To: wire.Yes}}, want: wire.No, of: far},
+		{name: "pushing asks in its own folder", rules: []wire.Change{rule(far, "o", wire.Push, wire.Asks)}, want: wire.Asks},
+		{name: "pushing is never for its coordinator", rules: []wire.Change{rule(far, "c", wire.Push, wire.No)}, over: "boss", want: wire.No, of: far},
+		{name: "changing files is never for its coordinator", rules: []wire.Change{rule(inner, "c", wire.Write, wire.No)}, over: "boss", want: wire.No, of: inner},
+		{name: "pushing is never for another account", rules: []wire.Change{rule(far, "c", wire.Push, wire.No), rule(inner, "c", wire.Write, wire.No)}, want: wire.Yes},
+	} {
+		forget(t, a)
+		for _, dir := range []string{outer, inner, far} {
+			if let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}); strings.HasPrefix(x.name, "nobody") {
+				let(t, a, rule(dir, "o", wire.Who, wire.Yes), rule(dir, "c", wire.Who, wire.Yes))
+				continue
+			}
+			let(t, a, all(dir, "o")...)
+			let(t, a, all(dir, "c")...)
+			let(t, a, wire.Change{Folder: dir, What: wire.Local, To: wire.No})
+		}
+		let(t, a, landsBy(outer, wire.Yes))
+		let(t, a, x.rules...)
+		free, _, _, err := a.mergesIn("lead", inner, x.over, "me/shop")
+		got := wire.Asks
+		if err != nil {
+			got = wire.No
+		} else if free {
+			got = wire.Yes
+		}
+		if got != x.want {
+			t.Errorf("%s: %s, want %s (%v)", x.name, got, x.want, err)
+		} else if x.of != "" && !strings.HasSuffix(err.Error(), " "+x.of) {
+			t.Errorf("%s: it says %v, and it is the rule of %s", x.name, err, x.of)
+		}
+	}
+}
+
+// forget takes away what somebody set.
+func forget(t *testing.T, a *App) {
+	t.Helper()
+	a.mu.Lock()
+	for i := range a.cfg.Folders {
+		a.cfg.Folders[i].Set = nil
+	}
+	a.mu.Unlock()
+	mode(t, a, wire.ModeAuto)
+}
+
+// TestACommandThatMergesGoesByTheRules asks about a merge with a command, for a session in a folder
+// whose repository is linked to the one around it, with a yes for good for that repository.
+func TestACommandThatMergesGoesByTheRules(t *testing.T) {
+	const at = "abcdefghij"
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	outer, inner, far := folder(t, home, "all"), folder(t, home, "all", "client"), folder(t, home, "far")
+	for _, dir := range []string{outer, inner, far} {
+		a.LinkFolder(dir)
+	}
+	rule := func(dir, what, to string) wire.Change {
+		return wire.Change{Folder: dir, Account: "o", What: what, To: to}
+	}
+	let(t, a, link(outer, "me/shop", wire.Yes), link(outer, "me/site", wire.Yes))
+	for _, dir := range []string{outer, inner, far} {
+		let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, rule(dir, wire.Who, wire.Yes))
+	}
+	a.getRepos(t.Context())
+	clone := filepath.Join(outer, "shop")
+	a.LinkFolder(clone)
+	a.works.change(at, func(w *work) { w.Folder, w.Account, w.Place = inner, "o", wire.Direct })
+	if _, err := a.place(t.Context(), wire.Command{Session: at, Folder: inner, Account: "o", Place: wire.Direct}); err != nil {
+		t.Fatal(err)
+	}
+	a.works.change("far", func(w *work) { w.Folder, w.Account, w.Place = far, "o", wire.Direct })
+	a.works.change("own", func(w *work) { w.Folder, w.Account, w.Place = clone, "o", wire.Direct })
+	named := []string{"gh pr merge 3 -R me/shop", "gh pr merge 3 --squash --repo Me/Shop", "gh pr merge https://github.com/me/shop/pull/3", "gh api -X PUT repos/me/shop/pulls/3/merge"}
+	there := []string{"cd " + filepath.ToSlash(clone) + " && gh pr merge 3 -R me/shop", "cd " + filepath.ToSlash(clone) + " && gh pr merge --squash https://github.com/me/shop/pull/3"}
+	for _, x := range []struct {
+		name  string
+		rules []wire.Change
+		want  string
+		of    string
+		site  string // about the other repository
+	}{
+		{"nobody set anything", nil, wire.Yes, "", wire.Yes},
+		{"linked folder is on never", []wire.Change{rule(outer, wire.Push, wire.No)}, wire.No, outer, wire.No},
+		{"linked folder is on never for files, and asks for pushing", []wire.Change{rule(outer, wire.Push, wire.Asks), rule(outer, wire.Write, wire.No)}, wire.No, outer, wire.No},
+		{"linked folder is on never, and the clone has a yes of its own", append([]wire.Change{rule(outer, wire.Push, wire.No)}, onward(clone)...), wire.No, outer, wire.No},
+		{"linked folder asks, and the clone has a yes of its own", append([]wire.Change{rule(outer, wire.Push, wire.Asks)}, onward(clone)...), wire.Asks, "", wire.Asks},
+		{"clone is on never", []wire.Change{rule(clone, wire.Push, wire.No)}, wire.No, clone, wire.Yes},
+		{"clone asks", []wire.Change{rule(clone, wire.Push, wire.Asks)}, wire.Asks, "", wire.Yes},
+	} {
+		forget(t, a)
+		for _, dir := range []string{outer, inner, clone, far} {
+			let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, rule(dir, wire.Who, wire.Yes))
+		}
+		let(t, a, landsBy(outer, wire.Yes), wire.Change{Folder: outer, What: wire.Always, Allow: "land me/site", To: wire.Yes})
+		for _, c := range x.rules {
+			let(t, a, c)
+		}
+		let(t, a, onward(inner)...)
+		let(t, a, onward(far)...)
+		look := func(session, c, want string) {
+			t.Helper()
+			if got := runIn(a, session, c); got != want {
+				t.Errorf("%s: %s: %s: %s, want %s", x.name, session, c, got, want)
+			} else if why := a.why(session, agent.Action{What: wire.Run, Command: c, Now: begins(a, session)}); got == wire.No && want == x.want && !strings.HasSuffix(why, " "+x.of) {
+				t.Errorf("%s: %s: %s: it says %q, and it is the rule of %s", x.name, session, c, why, x.of)
+			}
+		}
+		if !a.free(a.works.get(at)) || !a.free(a.works.get("far")) {
+			t.Fatalf("%s: commands do not go on, so this tests nothing", x.name)
+		}
+		for _, c := range named {
+			look(at, c, x.want)
+		}
+		look(at, "gh pr view 3 -R me/shop", wire.Yes)
+		if got := runIn(a, at, "gh pr merge 3 -R me/site"); got != x.site {
+			t.Errorf("%s: the other repository: %s, want %s", x.name, got, x.site)
+		}
+		for _, c := range there {
+			look(at, c, x.want)
+			look("far", c, x.want)
+		}
+		// A session whose own folder is the clone goes by that folder alone.
+		if own := a.works.get("own"); a.free(own) {
+			look("own", "gh pr merge 3 -R me/shop", a.mayPush(own))
+		}
+	}
+}
+
+// TestAMergeThatWaitsGoesByTheRulesOfThen changes a rule while a merge waits for its checks.
+func TestAMergeThatWaitsGoesByTheRulesOfThen(t *testing.T) {
+	for _, x := range []struct {
+		name      string
+		rules     []wire.Change
+		elsewhere bool // the one that asked works in another folder
+		merged    bool
+	}{
+		{"all stays", nil, false, true},
+		{"elsewhere, and all stays", nil, true, true},
+		{"changing files is never", []wire.Change{{What: wire.Push, To: wire.Asks}, {What: wire.Write, To: wire.No}}, false, false},
+		{"elsewhere, and changing files is never", []wire.Change{{What: wire.Push, To: wire.Asks}, {What: wire.Write, To: wire.No}}, true, false},
+		{"elsewhere, and pushing is never in its own folder", []wire.Change{{Folder: "far", What: wire.Push, To: wire.No}}, true, false},
+	} {
+		for _, asks := range []bool{false, true} { // a person approved this one
+			d := newDock(t)
+			far := folder(t, filepath.Dir(d.dir), "far")
+			d.a.LinkFolder(far)
+			let(t, d.a, all(far, "o")...)
+			if asks {
+				let(t, d.a, landsBy(d.dir, wire.No))
+				d.person = func(wire.Event) (bool, bool) { return true, true }
+			}
+			if x.elsewhere {
+				d.a.works.change("s", func(w *work) { w.Folder = far })
+			}
+			d.begin("s", greenAsk)
+			for _, c := range x.rules {
+				if c.Account = "o"; c.Folder == "" {
+					c.Folder = d.dir
+				} else {
+					c.Folder = far
+				}
+				let(t, d.a, c)
+			}
+			d.green(7)
+			d.later(0)
+			d.later(30 * time.Second)
+			if x.merged {
+				d.is("s", wire.LandMerged, "", "7:abc:merge")
+			} else {
+				d.is("s", wire.LandEnded, "may not push")
+			}
+			if t.Failed() {
+				t.Fatalf("%s, approved by a person: %v", x.name, asks)
+			}
+		}
+	}
+}

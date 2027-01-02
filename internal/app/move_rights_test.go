@@ -465,6 +465,8 @@ func (q *quest) stops(cmd, level string, ks []string) string {
 		return pushNo
 	case level == wire.No && push && in:
 		return pushInNo
+	case level == wire.No && push:
+		return hubNo
 	case level == wire.No:
 		return namedNo
 	case q.free && push && in:
@@ -523,9 +525,10 @@ func (q *quest) commands() {
 			q.put(c, q.command(c, usesHub...))
 		}
 	}
-	q.put(doesMerge, q.command(doesMerge, append([]string{lasts(kinds.Land + "me/one")}, usesHub...)...))
+	merges := []string{lasts(kinds.Land + "me/one"), wire.Push + " me/one", wire.Repo + " me/one", rights.Merge + " me/one"} // it names that one
+	q.put(doesMerge, q.command(doesMerge, append(slices.Clone(merges), usesHub...)...))
 	inHub := slices.Concat([]string{inIt + wire.Push, inIt + wire.Local, inIt + rights.Hub}, runs, usesHub)
-	q.put("merge from the folder in it", q.command("cd "+deep+"/ && "+doesMerge, append(inHub, lasts(kinds.Land+"me/one"))...))
+	q.put("merge from the folder in it", q.command("cd "+deep+"/ && "+doesMerge, append(slices.Clone(inHub), merges...)...))
 	q.put("push in the folder in it", q.command("git -C "+deep+"/gone push origin x", inHub...))
 }
 
@@ -767,7 +770,7 @@ func (q *quest) merging(session string, w work, folder, repo string) (level stri
 		list := a.rules(w)
 		f := rights.Around(list, folder)
 		switch {
-		case !mayMerge(list, w, folder, repo, wire.Asks):
+		case neverMerges(list, w, folder, repo) != nil || !mayMerge(list, w, folder, repo, wire.Asks):
 			return wire.No, false
 		case !a.hasAll(w) || a.mayPush(w) != wire.Yes || !rights.Free(f, w.Account) || !mayMerge(list, w, folder, repo, wire.Yes):
 			return wire.Asks, false
@@ -787,9 +790,6 @@ func (q *quest) merging(session string, w work, folder, repo string) (level stri
 }
 
 func (q *quest) merges() {
-	if q.rule.Write == wire.No {
-		return
-	}
 	put := func(act, folder, repo string, by ...string) {
 		switch level, land := q.merging("s", q.w, folder, repo); {
 		case level == wire.No:
@@ -844,7 +844,7 @@ func (q *quest) beside() {
 		level = wire.Yes
 	}
 	asks("from another folder: read", level, readNever, besideRead, []string{wire.Who})
-	if q.rule.Write != wire.No && q.about != "rights" {
+	if q.about != "rights" {
 		for _, r := range mergedIn {
 			level, _ := q.merging("y", y, q.folder, r)
 			asks("from another folder: merge in "+r, level, besideMerge, besideLand, slices.Concat(mergesBy(r), []string{lasts(kinds.Land + r)}, runs))

@@ -2381,6 +2381,14 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 				p.merges[r] = wire.No
 			}
 			p.merges[r] = Least(p.merges[r], Of(g, id).Push)
+			switch Least(Of(g, id).Write, wire.Yes) {
+			case wire.No:
+				p.merges[r] = wire.No
+			case wire.Asks:
+				if RuleOf(list, g, id, wire.Write) != nil {
+					p.merges[r] = Least(p.merges[r], wire.Asks)
+				}
+			}
 		}
 	}
 	return p

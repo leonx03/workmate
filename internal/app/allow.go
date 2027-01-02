@@ -478,7 +478,8 @@ func (a *App) looks(w work) func(string) bool {
 }
 
 // pushThere gives the right to push in the linked folders where a command
-// pushes or merges, if those are others than the one of the session. It is no
+// pushes or merges, if those are others than the one of the session, and for a
+// merge also in the copy of the repository that it names. It is no
 // where a command uses gh in one that stays away from GitHub, or leaves the one
 // repository that a folder is open for.
 func (a *App) pushThere(w work, act agent.Action) string {
@@ -503,16 +504,61 @@ func (a *App) pushThere(w work, act agent.Action) string {
 			real = g.Dir
 		}
 		for _, f := range rules.others(w, real) {
-			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Reach(f, w.Account, w.Real))); f.Local {
+			says := rights.Of(f, w.Account).Push
+			if g.Merge {
+				says = rights.MergeSays(rules.list, f, w.Account)
+			}
+			if level = rights.Least(level, rights.Least(says, rights.Reach(f, w.Account, w.Real))); f.Local {
 				level = wire.No
 			}
 		}
-		level = rights.Least(level, a.pushInCopy(w, rules, real))
-		if !g.Merge {
-			level = rights.Least(level, a.pushInClone(w, rules, real))
+		level = rights.Least(level, rights.Least(a.pushInCopy(w, rules, real), a.pushInClone(w, rules, real)))
+		for _, x := range mergedCopies(w, g) {
+			level = rights.Least(level, a.pushOfCopy(w, x))
 		}
 	}
 	return level
+}
+
+// mergedCopies gives the copies of a session that a merge is about by the name of the repository. If
+// it cannot be told which one it is, each counts.
+func mergedCopies(w work, g kinds.Landing) (out []repoCopy) {
+	for _, x := range w.Copies {
+		if g.Merge && (g.Vague || strings.EqualFold(g.Repo, x.Repo)) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// whyNoPush says why a command that pushes or merges is refused. For a merge it names the folder
+// whose rule that is.
+func (a *App) whyNoPush(w work, act agent.Action) string {
+	list := a.rules(w)
+	rules, says := rulerOf(list), []*wire.Folder{rights.Around(list, w.Folder)}
+	merges := false
+	for _, g := range kinds.Landings(act.Command, startOf(w, act)) {
+		if !g.Merge {
+			continue
+		}
+		merges = true
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
+			real = g.Dir
+		}
+		says = append(append(says, rules.others(w, real)...), a.cloneRules(w, rules, real)...)
+		for _, x := range mergedCopies(w, g) {
+			says = append(says, copyRules(list, x.Clone)...)
+		}
+	}
+	for _, f := range says {
+		if merges && f != nil {
+			if at := rights.NoMerge(list, f, w.Account); at != nil {
+				return whyNever + ", by the rule of " + at.Path
+			}
+		}
+	}
+	return whyNever
 }
 
 // ruledPush is what a folder says about pushing, where a command goes on by itself. It asks only
@@ -547,7 +593,16 @@ func (a *App) pushInCopy(w work, rules ruler, real string) string {
 // of it, by the rules that the tool for pushing has for a copy. They do not count for a session whose
 // own folder is that clone: there the tool goes by that folder alone.
 func (a *App) pushInClone(w work, rules ruler, real string) string {
-	level, places := wire.Yes, with([]string{real}, allNames(real)...)
+	level := wire.Yes
+	for _, f := range a.cloneRules(w, rules, real) {
+		level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+	}
+	return level
+}
+
+// cloneRules gives the folders with those rules.
+func (a *App) cloneRules(w work, rules ruler, real string) (out []*wire.Folder) {
+	places := with([]string{real}, allNames(real)...)
 	for _, t := range a.twins(w, rules, real) {
 		places = with(places, t.at)
 	}
@@ -558,12 +613,10 @@ func (a *App) pushInClone(w work, rules ruler, real string) string {
 			if under(clone, w.Folder) || !slices.ContainsFunc(places, func(p string) bool { return under(clone, p) }) {
 				continue
 			}
-			for _, f := range copyRules(rules.list, filepath.Join(rules.list[rules.of[i]].Path, name)) {
-				level = rights.Least(level, ruledPush(rules.list, f, w.Account))
-			}
+			out = append(out, copyRules(rules.list, filepath.Join(rules.list[rules.of[i]].Path, name))...)
 		}
 	}
-	return level
+	return out
 }
 
 // pushOfCopy is mayPushCopy for a command: what the tool for pushing does without a question is a yes.
@@ -901,7 +954,7 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 // allowed, or it names a linked folder where this account may not work.
 func (a *App) refused(w work, act agent.Action) string {
 	if a.mayPush(w) == wire.No && len(kinds.Landings(act.Command, startOf(w, act))) > 0 || a.pushThere(w, act) == wire.No {
-		return whyNever
+		return a.whyNoPush(w, act)
 	}
 	if a.mayPush(w) == wire.No && len(kinds.Changes(act.Command, startOf(w, act))) > 0 || a.changesThere(w, act) == wire.No {
 		return whyHubNo
