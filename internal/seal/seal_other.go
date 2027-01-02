@@ -3,6 +3,7 @@
 package seal
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -140,6 +141,20 @@ func write(f *os.File, key []byte) error {
 		err = e
 	}
 	return err
+}
+
+// In gives no error if the file has this key now, and ErrOther if it has another one. Else it gives
+// what OpenHere does.
+func (h *Here) In(file string) error {
+	now, err := OpenHere(file)
+	if err != nil {
+		return err
+	}
+	defer now.Forget()
+	if !bytes.Equal(now.key, h.key) {
+		return ErrOther
+	}
+	return nil
 }
 
 // Forget takes the key out of memory. After that this locks and opens nothing.
