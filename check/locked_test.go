@@ -39,7 +39,7 @@ func TestLockedLead(t *testing.T) {
 		}
 	}))
 	t.Cleanup(locks.Close)
-	c := exec.Command("node", "page.js", phone, "lock", locks.URL, "", folder)
+	c := exec.Command("node", ours("page.js"), phone, "lock", locks.URL, "", folder)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	said, err := c.CombinedOutput()
 	t.Logf("%s", said)

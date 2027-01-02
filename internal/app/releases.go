@@ -108,10 +108,10 @@ type releases struct {
 	stop  context.CancelFunc // of the look that goes on
 }
 
-func (r *releases) open() {
+func (r *releases) open(looks bool) {
 	_, noKey := ready.Keys()
 	_, noAddress := release.Address()
-	r.on = release.Looks && noKey == nil && noAddress == nil
+	r.on = looks && release.Looks && noKey == nil && noAddress == nil
 	r.times, r.address, r.build, r.write = usualReleases, release.Address, server.Build, store.WriteFile
 	r.now = func() time.Time { return time.Now().Round(0) }
 	r.run = func(ctx context.Context, program ready.File, args ...string) (string, error) {

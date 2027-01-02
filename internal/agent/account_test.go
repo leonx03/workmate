@@ -144,7 +144,7 @@ func lookedAt(how string) {
 		}
 		return
 	}
-	c := exec.Command(os.Args[0], "goes on")
+	c := exec.Command(thisProgram(), "goes on")
 	c.Stderr = os.Stdout // so that has the output of this one open too
 	said, err := c.StdoutPipe()
 	if err != nil || c.Start() != nil {

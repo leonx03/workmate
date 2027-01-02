@@ -119,7 +119,7 @@ func TestAlone(t *testing.T) {
 	w.model = fakeModel(t, w.folder)
 	page := func(args ...string) {
 		t.Helper()
-		c := exec.Command("node", append([]string{"alone.js"}, args...)...)
+		c := exec.Command("node", append([]string{ours("alone.js")}, args...)...)
 		c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 		out, err := c.CombinedOutput()
 		t.Logf("%s", bytes.TrimSpace(out))

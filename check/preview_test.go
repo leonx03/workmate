@@ -113,7 +113,7 @@ func TestPreview(t *testing.T) {
 	share("post.html", `<!doctype html><h1>Posts</h1><form method="post" action="/api/devices/x/approve"><input name="a"></form><script>document.forms[0].submit()</script>`)
 	share("home.html", `<!doctype html><h1>Home</h1><script>location='`+hs.URL+`/'</script>`)
 
-	c := exec.Command("node", "preview.js", hs.URL)
+	c := exec.Command("node", ours("preview.js"), hs.URL)
 	c.Stderr = os.Stderr
 	out, err := c.Output()
 	t.Logf("%s", out)

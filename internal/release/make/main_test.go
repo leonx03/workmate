@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -254,6 +257,88 @@ func TestTheNameInAProgram(t *testing.T) {
 	}
 	if err := run([]string{"holds", today}, io.Discard, noon); err == nil {
 		t.Error("no program at all is right")
+	}
+}
+
+// What a test gives to check/build.sh is never in what people get.
+func TestWhatPeopleGetIsFixed(t *testing.T) {
+	at, err := release.Address()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := trusted()
+	if err != nil && !errors.Is(err, release.ErrNoKey) {
+		t.Fatal(err)
+	}
+	ours := "MZ.."
+	for name, pub := range keys {
+		ours += name + ":" + base64.StdEncoding.EncodeToString(pub) + "\n"
+	}
+	another := "test:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	short := "text:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 24)) // no key
+	file := func(text string) string { return write(t, filepath.Join(t.TempDir(), "program"), []byte(text)) }
+	for _, x := range []struct {
+		what, app, update string
+		right             bool
+	}{
+		{"both are right", ours + at, ours, true},
+		{"something like a key", ours + at + short, ours + short, true},
+		{"the app looks nowhere", ours, ours, false},
+		{"the app looks elsewhere", ours + "https://example.com/release.signed", ours, false},
+		{"the app looks at a test too", ours + at + "http://127.0.0.1:4711/x/release.signed", ours, false},
+		{"the app trusts a key of a test", ours + at + another, ours, false},
+		{"workmate-update trusts a key of a test", ours + at, ours + another, false},
+		{"the app has the project of a test", ours + at + trialProject, ours, false},
+		{"workmate-update has the project of a test", ours + at, ours + trialProject, false},
+	} {
+		if err := run([]string{"fixed", file(x.app), file(x.update)}, io.Discard, noon); (err == nil) != x.right {
+			t.Errorf("%s: %v", x.what, err)
+		}
+	}
+	for name := range keys {
+		without := strings.ReplaceAll(ours, name+":", "x"+name+";")
+		if err := run([]string{"fixed", file(ours + at), file(without)}, io.Discard, noon); err == nil {
+			t.Errorf("workmate-update does not trust %s", name)
+		}
+	}
+	if err := run([]string{"fixed", file(ours + at)}, io.Discard, noon); err == nil {
+		t.Error("it did not ask for both programs")
+	}
+}
+
+// A program names the hash of each library in it, which looks like a key.
+func TestTheHashOfALibraryIsNoKey(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := trusted()
+	b := read(t, self)
+	info, err := buildinfo.ReadFile(self)
+	if err != nil || len(info.Deps) == 0 || !bytes.Contains(b, []byte(info.Deps[0].Sum)) {
+		t.Fatalf("this program names no library: %v", err)
+	}
+	if key := otherKey(self, b, keys); key != "" {
+		t.Errorf("%s counts as a key", key)
+	}
+	another := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	for _, name := range []string{"test", "h1"} { // whatever somebody calls it
+		if key := otherKey(self, append(slices.Clone(b), name+":"+another...), keys); key != another {
+			t.Errorf("the key %s of a test is not seen: %q", name, key)
+		}
+	}
+}
+
+// Only a test makes programs with another address and other keys, and it hands none on.
+func TestNoWorkflowMakesATrial(t *testing.T) {
+	all, err := filepath.Glob(filepath.Join(filepath.Dir(workflow), "*.yml"))
+	if err != nil || len(all) < 2 {
+		t.Fatal(all, err)
+	}
+	for _, file := range all {
+		if regexp.MustCompile(`build\.sh\s+\S+\s+trial`).Match(read(t, file)) {
+			t.Errorf("%s makes a build for a test", file)
+		}
 	}
 }
 

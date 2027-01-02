@@ -196,7 +196,7 @@ func TestDeskTurn(t *testing.T) {
 		t.Logf("✓ %s does ten steps after one yes, sees the screen, and does nothing in the next turn", c.account)
 	}
 
-	out, err := exec.Command("node", "desk.js", url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"slow","about":"fill in the name"}]}`).CombinedOutput()
+	out, err := exec.Command("node", ours("desk.js"), url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"slow","about":"fill in the name"}]}`).CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestDeskTurn(t *testing.T) {
 	}
 
 	before := pc.did()
-	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"name"},{"do":"key","keys":["enter"]},{"do":"type","text":"one\ntwo"}]}`, "card").CombinedOutput()
+	out, err = exec.Command("node", ours("desk.js"), url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"name"},{"do":"key","keys":["enter"]},{"do":"type","text":"one\ntwo"}]}`, "card").CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestDeskTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = pc.did()
-	out, err = exec.Command("node", "desk.js", url, last.id, "first: call: "+start+" then: call: use_desktop "+string(act), "wide").CombinedOutput()
+	out, err = exec.Command("node", ours("desk.js"), url, last.id, "first: call: "+start+" then: call: use_desktop "+string(act), "wide").CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
 		t.Fatal(err)

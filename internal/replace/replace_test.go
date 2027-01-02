@@ -1341,7 +1341,7 @@ func tries(dir string) {
 	json.Unmarshal(b, &button)
 	with := func(more string) []string { return append(slices.Clone(words), more) }
 	for name, words := range map[string][]string{"as it is": words, "cleared": words, "apart": with("-apart"), "as the part apart": words, "to put it ready": with("-ready"), "as the button": button} {
-		c := exec.Command(os.Args[0], words...)
+		c := exec.Command(thisProgram(), words...)
 		c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 			return strings.HasPrefix(e, triesTo) || name != "as it is" && strings.HasPrefix(e, "WORKMATE_AGENT")
 		})
@@ -1700,4 +1700,13 @@ func TestSomebodyChoosesOnThePage(t *testing.T) {
 		t.Errorf("%v\n%s", err, reads())
 	}
 	p.check("new", outcomeNew)
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }

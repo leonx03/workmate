@@ -836,7 +836,7 @@ func (k *keyWorld) page(part, console string, types ...string) bool {
 		cannot(k.t, "Playwright is not installed, so nobody looked at the page")
 		return false
 	}
-	c := exec.Command("node", "keychange.js", part, k.hs.URL, k.win.URL, console)
+	c := exec.Command("node", ours("keychange.js"), part, k.hs.URL, k.win.URL, console)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	c.Stdin = strings.NewReader(strings.Join(types, "\n") + "\n") // others can see arguments
 	out, err := c.Output()

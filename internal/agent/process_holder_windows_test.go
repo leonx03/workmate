@@ -229,7 +229,7 @@ func TestEachProcessInTheHolder(t *testing.T) {
 }
 
 func limitInTheHolder(t *testing.T) {
-	c := exec.Command(os.Args[0], "-test.run", "^TestWindowsHoldsTheLimit$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestWindowsHoldsTheLimit$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_GREEDY=1")
 	p := made(c)
 	getsLittle(t, p.(*housed).own)
@@ -258,7 +258,7 @@ func limitInTheHolder(t *testing.T) {
 // The holder keeps only a few megabytes of what was not handled. So much more only comes
 // through if it hears of each line that it was.
 func saysMuch(t *testing.T) {
-	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=much")
 	p := made(c)
 	if err := p.start(); err != nil {
@@ -560,7 +560,7 @@ func hangs(t *testing.T, pid uint32) {
 func TestAMessageThatNobodyIsSureOf(t *testing.T) {
 	x := withHolder(t, &Host{Mark: "test"})
 	x.getHolder()
-	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=sips")
 	p, ok := x.inHolder(c)
 	if !ok {

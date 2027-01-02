@@ -25,7 +25,7 @@ import (
 //	parent  it starts another one that says so and stays, and stays too
 func started(t *testing.T, how string) (process, *bufio.Reader) {
 	t.Helper()
-	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS="+how)
 	p := made(c)
 	if err := p.start(); err != nil {
@@ -70,7 +70,7 @@ func playProcess(how string) {
 		}
 		os.Exit(0)
 	case "parent":
-		c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+		c := exec.Command(thisProgram(), "-test.run", "^TestAProcess$")
 		c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=child")
 		c.Stdout = os.Stdout
 		c.Start()

@@ -30,7 +30,8 @@ import (
 // tests reads that; in the program that people get no such way is there.
 const (
 	testKey   = "WORKMATE_TEST_RELEASE_KEY"
-	testTimes = "WORKMATE_TEST_TIMES" // the time of the commit of each stand-in, by its role
+	testOwn   = "WORKMATE_TEST_OWN_KEY" // a second key, for a build that trusts both
+	testTimes = "WORKMATE_TEST_TIMES"   // the time of the commit of each stand-in, by its role
 )
 
 var (
@@ -57,7 +58,13 @@ func trustsTheTest() {
 	if err != nil {
 		panic(err)
 	}
-	ready.Keys = func() (release.Keys, error) { return release.Keys{"test": pub}, nil }
+	keys := release.Keys{"test": pub}
+	if more := os.Getenv(testOwn); more != "" {
+		if keys["own"], err = hex.DecodeString(more); err != nil {
+			panic(err)
+		}
+	}
+	ready.Keys = func() (release.Keys, error) { return keys, nil }
 	built = func(path string) (*debug.BuildInfo, error) {
 		var times map[string]string
 		json.Unmarshal([]byte(os.Getenv(testTimes)), &times)
@@ -135,9 +142,11 @@ func (d *draft) file(use string) *release.File {
 }
 
 // signs gives the path of release.signed.
-func (d *draft) signs() string {
+func (d *draft) signs() string { return d.signsWith("test", signer) }
+
+func (d *draft) signsWith(name string, key ed25519.PrivateKey) string {
 	d.t.Helper()
-	b, err := release.Sign(d.list, "test", signer)
+	b, err := release.Sign(d.list, name, key)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -272,6 +281,46 @@ func TestAReleaseThatIsRefused(t *testing.T) {
 	if roleOf(p.app) != was || p.has("replace.json") != "" {
 		t.Error("something was replaced")
 	}
+}
+
+// A build that trusts only the first key takes nothing of the second one. One that trusts both,
+// as the release in between does, puts it ready and replaces the app with it.
+func TestAReleaseOfASecondKey(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	pub, own, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	between := p.small("2026.12.27", dayOf.Add(-time.Hour)).signs()
+	list := newDraft(t, filepath.Join(p.dir, "a second key"), "2026.12.28", dayOf, programOf(t, "new"), programOf(t, "updater")).signsWith("own", own)
+	p.takes(exitDone, "Workmate 2026.12.27 is ready", between)
+	id := p.offer().ID
+	p.takes(exitCannot, "not signed", list)
+	if p.offer().ID != id || p.seen() != 2026122701 {
+		t.Errorf("what was ready is gone, or the refused one counts: seen %d", p.seen())
+	}
+
+	trusts := testOwn + "=" + hex.EncodeToString(pub)
+	if b, err := p.command([]string{trusts}, "-ready", "-release", list, "-app", p.app).CombinedOutput(); err != nil || !strings.Contains(string(b), "Workmate 2026.12.28 is ready") {
+		t.Fatalf("%v: %s", err, b)
+	}
+	var x ready.Offer // this process trusts only the first key, so Read would refuse it
+	if err := json.Unmarshal([]byte(p.has("offer.json")), &x); err != nil {
+		t.Fatal(err)
+	}
+	// The program that presses starts trusts only the first key.
+	if out := p.presses(exitCannot, x.ID); !strings.Contains(out, "not signed") || roleOf(p.app) != "old" || p.has("replace.json") != "" {
+		t.Fatalf("a build that does not trust the key went on: %s", out)
+	}
+	c := exec.Command(x.Program.Path, "-go", x.ID, "-settings", p.set, "-apart")
+	c.Env = p.env(trusts)
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	p.ends(outcomeNew)
+	p.check("new", outcomeNew)
 }
 
 // The highest number that was proved may come again, and a lower one never.

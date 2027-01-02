@@ -23,7 +23,7 @@ func TestGoInAContainerLeavesNothing(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	run := func(what string) *exec.Cmd {
-		c := exec.Command("sh", "go.sh", what)
+		c := exec.Command("sh", ours("go.sh"), what)
 		c.Env = append(os.Environ(), "TMPDIR="+tmp)
 		return c
 	}

@@ -6,20 +6,26 @@
 //	prove ...          whether a signed list and the files beside it are right
 //	name NAME          whether that is the name of a release
 //	holds NAME FILE... whether these programs know that they are that release
+//	fixed APP UPDATE   whether these look only at GitHub, and trust only the keys of this version
 //
 // It signs nothing and sends nothing. The titles of pull requests are text of others:
 // they only go into files, and never to its output, which GitHub reads.
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"debug/buildinfo"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,6 +91,8 @@ func run(args []string, out io.Writer, now time.Time) error {
 			}
 		}
 		return nil
+	case what == "fixed" && len(args) == 2:
+		return fixed(args[0], args[1])
 	}
 	return fmt.Errorf("%q is not something to make", args)
 }
@@ -439,4 +447,73 @@ func holds(name, file string) error {
 		return nil
 	}
 	return fmt.Errorf("%s has to be the release %q, and has %q in it", file, name, found)
+}
+
+var (
+	keyInside   = regexp.MustCompile(`:([A-Za-z0-9+/]{43}=)`)
+	localInside = regexp.MustCompile(`http://127\.0\.0\.1:\d+/[A-Za-z0-9/._-]*release\.signed`)
+)
+
+// trialProject is the project in Docker of a program that check/build.sh built for a test.
+const trialProject = "workmate-install"
+
+// otherKey gives a key in a program that is not one of ours. Go writes the hash of each
+// library in it too, in the same form, and says itself which those are.
+func otherKey(file string, b []byte, keys release.Keys) string {
+	var libraries []string
+	if info, err := buildinfo.ReadFile(file); err == nil {
+		for _, m := range append(info.Deps, &info.Main) {
+			for ; m != nil; m = m.Replace {
+				libraries = append(libraries, m.Sum)
+			}
+		}
+	}
+	for _, m := range keyInside.FindAllSubmatch(b, -1) {
+		key := string(m[1])
+		pub, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || slices.Contains(libraries, "h1:"+key) {
+			continue
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(keys)), func(k ed25519.PublicKey) bool { return bytes.Equal(k, pub) }) {
+			return key
+		}
+	}
+	return ""
+}
+
+// fixed looks in the app and the workmate-update that people get. A test builds both with
+// another address and other keys, and nothing of that may ever get to people.
+func fixed(app, update string) error {
+	at, err := release.Address()
+	if err != nil {
+		return err
+	}
+	keys, err := trusted()
+	if err != nil && !errors.Is(err, release.ErrNoKey) {
+		return err
+	}
+	for _, file := range []string{app, update} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		for name, pub := range keys {
+			if one := name + ":" + base64.StdEncoding.EncodeToString(pub); !bytes.Contains(b, []byte(one)) {
+				return fmt.Errorf("%s does not trust the key %s", file, one)
+			}
+		}
+		if key := otherKey(file, b, keys); key != "" {
+			return fmt.Errorf("%s has the key %s in it, which is not in internal/release/keys.go", file, key)
+		}
+		if m := localInside.Find(b); m != nil {
+			return fmt.Errorf("%s looks for releases at %s", file, m)
+		}
+		if bytes.Contains(b, []byte(trialProject)) {
+			return fmt.Errorf("%s is built for a test: it has %s in it", file, trialProject)
+		}
+		if file == app && !bytes.Contains(b, []byte(at)) { // the other one never looks
+			return fmt.Errorf("%s does not look for releases at %s", file, at)
+		}
+	}
+	return nil
 }

@@ -24,7 +24,7 @@ import (
 )
 
 // Looks says whether the app looks for releases by itself.
-const Looks = false
+const Looks = true
 
 // Repo is the only repository whose releases count.
 const Repo = "leonx03/workmate"

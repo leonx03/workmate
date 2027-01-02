@@ -48,7 +48,7 @@ func (x *held) there(what string, want bool) {
 
 // hasProgram gives the agent a group, so that it can be let go. Nothing runs in it.
 func (x *held) hasProgram() {
-	c := exec.Command(os.Args[0], "-test.run", "^$")
+	c := exec.Command(thisProgram(), "-test.run", "^$")
 	x.r.group, x.r.gone = newGroup(c, ""), make(chan struct{})
 	if err := c.Start(); err != nil {
 		x.t.Fatal(err)
@@ -467,7 +467,7 @@ func TestWhatACommandLeftKeepsItsAgent(t *testing.T) {
 		os.Exit(0)
 	}
 	x.h.Looks = time.Nanosecond
-	c := exec.Command(os.Args[0], "-test.run", "^TestWhatACommandLeftKeepsItsAgent$")
+	c := exec.Command(thisProgram(), "-test.run", "^TestWhatACommandLeftKeepsItsAgent$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_SERVES=1")
 	in, _ := c.StdinPipe()
 	x.r.group = newGroup(c, "")

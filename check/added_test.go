@@ -29,7 +29,7 @@ func TestAddedFiles(t *testing.T) {
 		t.Skip("Playwright is not installed")
 	}
 	folder, phone, window := small(t, server.NobodyTimes{})
-	c := exec.Command("node", "added.js", phone, window)
+	c := exec.Command("node", ours("added.js"), phone, window)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	said, err := c.CombinedOutput()
 	t.Logf("%s", said)

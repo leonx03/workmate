@@ -131,7 +131,7 @@ func TestOnlyTheEndOfAProblemIsKept(t *testing.T) {
 		os.Stderr.WriteString("this is why\n\n")
 		os.Exit(3)
 	}
-	c := exec.Command(os.Args[0], "-test.run=^TestOnlyTheEndOfAProblemIsKept$")
+	c := exec.Command(thisProgram(), "-test.run=^TestOnlyTheEndOfAProblemIsKept$")
 	c.Env = append(os.Environ(), floods+"=1")
 	var from, to runtime.MemStats
 	runtime.ReadMemStats(&from)
@@ -144,4 +144,13 @@ func TestOnlyTheEndOfAProblemIsKept(t *testing.T) {
 	if !errors.As(err, &bad) || bad.ExitCode() != 3 || !strings.HasPrefix(err.Error(), "… ") || !strings.HasSuffix(err.Error(), "abcde\nthis is why (exit status 3)") || len(err.Error()) != len("… ")+1500+len(" (exit status 3)") {
 		t.Errorf("it says %d characters: %.80q", len(err.Error()), err)
 	}
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }

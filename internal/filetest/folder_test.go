@@ -231,7 +231,7 @@ func TestWhatCanOnlyBeReadGoesToo(t *testing.T) {
 
 func TestAFolderInUseStaysUntilItsRunIsBrokenOff(t *testing.T) {
 	in := t.TempDir()
-	c := exec.Command(os.Args[0])
+	c := exec.Command(thisProgram())
 	c.Env = append(os.Environ(), holdsFolder+"="+in)
 	said, err := c.StdoutPipe()
 	if err != nil {
@@ -336,4 +336,13 @@ func TestWhatCannotGoFailsNothing(t *testing.T) {
 		t.Error("the next run does not take it away")
 	}
 	sweep(filepath.Join(in, "nothing"), time.Now())
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }

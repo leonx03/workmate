@@ -2048,7 +2048,7 @@ func TestTheFirstLookHoldsWhenTheStackMoves(t *testing.T) {
 		return
 	}
 	for depth := 0; depth < 600; depth += 3 { // it went wrong at a few depths in a row
-		c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstLookHoldsWhenTheStackMoves$")
+		c := exec.Command(thisProgram(), "-test.run", "^TestTheFirstLookHoldsWhenTheStackMoves$")
 		c.Env = append(os.Environ(), "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Errorf("at depth %d: %v\n%s", depth, err, out)
@@ -2065,4 +2065,13 @@ func atDepth(n int, f func()) byte {
 	}
 	pad[n%64] = byte(n)
 	return atDepth(n-1, f) + pad[(n+1)%64]
+}
+
+// thisProgram is its full path. os.Args[0] is only what somebody typed.
+func thisProgram() string {
+	path, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return path
 }
