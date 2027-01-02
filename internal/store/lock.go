@@ -54,6 +54,12 @@ func LockFile(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
+	return LockOpen(f)
+}
+
+// LockOpen does so with a file that is open to write. It closes that with unlock, or at once if
+// it cannot have it.
+func LockOpen(f *os.File) (unlock func(), err error) {
 	if err := lockFile(f); err != nil {
 		f.Close()
 		return nil, err

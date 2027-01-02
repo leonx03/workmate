@@ -10,12 +10,14 @@ import (
 
 // Own runs the tests of a package with a folder for temporary files of their own, takes
 // that away afterwards, and gives the exit code. It is not 0 if a test left its folder
-// behind, or if something still holds a file in it.
+// behind, or if something still holds a file in it. What an earlier run left behind never counts;
+// see Folder.
 //
 // Go fails a test whose folder cannot go. It does not see that a program which the test
 // started, and did not end, makes the folder once more after that.
 func Own(run func() int) int {
-	dir, err := os.MkdirTemp("", "t")
+	sweep(os.TempDir(), time.Now())
+	dir, release, err := fresh(os.TempDir())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -30,6 +32,7 @@ func Own(run func() int) int {
 		}()
 	}
 	code := run()
+	release()
 	for _, problem := range left(dir, patience) {
 		fmt.Fprintln(os.Stderr, "FAIL:", problem)
 		code = max(code, 1)
@@ -52,8 +55,8 @@ func left(dir string, wait time.Duration) (problems []string) {
 		})
 		problems = append(problems, fmt.Sprintf("a test left its folder behind, with %d MB: %s. Something that it started still ran after its end", size>>20, filepath.Base(x)))
 	}
-	err := os.RemoveAll(dir)
-	for end := time.Now().Add(wait); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
+	err := remove(dir)
+	for end := time.Now().Add(wait); err != nil && time.Now().Before(end); err = remove(dir) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if err != nil {
