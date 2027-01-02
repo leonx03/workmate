@@ -2,20 +2,28 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	speak "github.com/leonx03/workmate/internal/keeper/talk"
+	laiddown "github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/seal"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -779,5 +787,219 @@ func TestTheWindowHasTheDrivesWithoutAServer(t *testing.T) {
 	settled(t, a)
 	if got, is := status(); is {
 		t.Errorf("with a server it has %+v", got)
+	}
+}
+
+// ---- Who waits for the drive holds up no vault, no key change and no model ----
+
+// A vault opens while a session waits for the drive. If there is room before the vault is free, the
+// session waits for that as each other one.
+func TestAVaultOpensWhileASessionWaitsForTheDrive(t *testing.T) {
+	f := newFullTest(t, 9)
+	free := func() {}
+	opens, closes := func() error {
+		lets, err := f.aside(t.Context())
+		if err == nil {
+			free = lets
+		}
+		return err
+	}, func() { free() }
+	for _, s := range []string{"kid00000", "kid00001"} { // the second one with a real vault, where there are those
+		f.room(9)
+		f.gets(s, "1", "hello", byAnother)
+		f.gets(s, "2", "hello", byAnother) // also behind the first
+		f.waits(s)
+		if got := f.preparing(); !slices.Equal(got, []string{s}) {
+			t.Fatalf("at work are %q", got) // for all else it is
+		}
+		if err := opens(); err != nil {
+			t.Fatalf("%s holds up a vault: %v", s, err)
+		}
+		f.room(12)
+		f.until(s+" has room", func() bool { _, ends := f.steps(s, waitsForDrive); return len(ends) == 1 })
+		f.until(s+" waits for the vault", func() bool { began, _ := f.steps(s, gateWaits); return began == 1 })
+		f.untouched(s)
+		closes()
+		f.until(s+" answers both", func() bool { return f.turns(s) == 2 })
+		if !seal.Can {
+			return
+		}
+		if s == "kid00000" {
+			dir := withVaults(t, f.App)
+			wait, added := filepath.Join(dir, "wait"), make(chan string, 1)
+			ok(t, os.WriteFile(wait, nil, 0o600))
+			opens = func() error {
+				go func() { _, text := addVault(f.App, goodToken, vaultWord); added <- text }()
+				eventually(t, "the vault is tried", func() bool {
+					v := f.Config().Vaults
+					return len(added) > 0 || len(v) == 1 && v[0].Note != nil
+				})
+				if len(added) > 0 {
+					return errors.New(<-added)
+				}
+				return nil
+			}
+			closes = func() {
+				os.Remove(wait)
+				if text := <-added; text != "" {
+					t.Error(text)
+				}
+			}
+		}
+	}
+}
+
+// goesDirect is a session that goes from the wait for the drive on to where it starts something
+// directly, and stays there until end.
+func goesDirect(a *App, session string, account agent.Account, end <-chan struct{}) (began *atomic.Bool) {
+	began = &atomic.Bool{}
+	a.works.inOrder(session, func() {
+		ctx := context.Background()
+		a.update.enter(ctx, session)
+		defer a.update.leave(session)
+		if _, err := a.waitForDrive(ctx, wire.Command{Session: session, Parent: true}, account); err != nil {
+			return
+		}
+		if a.passGate(ctx, session, false) == nil {
+			began.Store(true)
+			<-end
+		}
+	})
+	return began
+}
+
+// driveHas sets how full the one drive is, as a look would find it.
+func driveHas(a *App, level string) {
+	a.drives.mu.Lock()
+	defer a.drives.mu.Unlock()
+	a.drives.looked, a.drives.now = true, []wire.Drive{{Name: "C:", Level: level}}
+}
+
+func TestAKeyChangesWhileASessionWaitsForTheDrive(t *testing.T) {
+	times := quickKeys
+	times.Near = usualKeyTimes.Near
+	k := newKeyTest(t, true, times)
+	driveHas(k.a, wire.AlmostFull)
+	end := make(chan struct{})
+	began := goesDirect(k.a, "kid", agent.Account{}, end)
+	eventually(t, "it waits for the drive", func() bool { return slices.Equal(k.a.preparing(), []string{"kid"}) && len(k.a.onTheWay()) == 0 })
+	k.plays(plays{speak.Change: {{aboutAt(1), stepAt(2), asksAt(2, laiddown.WhichKey, speak.WhichKey, oldKey)}}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting()) // the yes
+	k.until(wire.KeyWaits)
+	driveHas(k.a, "")
+	eventually(t, "there is room", func() bool { return slices.Equal(k.a.onTheWay(), []string{"kid"}) })
+	time.Sleep(300 * time.Millisecond)
+	if began.Load() {
+		t.Error("it works directly beside the keeper")
+	}
+	k.counts()
+	k.later.Add(int64(times.Near)) // for its question the keeper waited long enough, and goes
+	eventually(t, "it begins", began.Load)
+	close(end)
+	k.a.works.pending.Wait()
+}
+
+// A vault opens, and a model goes off, at the very moment that a session ends its wait. Who holds
+// them back either sees it or is before it. Never do both go on.
+func TestTheEndOfTheWaitForTheDriveHasNoGap(t *testing.T) {
+	a, _ := newApp(t)
+	was := roomEvery
+	roomEvery = 0 // a sleep on Windows is far too long to hit that moment
+	t.Cleanup(func() { roomEvery = was })
+	model := agent.Account{ID: "o", Start: "start.cmd"}
+	opened, off := 0, 0
+	for i := range 600 {
+		a.drives.mu.Lock()
+		a.drives.looked = false // it waits for the first look: that writes no step, which takes longer than all the rest
+		a.drives.mu.Unlock()
+		a.runs.set(model.ID, wire.RunsOn, "")
+		end := make(chan struct{})
+		began := goesDirect(a, "kid", model, end)
+		for len(a.works.restingNow()) == 0 {
+			runtime.Gosched()
+		}
+		room := make(chan struct{})
+		go func() {
+			defer close(room)
+			driveHas(a, "")
+		}()
+		for from, long := time.Now(), time.Duration(i/2%50)*4*time.Microsecond; time.Since(from) < long; {
+			runtime.Gosched()
+		}
+		if i%2 == 0 {
+			if free, err := a.aside(t.Context()); err == nil {
+				opened++
+				<-room
+				time.Sleep(200 * time.Microsecond)
+				if began.Load() {
+					t.Fatalf("round %d: it works directly beside the vault", i)
+				}
+				free()
+			}
+			<-room
+			eventually(t, "it begins", began.Load)
+		} else {
+			a.runs.using.Lock() // as stopModel does
+			stops := len(a.onTheWay()) == 0
+			if stops {
+				a.runs.set(model.ID, wire.RunsOff, "")
+				off++
+			}
+			a.runs.using.Unlock()
+			<-room
+			eventually(t, "it begins or is refused", func() bool { return began.Load() || len(a.preparing()) == 0 })
+			if began.Load() == stops {
+				t.Fatalf("round %d: the model stops: %v, and the session begins: %v", i, stops, began.Load())
+			}
+		}
+		close(end)
+		a.works.pending.Wait()
+	}
+	t.Logf("of 300 rounds each a vault opened in %d, and a model went off in %d", opened, off)
+}
+
+func (w *works) restingNow() (list []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Collect(maps.Keys(w.rests))
+}
+
+// The server of a model that a private thread started goes off at the end of that thread, also while
+// a session waits for the drive. That session then hears what each message to a model that is off does.
+func TestAModelGoesOffWhileASessionWaitsForTheDrive(t *testing.T) {
+	p := readyForPrivate(t)
+	self, err := os.Executable()
+	ok(t, err)
+	c := exec.Command(self)
+	c.Env = append(os.Environ(), "WORKMATE_TEST_SERVER=0")
+	alone(c) // as Workmate starts it, or it cannot end it
+	ok(t, c.Start())
+	go c.Wait()
+	t.Cleanup(func() { c.Process.Kill() })
+	ok(t, p.runs.keep("o", proc{PID: c.Process.Pid, Born: born(c.Process.Pid)}))
+	p.runs.set("o", wire.RunsOn, "")
+
+	heard := func() (list []string) {
+		for _, ev := range p.events("kid") {
+			list = append(list, ev.Kind+" "+ev.Text+ev.Why)
+		}
+		return list
+	}
+	thread := p.starts()
+	driveHas(p.App, wire.AlmostFull)
+	p.do(t.Context(), wire.Command{Type: wire.User, Session: "kid", ID: "1", Folder: p.cfg.Folders[0].Path, Account: "o", Place: wire.Direct, Text: "hello", Parent: true})
+	p.until("it waits for the drive", func() bool { return len(p.works.restingNow()) == 1 })
+	if t.Failed() {
+		t.Fatalf("it heard %q", heard())
+	}
+	ok(t, p.DropPrivate(t.Context(), thread.ID))
+	if p.clears("the thread ended"); p.runs.ours("o") {
+		t.Error("the server stays on for a session that waits")
+	}
+	driveHas(p.App, "")
+	p.works.pending.Wait()
+	if p.opt.Agent.Has("kid", "o") || !slices.ContainsFunc(p.events("kid"), func(ev wire.Event) bool { return strings.Contains(ev.Text, "the model is off") }) {
+		t.Errorf("it heard %q", heard())
 	}
 }

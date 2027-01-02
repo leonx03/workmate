@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -158,8 +159,9 @@ func (a *App) lookDrives() []wire.Drive {
 
 // waitForDrive lets a new session that another session started wait while a drive here is almost
 // full: it starts while nobody looks. It comes before the line for memory, so it holds up nobody
-// there. waited reports that time went by. It fails only if a person or the end of the app stops it.
-func (a *App) waitForDrive(ctx context.Context, c wire.Command) (waited bool, err error) {
+// there, and no vault, key change or model of a private thread: see onTheWay. waited reports that
+// time went by. It fails if a person or the end of the app stops it, or if its model went off.
+func (a *App) waitForDrive(ctx context.Context, c wire.Command, account agent.Account) (waited bool, err error) {
 	if !c.Parent || a.hasBegun(c) {
 		return false, nil
 	}
@@ -167,12 +169,22 @@ func (a *App) waitForDrive(ctx context.Context, c wire.Command) (waited bool, er
 		why, looked := a.almostFull()
 		return why, looked && why == ""
 	}
-	if _, ok := look(); ok {
-		return false, nil
+	if _, ok := look(); !ok {
+		waited = true
+		a.works.resting(c.Session, true)
+		a.update.leave(c.Session)
+		err = a.waitUntil(ctx, c.Session, "wait for room on the drive", look)
+		a.update.enter(ctx, c.Session)
 	}
-	a.update.leave(c.Session)
-	defer a.update.enter(ctx, c.Session)
-	return true, a.waitUntil(ctx, c.Session, "wait for room on the drive", look)
+	// Its model can be off by now, also if only an earlier message of this session waited. With this
+	// lock none goes off between that look and the moment that the session counts again.
+	a.runs.using.RLock()
+	defer a.runs.using.RUnlock()
+	a.works.resting(c.Session, false)
+	if err == nil {
+		err = a.answers(account)
+	}
+	return waited, err
 }
 
 // hasBegun reports whether a session has its copy, or a conversation. One in a folder without git

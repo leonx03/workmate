@@ -124,6 +124,7 @@ type works struct {
 	bring   map[string]bool          // of those, the ones whose commits still have to leave the sandbox
 	making  map[string]bool          // tools that make a pull request
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
+	rests   map[string]bool          // of those sessions, the ones that only wait for room on a drive; see App.onTheWay
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending underway
@@ -319,6 +320,27 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// onTheWay is preparing without the sessions that only wait for room on a drive. That can take
+// days, and until it ends nothing of them is here. Who goes by this keeps them from beginning
+// first, and looks after that: a session is in here again before it looks whether it may go on.
+func (a *App) onTheWay() []string {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	return slices.DeleteFunc(slices.Collect(maps.Keys(a.works.last)), func(id string) bool { return a.works.rests[id] })
+}
+
+// resting notes that a session only waits for room on a drive, or that this is over.
+func (w *works) resting(session string, on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.rests == nil {
+		w.rests = map[string]bool{}
+	}
+	if w.rests[session] = on; !on {
+		delete(w.rests, session)
+	}
+}
+
 // working lists the sessions that would notice it if they were stopped now,
 // each once and always in the same order.
 func (a *App) working() []string {
@@ -475,9 +497,12 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			return
 		}
 		if woke == nil { // first, so that all below is looked at after it
-			waited, err := a.waitForDrive(ctx, c)
-			if err != nil {
+			waited, err := a.waitForDrive(ctx, c, job.Account)
+			if err != nil && ctx.Err() != nil {
 				halted()
+				return
+			} else if err != nil {
+				refuse(err.Error())
 				return
 			}
 			later = later || waited

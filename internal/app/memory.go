@@ -111,8 +111,8 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 	})
 }
 
-// waitUntil waits until look says that the agent of a session can start. Each second it looks
-// again, and why it waits shows in the conversation as a step with this text. Who calls it left the
+// waitUntil waits until look says that the agent of a session can start. It looks again each
+// roomEvery, and why it waits shows in the conversation as a step with this text. Who calls it left the
 // update, so that does not wait for it, and enters again after it.
 func (a *App) waitUntil(ctx context.Context, session, text string, look func() (why string, ok bool)) error {
 	told := ""
@@ -147,9 +147,12 @@ func (a *App) waitUntil(ctx context.Context, session, text string, look func() (
 			told = store.NewID()
 			say(wire.Event{Kind: wire.Tool, Tool: wire.Self, Text: text, Detail: why + " The agent starts by itself once there is room. Stop takes the message back."})
 		}
-		pause(ctx, time.Second)
+		pause(ctx, roomEvery)
 	}
 }
+
+// roomEvery is how often a session that waits for room looks again.
+var roomEvery = time.Second
 
 const othersFirst = "Other sessions wait for memory too, and were first."
 

@@ -813,7 +813,7 @@ func (a *App) stopModel(ctx context.Context, account string) (sure bool) {
 		a.runs.using.Unlock()
 		a.runs.private(account, false) // it is of that session now
 		return true
-	} else if len(a.preparing()) > 0 || slices.ContainsFunc(all, a.threads.uses) {
+	} else if len(a.onTheWay()) > 0 || slices.ContainsFunc(all, a.threads.uses) {
 		a.runs.using.Unlock()
 		return false
 	}
