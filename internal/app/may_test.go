@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -791,6 +792,7 @@ func TestNobodyAnsweredIsToldToACommand(t *testing.T) {
 	}
 	m.cfg.Folders[0].Path = project(t, "me/shop", home, "work")
 	m.cfg.Folders[0].Who = map[string]wire.Rule{"default": {Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}}
+	m.cfg.Folders[0].Always = map[string][]string{m.cfg.Accounts[0].ID: {kinds.Search}} // that says nothing about a site
 	m.say(t.Context(), "s", "think")
 	m.until("it is at work", func() bool { return m.opt.Agent.Working("s") })
 	seen := 0

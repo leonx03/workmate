@@ -240,7 +240,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 // nobody answered, why says that.
 func (a *App) mayReach(session, host string) (ok bool, why string) {
 	reach := []string{kinds.Reach + host}
-	level := a.decide(session, agent.Action{What: wire.Net})
+	level := a.decide(session, agent.Action{What: wire.Net, Host: host})
 	if w := a.works.get(session); level == wire.Asks && (a.granted(w, reach) || slices.Contains(w.Hosts, host)) {
 		return true, ""
 	}
