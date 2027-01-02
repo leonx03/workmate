@@ -45,46 +45,109 @@ func OpenHere(file string) (*Here, error) {
 	if own, ok := st.Sys().(*syscall.Stat_t); !ok || !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 || int(own.Uid) != os.Geteuid() {
 		return nil, ErrShown
 	}
-	key, err := io.ReadAll(io.LimitReader(f, chacha20poly1305.KeySize+1))
-	if err != nil {
+	key := make([]byte, chacha20poly1305.KeySize+1)
+	n, err := io.ReadFull(f, key)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		clear(key)
 		return nil, unnamed(err)
-	} else if len(key) != chacha20poly1305.KeySize {
+	} else if n != chacha20poly1305.KeySize {
+		clear(key)
 		return nil, ErrOther
 	}
-	return &Here{key}, nil
+	return &Here{key[:n]}, nil
 }
 
-// NewHere makes the file, whole or not at all, and never over one that is there. The caller
-// syncs its folder before anything counts on it.
+// link gives a file one more name, and refuses a name that is there. A test puts a disk without
+// links in its place.
+var link = os.Link
+
+// NewHere makes the file, and never over one that is there: then it gives ErrOther, also if
+// somebody else made that one at the same moment. It is whole from the moment that it is there. Only
+// on a disk without links can a crash leave a part of it. The caller syncs its folder before
+// anything counts on it.
 func NewHere(file string) (*Here, error) {
-	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+	h, temp, err := fresh(filepath.Dir(file))
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(temp)
+	if err = link(temp, file); err != nil && !errors.Is(err, os.ErrExist) {
+		err = put(file, h.key)
+	}
+	if err == nil {
+		return h, nil
+	}
+	h.Forget()
+	if errors.Is(err, os.ErrExist) {
 		return nil, ErrOther
 	}
-	f, err := os.CreateTemp(filepath.Dir(file), ".new-*") // for this user only
+	return nil, unnamed(err)
+}
+
+// RenewHere puts a new file in the place of a damaged one, in one step. What the old one locked
+// never opens again. So the caller knows that nobody needs that, and that nobody else is at it.
+func RenewHere(file string) (*Here, error) {
+	h, temp, err := fresh(filepath.Dir(file))
 	if err != nil {
+		return nil, err
+	}
+	if err := os.Rename(temp, file); err != nil {
+		os.Remove(temp)
+		h.Forget()
 		return nil, unnamed(err)
 	}
-	defer os.Remove(f.Name())
+	return h, nil
+}
+
+// fresh makes a file with a new key under a name that nobody looks for.
+func fresh(dir string) (h *Here, temp string, err error) {
+	f, err := os.CreateTemp(dir, ".new-*") // for this user only
+	if err != nil {
+		return nil, "", unnamed(err)
+	}
 	key := make([]byte, chacha20poly1305.KeySize)
+	defer clear(key)
 	rand.Read(key)
-	_, err = f.Write(key)
+	if err = write(f, key); err == nil {
+		h, err = OpenHere(f.Name()) // some disks show each file to everybody, whatever was asked
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return nil, "", unnamed(err)
+	}
+	return h, f.Name(), nil
+}
+
+// put makes the file under its own name, on a disk without links.
+func put(file string, key []byte) error {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = write(f, key); err != nil {
+		os.Remove(file)
+	}
+	return err
+}
+
+// write syncs and closes too.
+func write(f *os.File, key []byte) error {
+	_, err := f.Write(key)
 	if err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {
 		err = e
 	}
-	if err == nil {
-		err = os.Rename(f.Name(), file)
+	return err
+}
+
+// Forget takes the key out of memory. After that this locks and opens nothing.
+func (h *Here) Forget() {
+	if h != nil {
+		clear(h.key)
+		h.key = nil
 	}
-	if err != nil {
-		return nil, unnamed(err)
-	}
-	h, err := OpenHere(file) // some disks show each file to everybody, whatever was asked
-	if err != nil {
-		os.Remove(file)
-	}
-	return h, err
 }
 
 // Lock gives what may be on disk.

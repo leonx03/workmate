@@ -48,9 +48,13 @@ func through(in []byte, do func(from, to *windows.DataBlob) error) ([]byte, erro
 // without a file.
 type Here struct{}
 
-// OpenHere and NewHere do the same here. Elsewhere there is a file.
-func OpenHere(string) (*Here, error) { return &Here{}, nil }
-func NewHere(string) (*Here, error)  { return &Here{}, nil }
+// OpenHere, NewHere and RenewHere do the same here. Elsewhere there is a file.
+func OpenHere(string) (*Here, error)  { return &Here{}, nil }
+func NewHere(string) (*Here, error)   { return &Here{}, nil }
+func RenewHere(string) (*Here, error) { return &Here{}, nil }
+
+// Forget has nothing to do here: Windows has the key.
+func (*Here) Forget() {}
 
 // Lock gives what may be on disk.
 func (*Here) Lock(secret []byte) ([]byte, error) { return LockWithoutPassword(secret) }
