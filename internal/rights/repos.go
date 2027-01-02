@@ -157,13 +157,29 @@ func NoMerge(list []wire.Folder, f *wire.Folder, account string) *wire.Folder {
 		return f
 	} else if MergeSays(list, f, account) != wire.No {
 		return nil
+	} else if at := pushRule(list, f, account, wire.No); at != nil {
+		return at
 	}
+	return f
+}
+
+// MergeAsks gives the folder where somebody set that merging in a folder asks for an account, or
+// nothing if nobody did, or if it does not ask.
+func MergeAsks(list []wire.Folder, f *wire.Folder, account string) *wire.Folder {
+	if f.Local || MergeSays(list, f, account) != wire.Asks {
+		return nil
+	}
+	return pushRule(list, f, account, wire.Asks)
+}
+
+// pushRule gives the folder with the rule that puts pushing or changing files on a level.
+func pushRule(list []wire.Folder, f *wire.Folder, account, to string) *wire.Folder {
 	for _, what := range []string{wire.Push, wire.Write} {
-		if at := RuleOf(list, f, account, what); at != nil && Least(level(f, account, what), wire.Yes) == wire.No {
+		if at := RuleOf(list, f, account, what); at != nil && Least(level(f, account, what), wire.Yes) == to {
 			return at
 		}
 	}
-	return f
+	return nil
 }
 
 // keepsAway reports whether a session in a folder gets a copy of a repository that stays away from
