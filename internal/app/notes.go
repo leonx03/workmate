@@ -174,6 +174,9 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	loose := a.isLoose(ctx, c)
 	brief := func(list []wire.Note) string {
 		text := notes.Prompt(slices.DeleteFunc(slices.Clone(list), func(n wire.Note) bool { return !may(n) }))
+		if dir := a.works.get(c.Session).Temp; dir != "" && c.Place == wire.Direct {
+			text = tempNote(dir) + "\n" + text
+		}
 		if loose {
 			text = strings.TrimSpace(looseNote + "\n" + text)
 		}
@@ -212,6 +215,13 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	}
 	t := telling{c.Session, job.Message, c.Account, job.Latest, still}
 	return text, func(first *string) string { return a.news(t, first) }, nil
+}
+
+// tempNote tells an agent which folder for temporary files is its own. It stands with its notes, so a
+// conversation from before it had one hears it too, and one whose agent has the ordinary one again
+// hears that it does not count any more.
+func tempNote(dir string) string {
+	return "The folder for temporary files " + dir + " belongs to this session alone. It goes when the session is deleted, so put nothing there that a person should keep.\n"
 }
 
 // errRemoved names a skill in a message that was removed before the turn of that.

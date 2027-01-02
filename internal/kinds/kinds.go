@@ -56,6 +56,7 @@ type Where struct {
 	Dir    string                 // it starts in
 	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
+	Temp   string                 // the folder for temporary files of the agent, if that is not the ordinary one. So far it only says that what names that folder is not known
 	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
 	Look   func(path string) bool // whether there may be a look at what is there; without it always
 }
@@ -745,7 +746,7 @@ func (r *reader) nearPath(p string) bool {
 		}
 	}
 	for _, d := range r.dirs {
-		if !r.Inside(r.full(d, p)) {
+		if at := r.full(d, p); at == "" || !r.Inside(at) {
 			return false
 		}
 	}
@@ -754,10 +755,13 @@ func (r *reader) nearPath(p string) bool {
 
 var msys = regexp.MustCompile(`^/([A-Za-z])(/|$)`)
 
-// full returns the full path of what a shell means in a folder.
+// full returns the full path of what a shell means in a folder, or nothing if that is not known.
 func (r *reader) full(dir, p string) string {
 	if runtime.GOOS == "windows" {
 		if rest, ok := strings.CutPrefix(p, "/tmp"); ok && !r.Power && (rest == "" || rest[0] == '/') {
+			if r.Temp != "" {
+				return ""
+			}
 			return filepath.Join(os.TempDir(), rest)
 		}
 		if !r.Power && msys.MatchString(p) { // as Git Bash writes it

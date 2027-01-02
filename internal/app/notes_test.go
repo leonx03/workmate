@@ -518,6 +518,7 @@ type noted struct {
 	kind string // of the account c; the other one is o
 	who  string // the account that gets the messages
 	talk string // as the server knows the conversation
+	name string // of the session; "s" unless a test needs a real one
 	room *wire.Room
 	mu   sync.Mutex
 	list []wire.Note
@@ -568,7 +569,7 @@ func newNoted(t *testing.T, kind string) *noted {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &noted{t: t, dir: dir, kind: kind, who: "c"}
+	n := &noted{t: t, dir: dir, kind: kind, who: "c", name: "s"}
 	n.rules("one")
 	n.boot()
 	t.Cleanup(func() { n.stop() })
@@ -630,7 +631,7 @@ func (n *noted) heard() (list []string) {
 }
 
 func (n *noted) command(kind, id, text string) wire.Command {
-	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Room: n.room, Text: text}
+	return wire.Command{Type: kind, Session: n.name, ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Room: n.room, Text: text}
 }
 
 // gives hands a message to the app, until the agent has it or it waits in line.
@@ -645,7 +646,7 @@ func (n *noted) gives(kind, text string) (id string) {
 // rests waits until the agent has nothing to do.
 func (n *noted) rests() {
 	n.t.Helper()
-	eventually(n.t, "the turns are over", func() bool { return !n.a.opt.Agent.Working("s") })
+	eventually(n.t, "the turns are over", func() bool { return !n.a.opt.Agent.Working(n.name) })
 	n.talk = "talk"
 }
 

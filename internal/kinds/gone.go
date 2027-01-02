@@ -110,9 +110,9 @@ func (r *reader) looks(path string) bool { return r.Look == nil || r.Look(path) 
 func (r *reader) forget() { r.vars, r.vague = map[string]string{}, true }
 
 // temporary gives the value of a variable for the folder for temporary files.
-// Agents have those of the app, unless the command changes them.
+// Agents have those of the app, unless the command changes them, or the agent has a folder of its own.
 func (r *reader) temporary(name string) string {
-	if r.gone == nil || r.vague || !slices.Contains([]string{"TMPDIR", "TEMP", "TMP"}, name) {
+	if r.gone == nil || r.vague || r.Temp != "" || !slices.Contains([]string{"TMPDIR", "TEMP", "TMP"}, name) {
 		return ""
 	}
 	return filepath.ToSlash(os.Getenv(name))

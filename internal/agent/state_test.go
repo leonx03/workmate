@@ -40,7 +40,7 @@ const (
 // session. docs/plan.md says why.
 var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[run](): {
-		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
+		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "temp": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
 		"given":  again,  // what the agent did not get yet comes with the next message
@@ -326,6 +326,9 @@ func full(h *Host, kind string) *run {
 	for _, q := range r.asks {
 		if q.got != nil {
 			q.got.All = false // this one is only in memory, so it never comes back; see TestAYesForAllIsNotStored
+		}
+		if q.act != nil {
+			q.act.Temp = "" // the run says it, each time that it asks something
 		}
 	}
 	r.feed.in, r.feed.out = 7, 7
