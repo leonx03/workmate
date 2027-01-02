@@ -130,6 +130,7 @@ type keychanges struct {
 	all   []keyChange
 	late  bool    // all is not in the file yet
 	run   *keyRun // the one keeper that is at work
+	yes   *keyYes // of the person who holds word; nil if something else does
 	times keyTimes
 	now   func() time.Time // for tests: another clock
 
@@ -163,6 +164,7 @@ const (
 var (
 	errKeysShut    = errors.New("Workmate cannot change a key yet")
 	errKeyBusy     = errors.New("Workmate is still busy with the last thing that was said about a key; wait a moment")
+	errKeyTaken    = errors.New("the yes that was still waiting was taken back, so it did not count and nothing was done")
 	errKeyStale    = errors.New("this key change went on in the meantime; look at it again")
 	errKeyWindow   = errors.New("this needs something that can only be typed in the Workmate window of that computer")
 	errKeyFirst    = errors.New("another key change has to clear up first")
@@ -870,7 +872,7 @@ func (a *App) threadKey(session string, in json.RawMessage) (string, bool) {
 // keyTyped is what only the window here takes. It is in no file and in no answer.
 type keyTyped struct {
 	here     bool
-	waits    bool // a person says it now, so it waits a moment for an agent at work
+	yes      *keyYes // a person says it now, so it waits a moment for an agent at work
 	password string
 	manager  string // the key that may make keys
 	made     string // the new key, where a person makes them
@@ -921,7 +923,7 @@ func (x *keychanges) says(id string, err error) error {
 
 // keyWord does what a person says. A word about something that went on since counts for
 // nothing.
-func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
+func (a *App) keyWord(q wire.KeyWord, typed keyTyped) (err error) {
 	x := &a.keys
 	if !wire.KeyChangesOpen() {
 		return errKeysShut
@@ -932,11 +934,25 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 	if x.isShut() {
 		return errKeyShutList
 	}
-	if !x.word.TryLock() {
-		return errKeyBusy
+	yes := x.holdWord(q)
+	for end := time.Now().Add(backAgain); yes == nil; yes = x.holdWord(q) {
+		if q.ID == "" || !slices.Contains([]string{wire.KeyKeep, wire.KeyRefuse, wire.KeyStop}, q.Do) {
+			return errKeyBusy
+		}
+		if err := x.takeBack(q, false); err != errKeyNoWait {
+			return err
+		}
+		if time.Now().After(end) {
+			return errKeyBusy
+		}
+		time.Sleep(backLook)
 	}
-	defer x.word.Unlock()
-	typed.waits = true
+	defer func() {
+		if x.letWord(); err != nil && yes.taken() {
+			err = errKeyTaken
+		}
+	}()
+	typed.yes = yes
 	if q.ID == "" {
 		if q.Do != wire.KeyStart {
 			return errKeyStale
@@ -987,14 +1003,111 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 			c.finish(c.endNow(), c.Why)
 		})
 	case q.Do == wire.KeyKeep && in(wire.KeyRevokes):
-		return x.set(c.ID, func(c *keyChange) {
-			c.Kept = true
-			c.route()
-		})
+		return x.set(c.ID, (*keyChange).keepsOld)
 	case q.Do == wire.KeyRevoke && in(wire.KeyRevokes):
 		return a.revokeKey(c, q, typed)
 	}
 	return errKeyStale
+}
+
+// keyYes is the word of a person while it is carried out. One that starts a keeper can take long
+// before that keeper is there, and until then it can be taken back.
+type keyYes struct {
+	id     string
+	starts bool            // it is one of those
+	ctx    context.Context // over once it is taken back
+	back   context.CancelFunc
+}
+
+func (y *keyYes) gone() <-chan struct{} {
+	if y == nil {
+		return nil
+	}
+	return y.ctx.Done()
+}
+
+func (y *keyYes) taken() bool { return y != nil && y.ctx.Err() != nil }
+
+// A word that takes back looks again after backLook if it meets one that is over in a moment, and
+// no longer than backAgain.
+const (
+	backLook  = 10 * time.Millisecond
+	backAgain = 2 * time.Second
+)
+
+// errKeyNoWait is for nobody to read: no yes waits that can be taken back.
+var errKeyNoWait = errors.New("no yes waits")
+
+// holdWord takes word for a person, or gives nothing if it is held. Who finds it held finds in the
+// same moment whose word that is.
+func (x *keychanges) holdWord(q wire.KeyWord) *keyYes {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.word.TryLock() {
+		return nil
+	}
+	x.yes = &keyYes{id: q.ID, starts: slices.Contains([]string{wire.KeyStart, wire.KeyPick, wire.KeyAgain, wire.KeyClear, wire.KeyRevoke}, q.Do)}
+	x.yes.ctx, x.yes.back = context.WithCancel(context.Background())
+	return x.yes
+}
+
+func (x *keychanges) letWord() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.yes = nil
+	x.word.Unlock()
+}
+
+// takeBack does a word that takes back the yes that waits for the same key change. It needs no
+// word: the yes holds that. All of it is in one go with the list, as is the look of beginKeeper
+// before its keeper starts. So either no keeper starts, or this finds one and takes nothing back.
+// If it cannot be written down the yes ends all the same, and the question stays.
+func (x *keychanges) takeBack(q wire.KeyWord, thread bool) error {
+	only := false // the yes ends, and nothing else changes
+	err := x.change(func(all []keyChange) ([]keyChange, error) {
+		i := x.at(all, q.ID)
+		switch {
+		case i < 0:
+			return nil, errKeyStale
+		case x.yes != nil && x.yes.starts && x.yes.id != q.ID:
+			return nil, errKeyBusy
+		case x.yes == nil || !x.yes.starts:
+			return nil, errKeyNoWait
+		}
+		c := &all[i]
+		switch {
+		case q.Do == wire.KeyStop && c.Live: // its keeper has to hear it
+			return nil, errKeyNoWait
+		case q.Do != wire.KeyStop && c.N != q.N:
+			return nil, errKeyStale
+		case (q.Do == wire.KeyRefuse || q.Do == wire.KeyStop) && c.State == wire.KeyAsked:
+			c.finish(laiddown.DidNotStart, "")
+		case q.Do == wire.KeyStop && c.State == wire.KeyWaits:
+			c.giveUp(speak.Stopped)
+		case q.Do == wire.KeyKeep && c.State == wire.KeyRevokes:
+			c.keepsOld()
+		case q.Do == wire.KeyStop && !thread && (c.State == wire.KeyRevokes || c.State == wire.KeyClears):
+			only = true
+		default:
+			return nil, errKeyStale
+		}
+		x.yes.back()
+		if only {
+			return nil, errKeyNoWait
+		}
+		c.N++
+		return all, nil
+	})
+	if only {
+		return nil
+	}
+	return err
+}
+
+// keepsOld ends the question about revoking.
+func (c *keyChange) keepsOld() {
+	c.Kept = true
+	c.route()
 }
 
 // choosing says that the question is which key.
@@ -1086,11 +1199,16 @@ func (a *App) revokeKey(c keyChange, q wire.KeyWord, typed keyTyped) error {
 	return a.beginKeeper(c, typed, speak.Revoke)
 }
 
-// stopKey is for the thread that asked. It stops no clearing up and no revoking.
+// stopKey is for the thread that asked. It stops no clearing up and no revoking. A yes that waits,
+// often for this very thread, ends before its keeper starts.
 func (a *App) stopKey(id string) {
-	a.keys.word.Lock()
-	defer a.keys.word.Unlock()
-	if c, ok := a.keys.get(id); ok && slices.Contains([]string{wire.KeyAsked, wire.KeyAtWork, wire.KeyWaits}, c.State) && (!c.Live || c.Do == speak.Change) {
+	x := &a.keys
+	for !x.word.TryLock() {
+		x.takeBack(wire.KeyWord{ID: id, Do: wire.KeyStop}, true)
+		time.Sleep(backLook)
+	}
+	defer x.word.Unlock()
+	if c, ok := x.get(id); ok && slices.Contains([]string{wire.KeyAsked, wire.KeyAtWork, wire.KeyWaits}, c.State) && (!c.Live || c.Do == speak.Change) {
 		a.stopNow(c)
 	}
 }
@@ -1107,20 +1225,22 @@ func (a *App) stopNow(c keyChange) error {
 
 // giveUp ends a question that waits without a keeper.
 func (a *App) giveUp(id string, why speak.Reason) error {
-	return a.keys.set(id, func(c *keyChange) {
-		if c.State != wire.KeyWaits || c.Live {
-			return
-		}
-		if c.tried() {
-			c.noQuestion()
-			c.Seen, c.Why = false, ""
-			c.to(wire.KeyClears)
-			return
-		}
-		end, _ := laiddown.StoppedAt(max(c.Step, 1))
-		c.End, c.Why, c.Seen = end, why, true
-		c.route()
-	})
+	return a.keys.set(id, func(c *keyChange) { c.giveUp(why) })
+}
+
+func (c *keyChange) giveUp(why speak.Reason) {
+	if c.State != wire.KeyWaits || c.Live {
+		return
+	}
+	if c.tried() {
+		c.noQuestion()
+		c.Seen, c.Why = false, ""
+		c.to(wire.KeyClears)
+		return
+	}
+	end, _ := laiddown.StoppedAt(max(c.Step, 1))
+	c.End, c.Why, c.Seen = end, why, true
+	c.route()
 }
 
 // endAlone ends the keeper of an earlier start, after the person read what is lost.
@@ -1148,6 +1268,10 @@ type keyRun struct {
 
 	word  bool // the sign-in was opened with the password
 	close func()
+
+	// Only doTasks and what it calls have these.
+	stopped bool // somebody stopped it, so no other keeper starts for this yes
+	revokes bool // its keeper was told to ask the service to revoke, so a stop is too late
 }
 
 type keyOrder struct {
@@ -1196,6 +1320,8 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 		}
 		select { // it only puts away its things
 		case <-before.done:
+		case <-typed.yes.gone():
+			return errKeyTaken
 		case <-time.After(5 * time.Second):
 			return errVaultBusy
 		}
@@ -1256,6 +1382,9 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	undo = append(undo, func() { a.vaults.does("") })
 	ctx, cancel := context.WithTimeout(x.life, fetchTime+keeperTime)
 	defer cancel()
+	if typed.yes != nil {
+		defer context.AfterFunc(typed.yes.ctx, cancel)()
+	}
 	get := a.keeperFile
 	if a.vaults.run != nil {
 		get = a.vaults.run
@@ -1268,8 +1397,8 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	r.program = program
 	free, err := a.aside(ctx)
 	// word is held all this time, so no other yes comes in between, and change below looks whether
-	// it is still the same question.
-	for end := time.Now().Add(x.times.Kept); err == errAtWork && typed.waits && ctx.Err() == nil && time.Now().Before(end); {
+	// it is still the same question. Who takes this yes back ends ctx, see takeBack.
+	for end := time.Now().Add(x.times.Kept); err == errAtWork && typed.yes != nil && ctx.Err() == nil && time.Now().Before(end); {
 		pause(ctx, gateLook)
 		free, err = a.aside(ctx)
 	}
@@ -1277,6 +1406,9 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 		return err
 	}
 	undo = append(undo, free)
+	if typed.yes.taken() {
+		return errKeyTaken
+	}
 	// The vault can be another one by now, or gone.
 	if v, ok = a.vault(v.ID); !ok {
 		return errVaultGone
@@ -1286,6 +1418,9 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	}
 	undo = append(undo, func() { clear(r.token) })
 	err = x.change(func(all []keyChange) ([]keyChange, error) {
+		if typed.yes.taken() { // the last look: from here on a stop goes to the keeper
+			return nil, errKeyTaken
+		}
 		i := x.at(all, c.ID)
 		if i < 0 {
 			all, i = append(all, c), len(all)
@@ -1302,13 +1437,15 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 			all[i].tell(wire.KeyTell{End: laiddown.AtWork})
 		}
 		all[i].starts(tasks[0])
-		x.run = r
 		return all, nil
 	})
 	if err != nil {
 		return err
 	}
 	good = true
+	x.mu.Lock()
+	x.run = r // only now: nothing would take it away again after a list that could not be written
+	x.mu.Unlock()
 	x.work.Go(func() {
 		defer func() {
 			r.close()
@@ -1378,7 +1515,7 @@ func (a *App) doTasks(r *keyRun, tasks []string) {
 			return
 		case keeperEnded:
 			back := end.Note != nil && end.Note.Back
-			if more && do == speak.Mend && (tasks[i+1] == speak.Change && !end.Left || tasks[i+1] == speak.Revoke && !back) {
+			if more && !r.stopped && do == speak.Mend && (tasks[i+1] == speak.Change && !end.Left || tasks[i+1] == speak.Revoke && !back) {
 				if x.came(r.id, func(c *keyChange) { // and what comes next is what the person asked for
 					c.Left = end.Left
 					c.noted(end.Note)
@@ -1550,6 +1687,8 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 				}) != nil {
 					o = speak.Order{Do: speak.Stop}
 				}
+				// Where a person revokes, a question follows that a stop can still end.
+				r.revokes = r.revokes || o.Do == speak.Go && do == speak.Revoke && s.Step == 8 && !byHand(c.Card)
 				say.Encode(o)
 			case speak.Keys, speak.Ask:
 				if do == speak.Change && !parting && a.helpBegins(r.id, s) {
@@ -1647,6 +1786,10 @@ func (a *App) asksKey(id string, s speak.Say, parting bool) bool {
 // passToKeeper gives the word of a person to the keeper.
 func (a *App) passToKeeper(r *keyRun, w keyOrder, open **speak.Say, say *json.Encoder) error {
 	if w.Do == speak.Stop {
+		if r.revokes {
+			return errKeyStale
+		}
+		r.stopped = true
 		return say.Encode(w.Order)
 	}
 	s := *open

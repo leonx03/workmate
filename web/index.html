@@ -6593,6 +6593,7 @@ const tickFar = c => {
 let keys = {}, keysHere = false, keysWhy = ''; // by computer; whether anybody looked; why this device may not see them
 let keyForm = null; // what a person fills in now: {of, fields, wrong, ...}. What was typed is only in its fields
 let keySaid = null; // the last word that went out: {on, id, n, at, problem}
+let keyNot = null; // why the last word was not done: {at, when, text}. What it was about can look different by then
 let keyAsked = 0, keyNewest = 0;
 const keysMay = () => APP ? !!app?.vaults?.has && !deskHeld() : !!me.mayApprove && !me.waiting;
 async function readKeys() {
@@ -6686,10 +6687,10 @@ const keyBusy = c => !!keySaid && keySaid.id === (c.id || '') && keySaid.on === 
 async function keySay(c, word, secrets = {}) {
   if (keyBusy(c)) return;
   const form = keyForm, mine = keySaid = {on: c.on, id: c.id || '', n: c.n || 0, at: Date.now(), problem: c.problem || ''}, what = {...(c.id && {id: c.id, n: c.n}), ...word};
-  form.wrong = ''; let went = false;
+  form.wrong = ''; keyNot = null; const at = view; let went = false;
   const body = keyHere(c.on) ? {...what, ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v))} : {computer: c.on, ...what};
   keyEmpty(); showKeys();
-  try { await call('POST', keyHere(c.on) ? '/app/keychanges' : '/api/keychanges', body); went = true; form.sent = true; setTimeout(() => { if (keyPage()) showKeys() }, 15100) } catch (e) { form.wrong = sentence(e.message); if (keySaid === mine) keySaid = null }
+  try { await call('POST', keyHere(c.on) ? '/app/keychanges' : '/api/keychanges', body); went = true; form.sent = true; setTimeout(() => { if (keyPage()) showKeys() }, 15100) } catch (e) { form.wrong = sentence(e.message); if (keySaid === mine) { keySaid = null; keyNot = {at, when: Date.now(), text: form.wrong}; if (keyForm && keyForm !== form && view === at) keyForm.wrong = form.wrong } }
   for (const k of Object.keys(body)) delete body[k];
   await readKeys(); if (keyPage()) showKeys();
   return went;
@@ -6831,7 +6832,7 @@ function holdFocus(old) {
 }
 function showKeys(changed) {
   const old = $('main').querySelector('.pg.key'), {id, change} = view === 'keys' ? {} : keyAt(view), c = change && change !== 'new' && keyAll().find(c => c.on === id && c.id === change), x = keys[id];
-  const of = [view, c?.n, c?.state].join(), first = keyForm?.of !== of; if (first) { leaveKeys(); keyForm = {of, fields: new Map, had: new Set(keyAll().map(c => c.id))} }
+  const of = [view, c?.n, c?.state].join(), first = keyForm?.of !== of; if (first) { leaveKeys(); keyForm = {of, fields: new Map, had: new Set(keyAll().map(c => c.id)), ...(keyNot?.at === view && Date.now() - keyNot.when < 15000 && {wrong: keyNot.text})} }
   // What a person began themselves opens once it is there.
   if (change === 'new' && keyForm.sent) { const made = keyAll().find(c => c.on === id && !c.session && !keyForm.had.has(c.id)); if (made) return go(keyWay(id, made.id), true) }
   if (!change || c?.state === 'over') { const last = keyLast(); if (last > load('keysSeen', 0)) { keep('keysSeen', last); drawList() } }
