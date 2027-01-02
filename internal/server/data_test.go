@@ -41,6 +41,7 @@ func TestOpensWhatANewerVersionWrote(t *testing.T) {
 		filepath.Join(dir, "rooms.json"):   []byte(`{"m": {"limit": 5, "later": 1}}`),
 		filepath.Join(dir, "starts.json"):  []byte(`{"/x": {"model": "m", "later": [1]}}`),
 		filepath.Join(dir, "stops.json"):   []byte(`{"` + id + `": {"id": "s", "about": 5, "computer": "d", "later": 1}}`),
+		filepath.Join(dir, "drives.json"):  []byte(`{"closed": {"d": {"C:": "almost"}}, "told": {"d": {"C:": "almost"}}, "later": {"x": 1}}`),
 		filepath.Join(dir, "update.json"):  []byte(`{"id": "u", "computer": "d", "run": "r", "phase": "done", "steps": [], "later": {"x": 1}}`),
 	}
 	for name, text := range files {
@@ -66,7 +67,7 @@ func TestOpensWhatANewerVersionWrote(t *testing.T) {
 	if _, err := s.store.Append(id, wire.Event{Kind: wire.Text, Text: "more"}); err != nil {
 		t.Errorf("the session does not go on: %v", err)
 	}
-	if d := s.devices.all["d"]; d == nil || d.Key != "k" || s.rooms.all["m"].Limit != 5 || s.starts.all["/x"].Model != "m" || s.updates.get().ID != "u" || s.desks.pressed[id].About != 5 {
+	if d := s.devices.all["d"]; d == nil || d.Key != "k" || s.rooms.all["m"].Limit != 5 || s.starts.all["/x"].Model != "m" || s.updates.get().ID != "u" || s.desks.pressed[id].About != 5 || s.drives.kept.Closed["d"]["C:"] != wire.AlmostFull || s.drives.kept.Told["d"]["C:"] != wire.AlmostFull {
 		t.Error("it lost something")
 	}
 }

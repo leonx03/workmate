@@ -499,13 +499,22 @@ func (a *App) BeginGit(ctx context.Context, path string) error {
 // about GitHub belongs to the folder itself, so one that follows the rules of a
 // folder around it first gets the same rules of its own.
 func (a *App) ChangeHere(c wire.Change) error {
+	changes, err := a.changesHere(c)
+	if err != nil {
+		return err
+	}
+	return a.Change(a.Config().Name, true, true, changes...)
+}
+
+// changesHere gives all that such a change does.
+func (a *App) changesHere(c wire.Change) ([]wire.Change, error) {
 	list := a.Config().Folders
 	c.Folder = a.moves.ruled(list, c.Folder)
 	list = a.moves.own(list, c.Folder, a.setting())
 	changes := []wire.Change{c}
 	if (c.What == wire.Local || c.What == wire.Repo) && rights.Find(list, c.Folder) == nil && rights.Around(list, c.Folder) != nil {
 		if err := a.workable(c.Folder); err != nil {
-			return err
+			return nil, err
 		}
 		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
 	}
@@ -513,5 +522,5 @@ func (a *App) ChangeHere(c wire.Change) error {
 	if f := rights.Around(list, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && f.Local && (f.Path != c.Folder || len(f.Repos) == 0) {
 		changes = slices.Insert(changes, len(changes)-1, wire.Change{Folder: c.Folder, What: wire.Local, To: wire.No})
 	}
-	return a.Change(a.Config().Name, true, true, changes...)
+	return changes, nil
 }

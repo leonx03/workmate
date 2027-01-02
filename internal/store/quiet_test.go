@@ -96,6 +96,47 @@ func TestAHiddenTurnComesBack(t *testing.T) {
 	}
 }
 
+// A server from before reads what a newer one kept: it skips each step that it does not know, and
+// the turn that the newer one hides counts as any other.
+func TestAnOlderServerShowsAHiddenTurn(t *testing.T) {
+	w := readyToHide(t)
+	w.step(wire.Event{Kind: wire.Asked, Text: "push", Asked: &wire.AskMark{Session: "k", ID: "a1", Seq: 3}},
+		wire.Event{Kind: wire.Told, Text: "paint it", Told: &wire.ReplyMark{Session: "k", Seq: 2}},
+		wire.Event{Kind: wire.LeftChoice, Choice: &wire.Choice{ID: "c1", Question: "Which colour?", Options: []string{"Red", "Blue"}}})
+	w.hiding(true, theEnd()...)
+	if x := w.sum(); x.Shown == 0 || w.now().Text != "It is at work." {
+		t.Fatalf("this server does not hide it: %+v %+v", x, w.now())
+	}
+	evs, err := w.s.Events(w.id, 0, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := []string{wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet}
+	old := asBefore(t, w.dir, w.id, newer...)
+	x, err := old.Session(w.id)
+	if err != nil || x.State != wire.Idle || x.Shown != 0 || x.Now == nil || x.Now.Text != "Nothing." {
+		t.Errorf("%+v %+v %v", x, x.Now, err)
+	}
+	got, err := old.Events(w.id, 0, 0, 100)
+	if err != nil || len(got) != len(evs) {
+		t.Fatalf("%d steps, not %d: %v", len(got), len(evs), err)
+	}
+	skipped := 0
+	for i, ev := range evs {
+		if slices.Contains(newer, ev.Kind) {
+			skipped++
+		} else if got[i].Kind != ev.Kind || got[i].Seq != ev.Seq || got[i].Text != ev.Text {
+			t.Errorf("step %d is %+v, not %+v", ev.Seq, got[i], ev)
+		}
+	}
+	if skipped != len(newer) {
+		t.Errorf("%d newer steps, not %d", skipped, len(newer))
+	}
+	if _, err := old.Append(w.id, wire.Event{Kind: wire.User, ID: "next", Text: "and now?"}); err != nil {
+		t.Errorf("it does not go on: %v", err)
+	}
+}
+
 // The mark counts only right behind the end that it is about.
 func TestAMarkInAnotherPlaceDoesNothing(t *testing.T) {
 	for name, q := range map[string]*wire.QuietTurn{"none": nil, "another end": {First: 8, Last: 6}, "the step before it": {First: 8, Last: 10}} {

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -4220,4 +4221,144 @@ func TestWhatALockedSupervisorMissed(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A lead that waits for a message after an answer lifted its lock does not hear how a key change or a
+// private task ended either. It comes later, once the coordinator wrote to it.
+func TestCountedLeadHearsOfOtherThingsLater(t *testing.T) {
+	lifts := func(n *net, boss, lead string) {
+		t.Helper()
+		for range maxAlone {
+			if _, err := n.srv.store.Append(lead, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "x", From: boss, By: wire.Coordinator, Account: "c", Model: "big"}, wire.Event{Kind: wire.Done}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.finish(lead, "I wait")
+		if _, err := n.srv.store.Append(boss, wire.Event{Kind: wire.LeftChoice, Choice: &wire.Choice{ID: "c1", Question: "Which?", Options: []string{"a", "b"}, Session: lead}}); err != nil {
+			t.Fatal(err)
+		}
+		_, mark, _ := n.srv.store.Lock(lead)
+		if code := n.do("phone", "", "POST", "/api/sessions/"+boss+"/messages", map[string]string{"answers": "c1", "text": "a", "lets": mark}); code != http.StatusNoContent {
+			t.Fatal(code)
+		}
+		if x := n.session(lead); !x.Awaits || x.Alone != 0 {
+			t.Fatalf("%+v", x)
+		}
+	}
+	writes := func(n *net, boss, lead string) {
+		t.Helper()
+		if _, err := n.srv.store.Append(lead, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "go on", From: boss, By: wire.Coordinator, Account: "c", Model: "big"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	k := newKeyNet(t, true)
+	lead := k.thread(k.pc, k.boss, wire.Lead, "c", "big")
+	lifts(k.net, k.boss, lead)
+	end, was := wire.KeyTell{ID: "one", Session: lead, End: laid.StillWorks}, k.session(lead).Last
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != http.StatusConflict || k.session(lead).Last != was {
+		t.Errorf("a key change: %d %s", code, text)
+	}
+	writes(k.net, k.boss, lead)
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != http.StatusNoContent {
+		t.Errorf("a key change, after a message: %d %s", code, text)
+	}
+
+	a := newAskNet(t)
+	boss := a.begin(a.pc, "/w", "c", "big", wire.Coordinator)
+	lead = a.thread(a.pc, boss, wire.Lead, "c", "big")
+	lifts(a.net, boss, lead)
+	ask := privateAsk{ID: "one", Session: lead, Computer: a.pc}
+	if was := a.session(lead).Last; a.srv.tellAsker(ask, "it is done") || !a.srv.asker(ask) || a.session(lead).Last != was {
+		t.Error("a private task: it hears it, or never will")
+	}
+	writes(a.net, boss, lead)
+	if !a.srv.tellAsker(ask, "it is done") {
+		t.Error("a private task: it does not hear it after a message")
+	}
+}
+
+// show_sessions says of a lead right under the coordinator that it is locked, and after the lift that it
+// waits for a message, until that came. Of counts that only began again the coordinator hears nothing.
+func TestCountedRowsOfALead(t *testing.T) {
+	c := newChooser(t)
+	const locked, waits = "\n  locked: 40 messages without the user", "\n  may go on, and waits for a message from you"
+	home, _, err := c.s.store.Create(wire.Session{Title: "home", Role: wire.Coordinator, Computer: c.pc, Folder: "/w", Place: wire.Direct, Account: "o", Model: "qwen", Own: true}, "go", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, _, err := c.s.store.Create(wire.Session{Title: "private", Role: wire.Lead, Parent: home, Computer: c.pc, Folder: "/w", Place: wire.Direct, Account: "o", Model: "qwen", Own: true}, "go", home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ends(private)
+	c.inARow(private, maxAlone)
+	// of gives what the list says of one session.
+	of := func(boss, id string) string {
+		t.Helper()
+		text, ok := c.ask(wire.SupervisorAsk{Session: boss, Do: "look"})
+		_, text, is := strings.Cut(text, "\n- "+id+" ")
+		if !ok || !is {
+			t.Fatalf("%s is not in %s", id, text)
+		}
+		text, _, _ = strings.Cut(text, "\n- ")
+		return text
+	}
+	says := func(what, boss, id, want string) {
+		t.Helper()
+		got := of(boss, id)
+		for _, x := range []string{locked, waits} {
+			if strings.Count(got, x) != strings.Count(want, x) {
+				t.Errorf("%s: %q, and it should have %q", what, got, want)
+			}
+		}
+		if want == "" {
+			lacks(t, what, got, "locked", "may go on")
+		}
+	}
+	shop, most, second := c.lead(c.boss, "shop", maxAlone), c.lead(c.boss, "most", maxAlone-1), c.begin("", wire.Coordinator, "/w", "c")
+	card := c.about(shop, "Which?")
+	says("locked", c.boss, shop, locked)
+	says("one message before it", c.boss, most, "")
+	says("for another coordinator", second, shop, "")
+	says("private, for one on a local model", home, private, locked)
+	says("private, for one on an outside model", c.boss, private, "")
+	c.work(shop)
+	says("locked and at work", c.boss, shop, locked)
+	c.ends(shop)
+	c.inARow(shop, c.session(shop).Alone)
+
+	// Only the count of the other one begins again: no word of that, and nothing is sent for it.
+	c.ends(c.boss)
+	was := of(c.boss, most)
+	drain(c.l)
+	c.write(c.boss, "and the footer")
+	c.alone("the count began again", most, 0)
+	if now := of(c.boss, most); now != was {
+		t.Errorf("the coordinator hears of the count: %q, and before %q", now, was)
+	}
+	if got := drain(c.l); len(got) != 1 || got[0].Text != "and the footer" {
+		t.Errorf("the app gets %+v", got)
+	}
+	says("after a typed message", c.boss, shop, locked)
+
+	c.lifts(card, "No")
+	says("after the lift", c.boss, shop, waits)
+	says("after the lift, for another coordinator", second, shop, "")
+	c.again()
+	says("after a new start", c.boss, shop, waits)
+	c.ends(c.boss)
+	c.work(c.boss)
+	if text, ok := c.ask(wire.SupervisorAsk{Do: "send", To: shop, Text: "take the blue one"}); !ok {
+		t.Fatal(text)
+	}
+	says("after a message", c.boss, shop, "")
+	c.ends(shop)
+	says("after its turn", c.boss, shop, "")
+	c.inARow(shop, maxAlone)
+	says("locked again", c.boss, shop, locked)
+	if _, err := c.s.store.Append(shop, wire.Event{Kind: wire.Halt, By: "phone"}); err != nil {
+		t.Fatal(err)
+	}
+	says("stopped", c.boss, shop, "")
 }

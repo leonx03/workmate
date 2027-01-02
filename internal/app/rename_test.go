@@ -113,6 +113,11 @@ func sideBySide(t *testing.T, name string, part func(t *testing.T)) {
 func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	t.Helper()
 	quickShifts(t)
+	// The look before a press may take as long as the one after it. With the 9.5 seconds that a person
+	// waits it is not done on a busy computer, and then the press only says that there is more to see.
+	was := moveTime
+	moveTime = shiftLook
+	t.Cleanup(func() { moveTime = was })
 	place, outer := movesElsewhere, movesInside
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }

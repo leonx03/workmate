@@ -16,6 +16,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -45,6 +46,25 @@ func newKeyNet(t *testing.T, open bool) *keyNet {
 	for command(t, k.commands).Type != wire.User { // its first message; the line can begin with something else
 	}
 	return k
+}
+
+// again starts the server again on the same folder, and the app links again.
+func (k *keyNet) again() {
+	k.t.Helper()
+	hello := k.srv.linkOf(k.pc).hello
+	k.cut()
+	k.srv.Close()
+	k.net = newNetIn(k.t, k.srv.opt.Dir)
+	k.commands, k.cut = k.connect("pc", "key", hello)
+}
+
+// heard is how often the thread was told this.
+func (k *keyNet) heard(text string) (n int) {
+	k.t.Helper()
+	if err := k.srv.store.Walk(k.boss, func(ev wire.Event) { n += count(ev.Kind == wire.User && strings.Contains(ev.Text, text)) }); err != nil {
+		k.t.Fatal(err)
+	}
+	return n
 }
 
 func oldKeyOf() *talk.Key {
@@ -351,6 +371,91 @@ func TestTheSecondQuestionAfterAStart(t *testing.T) {
 	}
 	if heard != 1 {
 		t.Errorf("it heard the question %d times", heard)
+	}
+}
+
+// The server can stop after it wrote something in the conversation and before the app has the answer.
+// Then the app sends it again, and the thread has it already. This is so for all that it hears.
+func TestAThreadHearsItOnceAlsoAfterAStart(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.finish(k.boss, "I wait")
+	tell := func(want int, q wire.KeyTell) {
+		t.Helper()
+		q.Session = k.boss
+		if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", q); code != want {
+			t.Errorf("%+v: %d %s, want %d", q, code, text, want)
+		}
+	}
+	changes := []string{"made-up-number-of-one", "made-up-number-of-two"}
+	for i, id := range changes { // the second one says the same, and is another key change
+		for _, x := range []struct {
+			q    wire.KeyTell
+			text string
+		}{
+			{wire.KeyTell{End: laid.AtWork}, laid.AtWork.String()},
+			{wire.KeyTell{N: 1, Ask: laid.WhichKey}, laid.WhichKey.String()},
+			{wire.KeyTell{N: 2, Ask: laid.NewKeyFails}, laid.NewKeyFails.String()},
+			{wire.KeyTell{End: laid.Revoked}, laid.Revoked.String()},
+		} {
+			x.q.ID = id
+			k.again() // just before it was written: then it still comes
+			if n := k.heard(x.text); n != i {
+				t.Fatalf("%s, %q: %d times before it is told", id, x.text, n)
+			}
+			tell(204, x.q)
+			k.again() // just after that
+			waits := k.srv.store.Pending(k.boss)
+			if len(waits) == 0 || !strings.Contains(waits[len(waits)-1].Text, x.text) {
+				t.Errorf("%s, %q: the agent does not get it after the start", id, x.text)
+			}
+			tell(204, x.q)
+			tell(204, x.q)
+			if n := k.heard(x.text); n != i+1 {
+				t.Errorf("%s, %q: it heard it %d times, want %d", id, x.text, n, i+1)
+			}
+		}
+		k.again()
+		last := k.session(k.boss).Last
+		tell(204, wire.KeyTell{ID: id, End: laid.StillWorks}) // there is one end
+		tell(410, wire.KeyTell{ID: id, N: 3, Ask: laid.WhichKey})
+		if k.session(k.boss).Last != last {
+			t.Errorf("%s: it heard more than was laid down", id)
+		}
+	}
+	for path, text := range all(t, k.srv.opt.Dir) {
+		for _, id := range changes {
+			if strings.Contains(text, id) {
+				t.Errorf("%s has the number of a key change", path)
+			}
+		}
+	}
+}
+
+// Much can be said in between, and a question that a person answered before it was sent has no place
+// in the conversation.
+func TestAThreadHearsAQuestionOnceAlsoMuchLater(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.finish(k.boss, "I wait")
+	tell := func(want int, n int, ask laid.Ask) {
+		t.Helper()
+		if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", wire.KeyTell{ID: "one", Session: k.boss, N: n, Ask: ask}); code != want {
+			t.Errorf("number %d: %d %s, want %d", n, code, text, want)
+		}
+	}
+	tell(204, 2, laid.NewKeyFails)
+	for range 60 {
+		if _, err := k.srv.store.Append(k.boss, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "x", Account: "c", Model: "big"}, wire.Event{Kind: wire.Done}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.again()
+	last := k.session(k.boss).Last
+	tell(204, 2, laid.NewKeyFails)
+	tell(410, 2, laid.WhichKey) // that number was another question
+	tell(410, 1, laid.WhichKey)
+	tell(410, 3, laid.WhichKey)
+	if k.session(k.boss).Last != last {
+		t.Error("it heard more than one question")
 	}
 }
 

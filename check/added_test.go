@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,20 +55,43 @@ func TestAddedFiles(t *testing.T) {
 // question that nobody answers waits as long as nobody says, or as usual.
 func small(t *testing.T, nobody server.NobodyTimes) (folder, phone, window string) {
 	t.Helper()
+	folder, phone, window, _ = smallWith(t, nobody, func(model string) (agent.Account, *agent.Host) {
+		return agent.Account{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: model}, &agent.Host{}
+	})
+	return folder, phone, window
+}
+
+// smallWith is that with another account, which gets the address of the made-up model. again stops
+// the server, does something with its data, and starts it with that, at the same address.
+func smallWith(t *testing.T, nobody server.NobodyTimes, with func(model string) (agent.Account, *agent.Host)) (folder, phone, window string, again func(func(data string))) {
+	t.Helper()
 	folder = t.TempDir()
-	model := fakeModel(t, folder)
-	srv, err := server.New(server.Options{Dir: t.TempDir(), Nobody: nobody, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	account, host := with(fakeModel(t, folder))
+	data, now := t.TempDir(), atomic.Pointer[server.Server]{}
+	opt := server.Options{Dir: data, Nobody: nobody, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		if id == "" {
 			id = "phone"
 		}
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-" + id}, nil
-	}})
+	}}
+	srv, err := server.New(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(srv.Close)
-	hs := httptest.NewServer(srv)
+	now.Store(srv)
+	t.Cleanup(func() { now.Load().Close() })
+	again = func(does func(string)) {
+		t.Helper()
+		now.Load().Close()
+		does(data)
+		next, err := server.New(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now.Store(next)
+	}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { now.Load().ServeHTTP(w, r) }))
 	t.Cleanup(hs.Close)
 	t.Cleanup(hs.CloseClientConnections)
 	pc := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
@@ -81,10 +105,10 @@ func small(t *testing.T, nobody server.NobodyTimes) (folder, phone, window strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: model}},
-		Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"own": {Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}}}}})
+	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{account},
+		Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{account.ID: {Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}}}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
-	core, err := app.Open(app.Options{Dir: dir, Version: "check", Client: pc, Agent: &agent.Host{},
+	core, err := app.Open(app.Options{Dir: dir, Version: "check", Client: pc, Agent: host,
 		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
 	if err != nil {
 		t.Fatal(err)
@@ -108,5 +132,5 @@ func small(t *testing.T, nobody server.NobodyTimes) (folder, phone, window strin
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return folder, hs.URL, win.URL
+	return folder, hs.URL, win.URL, again
 }

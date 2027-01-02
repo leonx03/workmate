@@ -257,6 +257,109 @@ func (s *Server) answerTo(c caller, me wire.Session, id, words string) (string, 
 	return neutral(*a), a, nil
 }
 
+// liftsIn says whether an answer to a choice about this session can lift its lock, as it is now.
+func liftsIn(boss string, x wire.Session) bool {
+	return fitsUnder(boss, x) && x.Alone >= maxAlone
+}
+
+// letsOf is the mark of the lock that an answer to a choice about a thread lifts, or nothing.
+func (s *Server) letsOf(boss, thread string) string {
+	if x, mark, err := s.store.Lock(thread); err == nil && liftsIn(boss, x) {
+		return mark
+	}
+	return ""
+}
+
+// sayAnswer stores an answer to a choice. Only if it counts for the leads, and has the mark of the lock that
+// the card showed, it also lifts that; lead is the one that may go on then. That starts nothing there.
+func (s *Server) sayAnswer(boss string, ev wire.Event) (evs []wire.Event, lead string, err error) {
+	evs, lifted, err := s.store.SayAnswer(boss, ev, func(x wire.Session) bool { return ev.Counts && liftsIn(boss, x) })
+	if len(lifted) > 0 {
+		lead = s.store.Choice(boss, ev.Answers.ID).Session
+	}
+	return evs, lead, err
+}
+
+// liftsBack makes the locks of the leads of a coordinator again what its answers say: one that no model got
+// lifts nothing any more. It compares, so it does not matter how often it runs.
+func (s *Server) liftsBack(boss string) {
+	gone := s.store.Unlifted(boss)
+	if len(gone) == 0 {
+		return
+	}
+	for _, x := range s.store.List() {
+		if x.Role != wire.Lead || x.Parent != boss {
+			continue
+		}
+		if evs, err := s.store.Unlift(x.ID, gone); err != nil {
+			log.Printf("storage: %v", err)
+		} else if len(evs) > 0 {
+			s.pushRow(x.ID)
+		}
+	}
+}
+
+// liftsLeft is for a new start: the server can have stopped between an answer and the lock that it lifted.
+func (s *Server) liftsLeft(boss string) {
+	for _, c := range s.store.Choices(boss) {
+		if c.Lifter == "" {
+			continue
+		}
+		if _, err := s.store.Lift(c, func(x wire.Session) bool { return liftsIn(boss, x) }); err != nil && !errors.Is(err, store.ErrUnknown) {
+			log.Printf("storage: %v", err)
+		}
+	}
+}
+
+// mayGoOn is what a coordinator hears from Workmate behind an answer that lifted the lock of a lead. It is
+// made on the way and never stored, so nothing that reads the words of the user has it. That the answer says
+// so is not enough: the lead itself has to have that step, and to wait for a message still. A turn that was
+// cut off before it did anything brings its message once more, and this with it.
+func (s *Server) mayGoOn(me wire.Session, ev wire.Event) (text string) {
+	if me.Role != wire.Coordinator || ev.Kind != wire.User || ev.From != "" {
+		return ""
+	}
+	again := map[string]bool{}
+	if ev.Cut != "" {
+		for _, found := range inCut.FindAllStringSubmatch(ev.Text, -1) {
+			again[found[1]] = true
+		}
+	}
+	for _, c := range s.store.Choices(me.ID) {
+		if c.Lifter == "" || c.Lifter != ev.ID && !again[c.ID] {
+			continue
+		}
+		x, err := s.store.Session(c.Session)
+		if err != nil || !fitsUnder(me.ID, x) || !x.Awaits || !s.hasLift(x.ID, c.Lifter) {
+			continue
+		}
+		text += fmt.Sprintf("\n\nThis comes from Workmate, not from the user: with this answer the lead %s %s may go on. It does nothing before you send it a message, and what it missed comes right after that. If the answer means that it should not go on, send it nothing. This approves nothing.", x.ID, quoted(x.Title))
+	}
+	return text
+}
+
+// hasLift reports whether a lead has the step of this answer that lifted its lock. The disk can have
+// refused it, and another answer can have lifted the lock since.
+func (s *Server) hasLift(lead, answer string) (has bool) {
+	err := s.store.Walk(lead, func(ev wire.Event) {
+		if ev.Kind == wire.Counted && ev.ID == answer {
+			has = ev.OK && ev.Lifted
+		}
+	})
+	return has && err == nil
+}
+
+// quoted is a title within a sentence of Workmate. A model can have given it, so nothing in it ends the
+// quote.
+func quoted(title string) string {
+	return `"` + strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Quotation_Mark, r) || strings.ContainsRune("\\`´ʺˮ″‶", r) {
+			return '\''
+		}
+		return r
+	}, clip(plain(title), 80)) + `"`
+}
+
 func closedChoice(err error) error {
 	switch {
 	case errors.Is(err, store.ErrAnswered):
@@ -467,12 +570,18 @@ func (s *Server) choiceFor(me wire.Session, c wire.Choice) wire.Choice {
 }
 
 // openChoices gives those that wait. With of only those about that thread, for the page of the
-// thread itself: whoever reads that can read all that is said about it.
+// thread itself: whoever reads that can read all that is said about it. If the thread is a lead that is
+// locked, and an answer lifts that, it has the mark of the lock. That comes from what the server knows of
+// the thread, and never from the words of the choice.
 func (s *Server) openChoices(me wire.Session, of string) (out []wire.Choice) {
 	me.Own = me.Own || of != ""
 	for _, c := range s.store.Choices(me.ID) {
 		if c.How == "" && (of == "" || c.Session == of) {
-			out = append(out, s.choiceFor(me, c.Choice))
+			x := s.choiceFor(me, c.Choice)
+			if !x.Private {
+				x.Lets = s.letsOf(me.ID, c.Session)
+			}
+			out = append(out, x)
 		}
 	}
 	return out

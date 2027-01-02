@@ -465,6 +465,8 @@ func (q *quest) stops(cmd, level string, ks []string) string {
 		return pushNo
 	case level == wire.No && push && in:
 		return pushInNo
+	case level == wire.No && push:
+		return hubNo
 	case level == wire.No:
 		return namedNo
 	case q.free && push && in:
@@ -523,9 +525,10 @@ func (q *quest) commands() {
 			q.put(c, q.command(c, usesHub...))
 		}
 	}
-	q.put(doesMerge, q.command(doesMerge, append([]string{lasts(kinds.Land + "me/one")}, usesHub...)...))
+	merges := []string{lasts(kinds.Land + "me/one"), wire.Push + " me/one", wire.Repo + " me/one", rights.Merge + " me/one"} // it names that one
+	q.put(doesMerge, q.command(doesMerge, append(slices.Clone(merges), usesHub...)...))
 	inHub := slices.Concat([]string{inIt + wire.Push, inIt + wire.Local, inIt + rights.Hub}, runs, usesHub)
-	q.put("merge from the folder in it", q.command("cd "+deep+"/ && "+doesMerge, append(inHub, lasts(kinds.Land+"me/one"))...))
+	q.put("merge from the folder in it", q.command("cd "+deep+"/ && "+doesMerge, append(slices.Clone(inHub), merges...)...))
 	q.put("push in the folder in it", q.command("git -C "+deep+"/gone push origin x", inHub...))
 }
 
@@ -578,8 +581,8 @@ func (q *quest) files() {
 	// Reading goes through read_outside where the tools do not do it.
 	read := func(real, asks string, by ...string) got {
 		switch {
-		case never(q.list, real, q.account, q.model):
-			return got{stop: readNever}
+		case a.neverReads(q.w, real):
+			return got{stop: readNever, by: by}
 		case !q.direct && a.boxedIn(q.w):
 			return got{}
 		case a.mayRead(q.w, real) || a.freeRead(q.w, real, false) || a.readsHome(q.w, real):
@@ -589,6 +592,12 @@ func (q *quest) files() {
 	}
 	q.put("read the folder itself", read(filepath.Join(q.folder, "a.txt"), readBox))
 	q.put("read in the folder in it", read(filepath.Join(q.deep, "a.txt"), readAsks, inIt+rights.Reads, inIt+wire.Who))
+	if q.direct && q.w.Dir != "" { // a place in its own copy goes by the rules of what was copied
+		q.put("read its own copy", read(filepath.Join(q.w.Dir, "a.txt"), readBox))
+		if rel, err := filepath.Rel(q.folder, q.deep); q.itself && err == nil {
+			q.put("read the folder in it, in its own copy", read(filepath.Join(q.w.Dir, rel, "a.txt"), readAsks, inIt+rights.Reads, inIt+wire.Who))
+		}
+	}
 	q.put("read elsewhere", read(q.path("else/a.txt"), readFar))
 	q.put("read another linked folder", read(q.path("y/a.txt"), readFar))
 }
@@ -699,12 +708,13 @@ func (q *quest) elsewhere() {
 // gitHub is what App.gitHub says to a command in the sandbox, and what the tool for pushing does.
 func (q *quest) gitHub() {
 	a, own := q.a, "me/shop"
-	levels, things := map[string]string{}, map[string][]string{}
+	levels, things, from := map[string]string{}, map[string][]string{}, map[string]string{own: q.w.Folder}
 	if q.itself {
 		levels[own], things[own] = a.mayPush(q.w), []string{wire.Push, wire.Local}
 	}
 	for _, c := range q.w.Copies {
 		levels[c.Repo], things[c.Repo] = a.mayPushCopy(q.w, c), []string{wire.Push + " " + c.Repo, wire.Repo + " " + c.Repo, wire.Local}
+		from[c.Repo] = c.Clone
 	}
 	runs := map[string]got{doesMake: q.command(doesMake), doesIssue: q.command(doesIssue, usesHub...), doesLook: q.command(doesLook, usesHub...)}
 	for _, r := range append([]string{own}, linkedHere...) {
@@ -714,7 +724,7 @@ func (q *quest) gitHub() {
 			switch {
 			case level == wire.No:
 				q.put("push "+r, got{stop: hubNo})
-			case a.pushAsks(q.w, level):
+			case a.pushAsks(q.w, from[r], level):
 				q.put("push "+r, got{wire.Asks, pushAsks, by()})
 			default:
 				q.put("push "+r, got{level: wire.Yes, by: by()}) // also where auto mode does it: that is about this repository
@@ -730,7 +740,7 @@ func (q *quest) gitHub() {
 				ks = []string{x.kind + r}
 			}
 			goes := func(ks []string) bool {
-				return a.goesAtGitHub(q.w, func() string { return level }, false, x.speaks, ks)
+				return a.goesAtGitHub(q.w, from[r], func() string { return level }, false, x.speaks, ks)
 			}
 			switch {
 			case !has:
@@ -766,7 +776,7 @@ func (q *quest) merging(session string, w work, folder, repo string) (level stri
 		list := a.rules(w)
 		f := rights.Around(list, folder)
 		switch {
-		case !mayMerge(list, w, folder, repo, wire.Asks):
+		case neverMerges(list, w, folder, repo) != nil || !mayMerge(list, w, folder, repo, wire.Asks):
 			return wire.No, false
 		case !a.hasAll(w) || a.mayPush(w) != wire.Yes || !rights.Free(f, w.Account) || !mayMerge(list, w, folder, repo, wire.Yes):
 			return wire.Asks, false
@@ -786,9 +796,6 @@ func (q *quest) merging(session string, w work, folder, repo string) (level stri
 }
 
 func (q *quest) merges() {
-	if q.rule.Write == wire.No {
-		return
-	}
 	put := func(act, folder, repo string, by ...string) {
 		switch level, land := q.merging("s", q.w, folder, repo); {
 		case level == wire.No:
@@ -843,7 +850,7 @@ func (q *quest) beside() {
 		level = wire.Yes
 	}
 	asks("from another folder: read", level, readNever, besideRead, []string{wire.Who})
-	if q.rule.Write != wire.No && q.about != "rights" {
+	if q.about != "rights" {
 		for _, r := range mergedIn {
 			level, _ := q.merging("y", y, q.folder, r)
 			asks("from another folder: merge in "+r, level, besideMerge, besideLand, slices.Concat(mergesBy(r), []string{lasts(kinds.Land + r)}, runs))
@@ -1487,7 +1494,9 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	if aThird { // an approved command that begins to go on in the sandbox, where commands ask and a folder in it is closed
 		add(wire.ModeAuto, true, "rights", []spot{{wire.Direct, 4, "", 0}, {wire.Sandbox, 4, "", 0}}, every, []string{kinds.Run + "make"}, 2, false, "a")
 	}
-	add(wire.ModeAsk, false, "rights", few, every, without, 0, true, "a")
+	for deep := range 3 { // in its own copy a folder can be open, on ask or closed too
+		add(wire.ModeAsk, false, "rights", few, every, without, deep, true, "a")
+	}
 	add(wire.ModeAsk, true, "rights", few, every, []string{kinds.Search}, 1, false, "a")
 	by := []spot{}
 	for _, closed := range []string{"", "account", "asks", "closed"} {

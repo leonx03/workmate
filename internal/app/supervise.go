@@ -94,7 +94,7 @@ var (
 			"done":  text("The name of a decision to put away, such as d3. Leave out to keep one."),
 			"why":   text("With done: that it is carried out, or what replaced it."),
 		})}
-	leaving = agent.Tool{Name: "leave_choice", Description: "Leaves the user a question with buttons, beside this conversation. It holds up nothing: you get its name at once, such as c3, and go on or end your turn. It waits until the user answers, also in a new conversation, and the answer comes to you as a message of the user. Use it when the user has to choose between a few clear things, and not for what you can decide yourself. An answer is no approval: what needs one still asks for it. If the user answers in a message of their own, or the question does not count any more, take it back with done and why. At most eight wait at the same time.",
+	leaving = agent.Tool{Name: "leave_choice", Description: "Leaves the user a question with buttons, beside this conversation. It holds up nothing: you get its name at once, such as c3, and go on or end your turn. It waits until the user answers, also in a new conversation, and the answer comes to you as a message of the user. Use it when the user has to choose between a few clear things, and not for what you can decide yourself. An answer is no approval: what needs one still asks for it. If the user answers in a message of their own, or the question does not count any more, take it back with done and why. At most eight wait at the same time. " + aboutLocked,
 		Input: input([]string{}, map[string]any{
 			"question": text("One question, clear without this conversation, in the language of the user. Plain text, at most 300 characters."),
 			"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The answers to choose from, 2 to 4, at most 80 characters each. The user can always answer in their own words, so do not add that."},
@@ -159,6 +159,9 @@ func starting(t agent.Tool) agent.Tool {
 	return t
 }
 
+// aboutLocked is for a choice about a lead that is locked. It is in the tool and in the note.
+const aboutLocked = "If a choice is about a lead that is locked, always give that session with it. Only the answer to such a choice lets it go on, or what the user does there. Workmate shows that on the card, so do not write it yourself. Start no other lead for that work."
+
 // coordinatorNote tells a coordinator what it is, whatever the user wrote about that.
 // It only names tools that a coordinator has.
 const coordinatorNote = `You are the coordinator of this folder in Workmate. Here the user says what has to happen in it, for a long time and about many pieces of work.
@@ -170,7 +173,7 @@ const coordinatorNote = `You are the coordinator of this folder in Workmate. Her
 - If a message by Workmate brings nothing that the user has to decide, to know or to do, such as a report on a step after which the work just goes on, end the turn with nothing_for_user. Never for something that is finished, went wrong, costs something or differs from what the user asked. In doubt, tell it.
 - If the user asks how things are, or what waits for them, call show_waiting first. It shows them there all that waits, with buttons, so do not list that yourself. Say only how the rest is.
 - Say with tell_step where a piece of work stands, right after you start or continue a session.
-- If the user has to choose between a few clear things, leave that with leave_choice, and go on with what does not need it. It waits with buttons, and the answer comes as a message. If they answer in other words, take the choice back.
+- If the user has to choose between a few clear things, leave that with leave_choice, and go on with what does not need it. It waits with buttons, and the answer comes as a message. If they answer in other words, take the choice back. ` + aboutLocked + `
 - Keep each decision of the user with keep_decision, in the turn in which they make it, also if it is one word. Put it away once it is carried out or replaced.
 - At the end of a turn that changed what is at work, what waits or what comes next, bring your state up to date with keep_state.
 - After this conversation was shortened, first use look_back without find and from: it gives what was kept.
@@ -472,17 +475,21 @@ func (a *App) askAsSupervisor(q wire.SupervisorAsk) (got wire.SupervisorAnswer, 
 	return got, json.NewDecoder(resp.Body).Decode(&got)
 }
 
-// mayMerge goes by the right to push: in the folder, and in the one around it
-// that the repository is linked to. With least it has to be that much.
+// mayMerge goes by the rights to push and to change files: in the folder, and in the
+// one around it that the repository is linked to, with its clone there. With least it has
+// to be that much.
 func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	may := func(f *wire.Folder) bool {
-		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
+		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.MergeSays(list, f, w.Account), least) == least
 	}
 	for i, f := range list {
 		if !within(f.Path, folder) {
 			continue
 		}
 		if hasRepo(&f, repo) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
+			return false
+		}
+		if rights.Least(rights.CloneSays(list, &list[i], repo, w.Account), least) != least {
 			return false
 		}
 		// One that was unlinked is not in the list of the folder any more.
@@ -499,6 +506,62 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	return may(rights.Around(list, folder))
 }
 
+// neverMerges gives the folder whose rule says that a session never merges a pull request of a
+// repository in a folder, or nothing if no rule says that. Its own folder has a say about each one.
+func neverMerges(list []wire.Folder, w work, folder, repo string) *wire.Folder {
+	says := append([]*wire.Folder{rights.Around(list, w.Folder), rights.Around(list, folder)}, linkedRules(list, folder, repo)...)
+	if i := slices.IndexFunc(says, func(f *wire.Folder) bool { return f != nil && rights.NoMerge(list, f, w.Account) != nil }); i >= 0 {
+		return says[i]
+	}
+	return nil
+}
+
+// linkedRules gives the folders around one that a repository is linked to, each with its clone there
+// if that is a linked folder itself. Without a folder it gives those of all.
+func linkedRules(list []wire.Folder, folder, repo string) (out []*wire.Folder) {
+	for i := range list {
+		f := &list[i]
+		if !hasRepo(f, repo) || folder != "" && !within(f.Path, folder) {
+			continue
+		}
+		if out = append(out, f); rights.CloneRules(list, f, repo) != nil {
+			out = append(out, rights.CloneRules(list, f, repo))
+		}
+	}
+	return out
+}
+
+// byRule names the folder whose rule says that merging in a folder is never. It says nothing of one
+// that the session may not work in.
+func byRule(list []wire.Folder, w work, f *wire.Folder) string {
+	for _, at := range []*wire.Folder{rights.NoMerge(list, f, w.Account), f} {
+		if at != nil && lets(list, at, w) {
+			return ", by the rule of " + at.Path
+		}
+	}
+	return ""
+}
+
+// whyMergeAsks says why a merge asks where somebody set that in one of these folders. It names those
+// with the rule, if the session may work there.
+func (a *App) whyMergeAsks(w work, folders []*wire.Folder) string {
+	list, ruled := a.rules(w), []string{}
+	for _, f := range folders {
+		if f == nil {
+			continue
+		}
+		if at := rights.MergeAsks(list, f, w.Account); at != nil && lets(list, at, w) {
+			ruled = with(ruled, at.Path)
+		} else if at != nil && lets(list, f, w) {
+			ruled = with(ruled, f.Path)
+		}
+	}
+	if len(ruled) == 0 {
+		return whyMerge
+	}
+	return whyRule(ruled...)
+}
+
 // mergesIn looks at the rights to merge a pull request of a session in that folder,
 // and with over also at those of the coordinator that started this one. Free says that
 // it does not have to ask; if it does, why, and land is what a person can approve for
@@ -512,13 +575,17 @@ func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []st
 		return false, nil, "", err
 	}
 	// Each of the two goes by its own rules: a short name of a model opens less.
-	if !mayMerge(a.rules(w), w, folder, repo, wire.Asks) {
+	if f := neverMerges(a.rules(w), w, folder, repo); f != nil {
+		return false, nil, "", errors.New("this account may not push, so it may not merge there either" + byRule(a.rules(w), w, f))
+	} else if !mayMerge(a.rules(w), w, folder, repo, wire.Asks) {
 		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")
 	}
 	who := []work{w}
 	if over != "" {
 		over := a.works.get(over)
-		if !mayMerge(a.rules(over), over, folder, repo, wire.Asks) {
+		if f := neverMerges(a.rules(over), over, folder, repo); f != nil {
+			return false, nil, "", errors.New("the coordinator that started this session may not push, so you may not merge there either" + byRule(a.rules(over), over, f))
+		} else if !mayMerge(a.rules(over), over, folder, repo, wire.Asks) {
 			return false, nil, "", errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
 		}
 		who = append(who, over)
@@ -529,6 +596,9 @@ func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []st
 		pushes := a.mayPush(w) == wire.Yes
 		if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, folder, repo, wire.Yes) {
 			continue
+		}
+		if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) {
+			return false, nil, a.whyMergeAsks(w, linkedRules(list, folder, repo)), nil
 		}
 		if !pushes || f == rights.Around(list, w.Folder) {
 			return false, nil, a.whyWaits(w, true), nil

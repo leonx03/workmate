@@ -20,7 +20,7 @@ var statePlaces = map[string]string{
 	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
-	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
+	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, "temps": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
 	"addrsAt":   isAgain,                       // each app says its own addresses with its hello
@@ -43,6 +43,7 @@ var statePlaces = map[string]string{
 	"comes":  isAgain, // on disk, and there is no session yet; the server says again what to do
 	"moves":  isAgain, // on disk, and no session is handed on in it: its agent is gone, and nothing begins there
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
+	"drives": isAgain, // each app measures them itself, and says it with its hello. How low they were before does not go along
 	"missed": isAgain, // the page knows it from the steps
 	"behind": isAgain, // the server says again what is not on disk, and nothing begins before that where it held a folder
 	"update": isAgain, // but not while its inside has a message for the session; what was cut off is on disk

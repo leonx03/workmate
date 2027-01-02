@@ -144,6 +144,7 @@ type Action struct {
 	Dir     string // where it runs, if that is not the folder of the session
 	Now     string // where it surely runs, as the program of the agent says; nothing if that is not known
 	URL     string // for wire.Net
+	Host    string // for wire.Net: what a command in the sandbox wants to reach
 
 	Conversation string // of Claude Code, as the program itself calls it
 
@@ -226,6 +227,8 @@ type Job struct {
 	Again   *Again    // what comes before the message, unless the agent got it since the last summary
 	Earlier string    // the folder with those of earlier messages, if there are any
 	Hidden  []string  // files and folders that the agent may not read; a name in it can be a pattern
+	Copies  []string  // patterns of more that it leaves out of a search
+	Rules   string    // the file for these, if they are too long for its command line
 	Only    bool      // it works with Model and no other; that is its full name then. See only.go
 	Since   time.Time // when the message came in, to measure from
 	Joins   bool      // a person sent the message, so it may join the turn that runs
@@ -667,6 +670,7 @@ func (h *Host) start(j Job) (*run, error) {
 		if h.Bare {
 			args = append(args, "--tools", "")
 		}
+		args = fitting(j, args)
 		if j.Account.Kind == wire.Own {
 			more, size := ownModel(j.Account, j.Model, j.Room.Size)
 			env = append(env, more...)

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
@@ -173,7 +174,7 @@ func TestAnAgentGetsNoFurtherThanTheTable(t *testing.T) {
 		if l.merges("in", l.shop, "me/shop") == no {
 			t.Errorf("%s: it merges: %v", when, no)
 		}
-		for c, no := range map[string]bool{"git push origin HEAD": no, "git -C " + slashed(l.shop) + " push origin HEAD": no, "cd " + slashed(l.shop) + " && gh pr create --fill": away, "gh pr create -R me/shop": away, "gh pr merge 3 -R me/shop": no} {
+		for c, no := range map[string]bool{"git push origin HEAD": no, "git -C " + slashed(l.shop) + " push origin HEAD": no, "cd " + slashed(l.shop) + " && gh pr create --fill": no, "gh pr create -R me/shop": no, "gh pr list -R me/shop": away, "gh pr merge 3 -R me/shop": no} {
 			if got := runIn(x.app, "in", c); (got == wire.No) != no {
 				t.Errorf("%s: %s: %s", when, c, got)
 			}
@@ -977,6 +978,180 @@ func TestAgentsAroundAMoveHearWhatIsClosed(t *testing.T) {
 	if told := x.app.toldClosed(x.app.works.get(ids[one])); slices.ContainsFunc(told, func(p string) bool { return strings.Contains(p, "shop") }) {
 		t.Errorf("closed to the other one are %q", told)
 	}
+}
+
+// around is a folder with closed places in it, a session at rest in it, another one in the same folder, and
+// one in a folder that has nothing to do with it.
+type around struct {
+	*mover
+	one       string
+	ids       []string // the last one is elsewhere
+	shop, box string   // a closed folder, and one with a deleted folder in it
+	area      string   // a folder around a closed one
+}
+
+func newAround(t *testing.T) *around {
+	t.Helper()
+	x := &around{mover: newMover(t)}
+	x.one, x.shop = x.links("one"), x.links("one", "shop")
+	part := x.links("one", "area", "part")
+	x.area = filepath.Dir(part)
+	for _, at := range []string{x.shop, part} {
+		let(t, x.app, wire.Change{Folder: at, Account: "c", What: wire.Who, To: wire.No})
+	}
+	old := folder(t, x.one, "box", "old")
+	x.box = filepath.Dir(old)
+	gone := Deleted{ID: "gone", Path: old, Dir: filepath.Join(x.box, git.Beside, "gone")} // it went there while nothing around it was linked
+	folder(t, gone.Dir)
+	ok(t, os.Rename(old, filepath.Join(gone.Dir, "old")))
+	ok(t, x.app.keep(func(c *Config) { c.Deleted = append(c.Deleted, gone) }))
+	for _, at := range []string{x.one, x.one, x.links("two")} {
+		x.work = at
+		x.begin("answer one (ends)")
+		eventually(t, "it is done", func() bool { return x.count(wire.Done) == 1 })
+		x.ids = append(x.ids, x.id)
+	}
+	return x
+}
+
+func (x *around) begun() int {
+	x.t.Helper()
+	b, err := os.ReadFile(filepath.Join(x.dir, "heard.brief"))
+	ok(x.t, err)
+	return len(strings.Fields(strings.ReplaceAll(string(b), " ", "_")))
+}
+
+// hears has each session go on, and counts which began anew for it. Those around it have to, if anew says so.
+func (x *around) hears(what string, anew bool) {
+	x.t.Helper()
+	for i, id := range x.ids {
+		x.id = id
+		n, was := x.count(wire.Done), x.begun()
+		x.say("answer two (ends)")
+		eventually(x.t, "it is done", func() bool { return x.count(wire.Done) == n+1 })
+		if got, want := x.begun() != was, anew && i < len(x.ids)-1; got != want {
+			x.t.Errorf("%s: session %d began anew: %v", what, i, got)
+		}
+		if n := x.count(wire.Stopped) + x.count(wire.Failed); n > 0 {
+			x.t.Errorf("%s: session %d was stopped", what, i)
+		}
+	}
+}
+
+// closes checks that a place in there is closed to the sessions around it, and nothing at its old place.
+func (x *around) closes(what, at, old string) {
+	x.t.Helper()
+	told := x.app.toldClosed(x.app.works.get(x.ids[0]))
+	in := func(top string) bool { return slices.ContainsFunc(told, func(p string) bool { return within(top, p) }) }
+	if !in(at) || in(old) {
+		x.t.Errorf("%s: closed are %q", what, told)
+	}
+}
+
+// halfway gives a folder another name while the disk takes nothing more once the setup follows. The function
+// lets the app finish it.
+func (x *around) halfway(path, name string) (goesOn func()) {
+	x.t.Helper()
+	file, kept := x.app.moves.path, x.app.moves.path+".kept"
+	first := true
+	x.app.moves.step = func(at string) error {
+		if at == "setup" && first {
+			first = false
+			if err := os.Rename(file, kept); err != nil {
+				return err
+			}
+			return os.MkdirAll(filepath.Join(file, "in the way"), 0o700)
+		}
+		return nil
+	}
+	var out Moved
+	if code, text := looksAndMoves(x.t, x.app, path, name, &out); there(path) || !there(kept) || x.app.moves.isCut() {
+		x.t.Fatal(code, text)
+	}
+	return func() {
+		x.t.Helper()
+		ok(x.t, errors.Join(os.RemoveAll(file), os.Rename(kept, file)))
+		x.over()
+	}
+}
+
+// An agent at rest in a folder around one that gets another name goes on with what is closed in there by the
+// new name: the folder itself, one in it, or a deleted folder that waits in it. One elsewhere goes on.
+func TestAgentsAroundANewNameHearWhatIsClosed(t *testing.T) {
+	x := newAround(t)
+	plain := folder(t, x.one, "plain")
+	for _, c := range []struct {
+		what, from string
+		anew       bool
+	}{{"the closed folder", x.shop, true}, {"one around it", x.area, true}, {"one with a deleted folder", x.box, true}, {"one with nothing closed", plain, false}} {
+		var out Moved
+		if code, text := looksAndMoves(t, x.app, c.from, "new "+filepath.Base(c.from), &out); code != 200 || !out.Done {
+			t.Fatalf("%s: %d %s", c.what, code, text)
+		}
+		x.over()
+		if x.hears(c.what, c.anew); c.anew {
+			x.closes(c.what, out.To, c.from)
+		}
+		if code, back, text := goesBack(t, x.app, out.ID); code != 200 || !back.Done {
+			t.Fatalf("%s, back: %d %s", c.what, code, text)
+		}
+		x.over()
+		if x.hears(c.what+", back", c.anew); c.anew {
+			x.closes(c.what+", back", c.from, out.To)
+		}
+	}
+}
+
+// One at work in a folder around it keeps the folder where it is, and its turn. One that begins a turn while
+// the last steps wait ends that turn itself.
+func TestAnAgentAtWorkAroundANewName(t *testing.T) {
+	x := newAround(t)
+	x.id = x.ids[0]
+	x.say("a command")
+	eventually(t, "it asks", func() bool { return x.count(wire.Ask) == 1 })
+	var out Moved
+	if code, _ := looksAndMoves(t, x.app, x.box, "boxes", &out); code != 409 || !slices.Contains(rows(out.ToMove), wayAround+" "+x.id) || !there(x.box) {
+		t.Fatalf("%d %+v", code, out)
+	}
+	if !slices.Contains(x.app.opt.Agent.Live(), x.id) || x.count(wire.Stopped) > 0 {
+		t.Error("it is not at work any more")
+	}
+	x.app.halt(x.id)
+	x.app.opt.Agent.End(x.id, "a person stopped it")
+	eventually(t, "it can go on", func() bool { return !slices.Contains(x.app.opt.Agent.Live(), x.id) })
+
+	// Nothing begins during the steps. If they wait for the disk, the other folders go on.
+	goesOn := x.halfway(x.box, "boxes")
+	x.id = x.ids[1]
+	x.say("a command")
+	eventually(t, "it asks", func() bool { return x.count(wire.Ask) == 1 })
+	goesOn()
+	if !slices.Contains(x.app.opt.Agent.Live(), x.id) || x.count(wire.Stopped) > 0 {
+		t.Error("its turn is gone")
+	}
+}
+
+// What agents heard before the first try counts, also if the app can only finish it with a later one. And a
+// folder that keeps its name has nobody begin anew.
+func TestANewNameThatNeedsAnotherTry(t *testing.T) {
+	x := newAround(t)
+	x.halfway(x.box, "boxes")()
+	x.closes("later", filepath.Join(x.one, "boxes"), x.box)
+	x.hears("later", true)
+
+	x.app.moves.step = func(at string) error {
+		if at == "marked" {
+			return os.Mkdir(filepath.Join(x.one, "chest"), 0o700)
+		}
+		return nil
+	}
+	var out Moved
+	if looksAndMoves(t, x.app, filepath.Join(x.one, "boxes"), "chest", &out); there(filepath.Join(x.one, "chest", git.Beside)) {
+		t.Fatalf("it got the name: %+v", out)
+	}
+	x.app.moves.step = nil
+	x.over()
+	x.hears("it keeps its name", false)
 }
 
 // ---- Where it can go, and who may ask it ----

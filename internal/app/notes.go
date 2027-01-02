@@ -394,6 +394,11 @@ func (a *App) keepTold(hash, text string) {
 	}
 }
 
+// rulesAt is where the agent of a session finds what is closed to it, if that is long.
+func (a *App) rulesAt(session string) string {
+	return filepath.Join(a.opt.Dir, "closed", filepath.Base(session)+".json")
+}
+
 // skillsAt is where a session finds the files of its skills.
 func (a *App) skillsAt(session, place string) string {
 	if place != wire.Direct {

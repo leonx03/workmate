@@ -138,6 +138,49 @@ func TestATurnThatBringsNothing(t *testing.T) {
 	}
 }
 
+// An app from before has neither of the two tools, and knows nothing of an answer that nobody gave.
+// Then each turn shows and nothing is left to choose, and what a thread asks is answered as ever.
+func TestAnOlderAppUnderANewerServer(t *testing.T) {
+	c := newCalm(t)
+	c.l.hello.Nobody, c.l.hello.Keeps, c.l.hello.Tools = false, false, 0
+	c.happen(c.kid, well("I painted it.")...)
+	c.takes(c.boss)
+	c.happen(c.boss, c.uses(own+"read_session", "")...)
+	c.happen(c.boss, well("Its checks run.")...)
+	if x := c.session(c.boss); c.hidden() || x.Shown != 0 || x.Now == nil || x.Now.Text != "Its checks run." {
+		t.Errorf("%+v %+v", x, x.Now)
+	}
+
+	c.write(c.kid, "and the door?")
+	c.takes(c.kid)
+	waits := func(want string) {
+		t.Helper()
+		code, raw := c.do("phone", "GET", "/api/sessions/"+c.boss+"/waiting", nil)
+		var got struct{ Asks []waitingAsk }
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &got) != nil || names(got.Asks) != want {
+			t.Errorf("%d %s", code, raw)
+		}
+	}
+	waits("")
+	for _, ok := range []bool{true, false} {
+		ask := c.asks(c.kid, "git push")
+		waits(c.kid + " " + ask + " " + c.kid)
+		answers(c.l)
+		if code, text := c.do("phone", "POST", "/api/sessions/"+c.kid+"/answer", map[string]any{"id": ask, "ok": ok}); code != http.StatusNoContent {
+			t.Fatal(code, text)
+		}
+		if got := answers(c.l); len(got) != 1 || got[0].Type != wire.Answer || got[0].Session != c.kid || got[0].ID != ask || got[0].OK != ok || got[0].Nobody {
+			t.Errorf("the app gets %+v", got)
+		}
+		waits("")
+	}
+	for _, ev := range c.steps(c.boss) {
+		if ev.Kind == wire.LeftChoice || ev.Kind == wire.Quiet {
+			t.Errorf("%+v", ev)
+		}
+	}
+}
+
 // From a turn that is hidden, each of these breaks one thing, and then it shows.
 func TestWhatAlwaysShows(t *testing.T) {
 	asked := func(ev wire.Event) func(*calm) { // in the turn of the coordinator

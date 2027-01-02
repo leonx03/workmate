@@ -2,8 +2,11 @@ package server
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,10 +30,11 @@ type keyBook struct {
 	told  map[string]*toldKey      // by key change
 }
 
-// toldKey is what a thread heard of one, so that it never gets more than was laid down.
+// toldKey is what a thread heard of one, so that it never gets more than was laid down. A server
+// that started again reads it from the conversation.
 type toldKey struct {
 	began, over bool
-	asks        []laid.Ask // by number. A server that started again has 0 for one before it
+	asks        []laid.Ask // by number, with 0 for one that the thread never got
 }
 
 var (
@@ -309,6 +313,58 @@ func (x *toldKey) may(q wire.KeyTell) (may, did bool) {
 	return !x.over, x.over
 }
 
+// add takes that the thread has this. Only for what it may hear.
+func (x *toldKey) add(q wire.KeyTell) {
+	switch {
+	case q.Ask != 0:
+		x.asks = append(append(x.asks, make([]laid.Ask, q.N-1-len(x.asks))...), q.Ask)
+	case q.End == laid.AtWork:
+		x.began = true
+	default:
+		x.over = true
+	}
+}
+
+// keyMessage is the name of the message with which a thread hears this. The same thing has the same
+// name, so the conversation itself says what was told, in the same write. It is a sum, and who does
+// not have the random number of the key change learns nothing from it.
+func keyMessage(computer string, q wire.KeyTell) string {
+	what := "over" // there is one end, whichever it is
+	switch {
+	case q.Ask != 0:
+		what = fmt.Sprintf("question %d %d", q.N, q.Ask)
+	case q.End == laid.AtWork:
+		what = "began"
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %s", computer, q.ID, what))
+	return strings.ToLower(base32.StdEncoding.EncodeToString(sum[:])[:26])
+}
+
+// heardKey reads in the conversation what the thread heard of a key change.
+func (s *Server) heardKey(computer string, q wire.KeyTell) (*toldKey, error) {
+	names := map[string]wire.KeyTell{}
+	can := func(y wire.KeyTell) {
+		y.ID = q.ID
+		names[keyMessage(computer, y)] = y
+	}
+	can(wire.KeyTell{End: laid.AtWork})
+	can(wire.KeyTell{End: laid.DidNotStart}) // stands for each end
+	for n := 1; n <= mostKept; n++ {
+		for ask := laid.Ask(1); ask.String() != ""; ask++ {
+			can(wire.KeyTell{N: n, Ask: ask})
+		}
+	}
+	x := &toldKey{}
+	err := s.store.Walk(q.Session, func(ev wire.Event) {
+		if y, is := names[ev.ID]; is && ev.Kind == wire.User && ev.By == wire.Self {
+			if may, _ := x.may(y); may {
+				x.add(y)
+			}
+		}
+	})
+	return x, err
+}
+
 // tellKey gives the thread that asked for a key change what was laid down. 410 is that it
 // will never hear it, and any other error that the app has to try it again.
 func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
@@ -330,20 +386,25 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 		never()
 		return
 	}
-	if me.Alone >= maxAlone || me.Halter != "" { // it hears it once a person wrote something there
-		http.Error(w, "this session does not hear it before the user writes in it", http.StatusConflict)
+	if me.Alone >= maxAlone || me.Awaits || me.Halter != "" { // it hears it once somebody wrote something there
+		http.Error(w, "this session does not hear it before somebody writes in it", http.StatusConflict)
 		return
+	}
+	id := c.id + " " + q.ID
+	s.keys.mu.Lock()
+	x := s.keys.told[id]
+	s.keys.mu.Unlock()
+	if x == nil { // reports is held, so nothing comes in between
+		if x, err = s.heardKey(c.id, q); err != nil {
+			http.Error(w, errStorage.Error(), http.StatusConflict)
+			return
+		}
 	}
 	s.keys.mu.Lock()
 	if s.keys.told == nil {
 		s.keys.told = map[string]*toldKey{}
 	}
-	id := c.id + " " + q.ID
-	x := s.keys.told[id]
-	if x == nil {
-		x = &toldKey{}
-		s.keys.told[id] = x
-	}
+	s.keys.told[id] = x
 	may, did := x.may(q)
 	s.keys.mu.Unlock()
 	switch {
@@ -359,20 +420,13 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{Text: text} })
+	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{ID: keyMessage(c.id, q), Text: text} })
 	if err != nil || evs == nil {
 		http.Error(w, cmp.Or(err, errStorage).Error(), http.StatusConflict)
 		return
 	}
 	s.keys.mu.Lock() // reports was held, so nothing came in between
-	switch {
-	case q.Ask != 0:
-		x.asks = append(append(x.asks, make([]laid.Ask, q.N-1-len(x.asks))...), q.Ask)
-	case q.End == laid.AtWork:
-		x.began = true
-	default:
-		x.over = true
-	}
+	x.add(q)
 	s.keys.mu.Unlock()
 	s.pushEvents(me.ID, evs)
 	s.deliver(me.ID, evs)

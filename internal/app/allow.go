@@ -41,6 +41,12 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 						folders = append(folders, f)
 					}
 				}
+				_, more := a.inTwins(w, rules, real)
+				for _, f := range more {
+					if !slices.Contains(folders, f) {
+						folders = append(folders, f)
+					}
+				}
 			}
 			if len(folders) > 0 {
 				return kindsIn(folders)
@@ -54,6 +60,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			if w.Place != wire.Sandbox {
 				real, err := a.realOf(w, p)
 				if err != nil || len(rules.others(w, real)) > 0 {
+					return nil
+				}
+				if in, _ := a.inTwins(w, rules, real); in != wire.Yes {
 					return nil
 				}
 			}
@@ -91,6 +100,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 		}
 		return out
 	case wire.Net:
+		if act.Host != "" {
+			return []string{kinds.Reach + act.Host}
+		}
 		if act.URL == "" {
 			return []string{kinds.Search}
 		}
@@ -129,7 +141,8 @@ func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
 // a kind: those of the session itself and the folder for temporary files, and
 // nothing with sign-ins, keys or a folder that is closed to the model in it.
 func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
-	shutHere := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
+	closed := a.closedFrom(w.Folder)
+	shutHere := append(slices.Clone(closed), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
 	for _, d := range []string{os.TempDir(), tmp} {
 		if real, err := filepath.EvalSymlinks(d); err == nil && filepath.IsAbs(real) {
@@ -148,14 +161,36 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 			return false
 		}
 		at := allNames(real)
+		if in, _ := a.inTwins(w, rules, real); in != wire.Yes || slices.ContainsFunc(a.twins(w, rules, real), func(t twin) bool { return shuts(closed, t.at) }) {
+			return false
+		}
 		if shuts(shutHere, real) || rules.never(real, w.Account, w.Real) ||
 			slices.ContainsFunc(shutHere, func(c string) bool {
 				return slices.ContainsFunc(at, func(name string) bool { return under(name, c) })
 			}) {
 			return false
 		}
-		return real == own || a.inside(w, session, path) || slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
+		if real == own || a.inside(w, session, path) {
+			return !a.asksBelow(w, rules, real)
+		}
+		return slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
 	}
+}
+
+// asksBelow reports whether a place is in a linked folder below that of the session
+// where commands ask or are never, because of a rule that is not the one of the session's own folder.
+// What a person approved here does not count there. A folder that only follows this one
+// asks nothing of its own.
+func (a *App) asksBelow(w work, rules ruler, real string) bool {
+	here := rights.Around(rules.list, w.Folder)
+	return slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool {
+		ruled := func(account, what string) bool {
+			up := rights.RuleOf(rules.list, f, account, what)
+			return up != nil && up != rights.RuleOf(rules.list, here, account, what)
+		}
+		r := rights.Of(f, w.Account)
+		return !a.letInto(w, f) && (rights.Least(r.Run, wire.Yes) != wire.Yes && ruled(w.Account, wire.Run) || rights.Least(r.Write, wire.Yes) != wire.Yes && ruled(w.Account, wire.Write) || !f.Direct && ruled("", wire.Place))
+	})
 }
 
 // auto reports whether what would ask goes on by itself for a session: putting
@@ -176,6 +211,8 @@ const (
 	whyPush    = "This looks like a push, and pushing is not on yes here"
 	whyMerge   = "This looks like a merge at GitHub, and pushing is not on yes here"
 	whyNever   = "This looks like a push or a merge, and that is never allowed there"
+	whyHub     = "This changes something at GitHub, and pushing is not on yes here"
+	whyHubNo   = "This changes something at GitHub, and pushing is never allowed there"
 	whyOneAway = "A repository of this session was unlinked from GitHub, so no command here reaches GitHub. For the other ones the push tool works, and a new session can do all"
 	whyRelease = "This is a release to production"
 	whyLand    = "This can go live by itself"
@@ -298,6 +335,14 @@ func (a *App) why(session string, act agent.Action) string {
 		for _, p := range about(a.kindsOf(session, act), kinds.Folder) {
 			into = append(into, rights.Find(a.rules(w), p))
 		}
+		if rules := rulerOf(a.rules(w)); !boxed && len(into) == 0 {
+			for _, p := range act.Paths {
+				if real, err := a.realOf(w, p); err == nil {
+					_, more := a.inTwins(w, rules, real)
+					into = append(into, more...)
+				}
+			}
+		}
 		if len(into) > 0 && !slices.Contains(into, nil) {
 			return a.whyInto(w, into...)
 		}
@@ -383,7 +428,13 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 		return "", nil
 	}
 	if a.pushThere(w, act) != wire.Yes {
+		if says, only := a.mergeRules(w, act); only {
+			return a.whyMergeAsks(w, says), nil
+		}
 		return whyPush, nil
+	}
+	if a.changesThere(w, act) != wire.Yes {
+		return whyHub, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), longSeen)
 	defer cancel()
@@ -430,7 +481,8 @@ func (a *App) looks(w work) func(string) bool {
 }
 
 // pushThere gives the right to push in the linked folders where a command
-// pushes or merges, if those are others than the one of the session. It is no
+// pushes or merges, if those are others than the one of the session, and for a
+// merge also by the rules of the repository that it names. It is no
 // where a command uses gh in one that stays away from GitHub, or leaves the one
 // repository that a folder is open for.
 func (a *App) pushThere(w work, act agent.Action) string {
@@ -455,10 +507,199 @@ func (a *App) pushThere(w work, act agent.Action) string {
 			real = g.Dir
 		}
 		for _, f := range rules.others(w, real) {
-			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Reach(f, w.Account, w.Real))); f.Local {
+			says := rights.Of(f, w.Account).Push
+			if g.Merge {
+				says = rights.MergeSays(rules.list, f, w.Account)
+			}
+			if level = rights.Least(level, rights.Least(says, rights.Reach(f, w.Account, w.Real))); f.Local {
 				level = wire.No
 			}
 		}
+		level = rights.Least(level, rights.Least(a.pushInCopy(w, rules, real), a.pushInClone(w, rules, real)))
+		if !g.Merge {
+			continue
+		}
+		for _, x := range copiesOf(w, g.Vague, g.Repo) {
+			level = rights.Least(level, a.pushOfCopy(w, x))
+		}
+		level = rights.Least(level, a.pushByName(w, rules, real, g.Repo))
+	}
+	return level
+}
+
+// copiesOf gives the copies of a session that a command is about by the name of a repository. If it
+// cannot be told which one it is, each counts.
+func copiesOf(w work, vague bool, repos ...string) (out []repoCopy) {
+	for _, x := range w.Copies {
+		if vague || slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// namedRules gives the folders with the rules for a repository that a command names and of which the
+// session has no copy, as the merge tool finds them: those that it is linked to, with their clones. If
+// more folders have it, those around where the command runs count, or else those around the session, or
+// else all. They do not count for a session whose own folder is such a clone.
+func namedRules(list []wire.Folder, w work, dir, repo string) []*wire.Folder {
+	if repo == "" || len(copiesOf(w, false, repo)) > 0 || slices.ContainsFunc(list, func(f wire.Folder) bool {
+		return hasRepo(&f, repo) && within(clonePath(f.Path, repo), w.Folder)
+	}) {
+		return nil
+	}
+	for _, at := range []string{dir, w.Folder} {
+		if out := linkedRules(list, at, repo); len(out) > 0 {
+			return out
+		}
+	}
+	return linkedRules(list, "", repo)
+}
+
+// pushByName gives the right to push by those rules. It asks only where somebody set that.
+func (a *App) pushByName(w work, rules ruler, dir, repo string) string {
+	level := wire.Yes
+	for _, f := range namedRules(rules.list, w, dir, repo) {
+		level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		if rights.Reach(f, w.Account, w.Real) == wire.No {
+			return wire.No
+		} else if rights.SetToAsk(rules.list, f, w.Account, w.Real) && !a.letInto(w, f) {
+			level = rights.Least(level, wire.Asks)
+		}
+	}
+	return level
+}
+
+// mergeRules gives the folders that have a say about the merges in a command, and whether it has those
+// and pushes nothing.
+func (a *App) mergeRules(w work, act agent.Action) (says []*wire.Folder, only bool) {
+	list := a.rules(w)
+	rules, lands := rulerOf(list), kinds.Landings(act.Command, startOf(w, act))
+	says = []*wire.Folder{rights.Around(list, w.Folder)}
+	only = len(lands) > 0
+	for _, g := range lands {
+		if !g.Merge {
+			only = false
+			continue
+		}
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
+			real = g.Dir
+		}
+		says = append(append(says, rules.others(w, real)...), a.cloneRules(w, rules, real)...)
+		for _, x := range copiesOf(w, g.Vague, g.Repo) {
+			says = append(says, copyRules(list, x.Clone)...)
+		}
+		says = append(says, namedRules(list, w, real, g.Repo)...)
+	}
+	return says, only
+}
+
+// whyNoPush says why a command that pushes or merges is refused. For a merge it names the folder
+// whose rule that is.
+func (a *App) whyNoPush(w work, act agent.Action) string {
+	if says, only := a.mergeRules(w, act); only {
+		list := a.rules(w)
+		for _, f := range says {
+			if f != nil && rights.NoMerge(list, f, w.Account) != nil {
+				return whyNever + byRule(list, w, f)
+			}
+		}
+	}
+	return whyNever
+}
+
+// ruledPush is what a folder says about pushing, where a command goes on by itself. It asks only
+// where somebody set that.
+func ruledPush(list []wire.Folder, f *wire.Folder, account string) string {
+	level := pushSays(f, account)
+	if f.Local {
+		return wire.No
+	} else if level == wire.Asks && !rights.PushSetToAsk(list, f, account) {
+		return wire.Yes
+	}
+	return level
+}
+
+// pushInCopy gives the right to push from a place in a copy of a session, by the rules of what it
+// is a copy of: as the tool for pushing has it, or for a copy of another session as in the clone.
+func (a *App) pushInCopy(w work, rules ruler, real string) string {
+	level := wire.Yes
+	for _, t := range a.twins(w, rules, real) {
+		if i := slices.IndexFunc(w.Copies, func(x repoCopy) bool { return x.Clone == t.clone }); i >= 0 {
+			level = rights.Least(level, a.pushOfCopy(w, w.Copies[i]))
+			continue
+		}
+		for _, f := range rules.others(w, t.clone) {
+			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		}
+	}
+	return level
+}
+
+// pushInClone gives the right to push from a place in the clone of a linked repository, or in a copy
+// of it, by the rules that the tool for pushing has for a copy. They do not count for a session whose
+// own folder is that clone: there the tool goes by that folder alone.
+func (a *App) pushInClone(w work, rules ruler, real string) string {
+	level := wire.Yes
+	for _, f := range a.cloneRules(w, rules, real) {
+		level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+	}
+	return level
+}
+
+// cloneRules gives the folders with those rules.
+func (a *App) cloneRules(w work, rules ruler, real string) (out []*wire.Folder) {
+	places := with([]string{real}, allNames(real)...)
+	for _, t := range a.twins(w, rules, real) {
+		places = with(places, t.at)
+	}
+	for i, n := range rules.names {
+		for _, repo := range rules.list[rules.of[i]].Repos {
+			name := repo[strings.LastIndexByte(repo, '/')+1:]
+			clone := filepath.Join(n.Path, name)
+			if under(clone, w.Folder) || !slices.ContainsFunc(places, func(p string) bool { return under(clone, p) }) {
+				continue
+			}
+			out = append(out, copyRules(rules.list, filepath.Join(rules.list[rules.of[i]].Path, name))...)
+		}
+	}
+	return out
+}
+
+// pushOfCopy is mayPushCopy for a command: what the tool for pushing does without a question is a yes.
+func (a *App) pushOfCopy(w work, x repoCopy) string {
+	level := a.mayPushCopy(w, x)
+	if level == wire.Asks && !a.pushAsks(w, x.Clone, level) {
+		return wire.Yes
+	}
+	return level
+}
+
+// changesThere gives the right to push where a command changes something at GitHub with gh, such as
+// an issue or a pull request: by the rules of the repository that it names, or else where it runs.
+// Reading is always a yes. What the folder of the session itself says is not in it.
+func (a *App) changesThere(w work, act agent.Action) string {
+	level, rules := wire.Yes, rulerOf(a.rules(w))
+	for _, g := range kinds.Changes(act.Command, startOf(w, act)) {
+		copies := copiesOf(w, g.Vague, g.Repos...)
+		for _, x := range copies {
+			level = rights.Least(level, a.pushOfCopy(w, x))
+		}
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
+			real = g.Dir
+		}
+		for _, r := range g.Repos {
+			level = rights.Least(level, a.pushByName(w, rules, real, r))
+		}
+		if len(copies) > 0 && !g.Vague {
+			continue
+		}
+		for _, f := range rules.others(w, real) {
+			level = rights.Least(level, ruledPush(rules.list, f, w.Account))
+		}
+		level = rights.Least(level, rights.Least(a.pushInCopy(w, rules, real), a.pushInClone(w, rules, real)))
 	}
 	return level
 }
@@ -757,11 +998,14 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 }
 
 // refused says why a command directly on the computer may never go on, or nothing
-// if it may: it pushes or merges where that is never allowed, or it names a
-// linked folder where this account may not work.
+// if it may: it pushes, merges or changes something at GitHub where pushing is never
+// allowed, or it names a linked folder where this account may not work.
 func (a *App) refused(w work, act agent.Action) string {
 	if a.mayPush(w) == wire.No && len(kinds.Landings(act.Command, startOf(w, act))) > 0 || a.pushThere(w, act) == wire.No {
-		return whyNever
+		return a.whyNoPush(w, act)
+	}
+	if a.mayPush(w) == wire.No && len(kinds.Changes(act.Command, startOf(w, act))) > 0 || a.changesThere(w, act) == wire.No {
+		return whyHubNo
 	}
 	if to, folders := a.named(w, act); to == wire.No {
 		return "This account may not do that in " + folders[0].Path

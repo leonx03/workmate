@@ -60,6 +60,8 @@ type shift struct {
 
 	set  bool // the setup has the rules at the new place, and none at the old one
 	flat bool // move.json has it in the form of a rename; see readShift
+
+	told map[string][]string // what agents heard is closed, from before the first try to have all follow
 }
 
 // otherPlace is the form that move.json has for one that gets another folder around it. An app of before that
@@ -1164,13 +1166,19 @@ func (a *App) tellsGit(ctx context.Context, x shift) (mends []string) {
 func (a *App) follows() error {
 	m := &a.moves
 	x, _ := m.get()
-	s, told := withWide(a.setting(), x.Wide), map[string][]string{}
+	s, list := withWide(a.setting(), x.Wide), x.without(a.Config().Folders)
 	if x.crosses() {
 		if err := a.settles(s); err != nil {
 			return err
 		}
 		x, _ = m.get()
-		told = a.toldAll(x.others(a.Config().Folders)) // those for the new place are there already
+		list = x.others(a.Config().Folders) // those for the new place are there already
+	}
+	if x.told == nil {
+		x.told = a.toldAll(list)
+		m.mu.Lock()
+		m.now.told = x.told
+		m.mu.Unlock()
 	}
 	if err := a.works.rebase(x.at, func(id string, w *work) *work { return x.drops(x.Ends[id], w) }); err != nil {
 		return err
@@ -1253,9 +1261,11 @@ func (a *App) follows() error {
 	a.forgets(x)
 	a.enforce(old, a.Config().Folders)
 	a.recheckDesk()
+	why := "" // one that began a turn meanwhile ends that first
 	if x.crosses() {
-		a.tellsClosed(told)
+		why = "the linked folders inside this one changed; your next message goes on with that"
 	}
+	a.tellsClosed(x.told, why)
 	return nil
 }
 

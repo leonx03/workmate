@@ -124,6 +124,7 @@ type works struct {
 	bring   map[string]bool          // of those, the ones whose commits still have to leave the sandbox
 	making  map[string]bool          // tools that make a pull request
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
+	rests   map[string]bool          // of those sessions, the ones that only wait for room on a drive; see App.onTheWay
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending underway
@@ -131,6 +132,8 @@ type works struct {
 	leaving map[string]bool // sessions that were deleted, as long as Workmate cleans up after them
 	offs    int             // how often the use from sessions was switched off
 	asked   map[string]int  // by session, how often that was when it last asked to leave its sandbox
+
+	at func(place string) // for tests: it can hold up who is at atLooked or atCounts
 }
 
 // underway counts what is not done yet, as a WaitGroup does. But that panics if something
@@ -319,6 +322,43 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// onTheWay is preparing without the sessions that only wait for room on a drive. That can take
+// days, and until it ends nothing of them is here. Who goes by this keeps them from beginning
+// first, and looks after that: a session is in here again before it looks whether it may go on.
+func (a *App) onTheWay() []string {
+	defer a.works.isAt(atLooked) // once the lock is free
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	return slices.DeleteFunc(slices.Collect(maps.Keys(a.works.last)), func(id string) bool { return a.works.rests[id] })
+}
+
+// The two places where the order counts.
+const (
+	atLooked = "looked" // somebody knows who is on the way, and did nothing with it yet
+	atCounts = "counts" // a session that waited for room on a drive is about to be on the way again
+)
+
+func (w *works) isAt(place string) {
+	if w.at != nil {
+		w.at(place)
+	}
+}
+
+// resting notes that a session only waits for room on a drive, or that this is over.
+func (w *works) resting(session string, on bool) {
+	if !on {
+		w.isAt(atCounts)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.rests == nil {
+		w.rests = map[string]bool{}
+	}
+	if w.rests[session] = on; !on {
+		delete(w.rests, session)
+	}
+}
+
 // working lists the sessions that would notice it if they were stopped now,
 // each once and always in the same order.
 func (a *App) working() []string {
@@ -473,6 +513,17 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if a.update.enter(ctx, c.Session) != nil {
 			halted()
 			return
+		}
+		if woke == nil { // first, so that all below is looked at after it
+			waited, err := a.waitForDrive(ctx, c, job.Account)
+			if err != nil && ctx.Err() != nil {
+				halted()
+				return
+			} else if err != nil {
+				refuse(err.Error())
+				return
+			}
+			later = later || waited
 		}
 		if waited, err := a.passes(ctx, since, &c, &job, mine); err != nil {
 			halted()
@@ -643,16 +694,11 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if err != nil {
 			// What went wrong is told below.
 		} else if !job.Boxed {
-			job.Hidden = a.toldClosed(then())
 			job.Linked = c.Folder
 			job.Local = a.staysHere(a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
-			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
-				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
-					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
-				}
-			}
-			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
+			job.Hidden, job.Copies = a.toldPlaces(then(), job.Folder)
+			job.Rules = a.rulesAt(c.Session)
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
@@ -850,6 +896,10 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
+		}
+		if err := os.RemoveAll(a.rulesAt(c.Session)); err != nil {
+			log.Printf("the list of what was closed to a deleted session stays: %v", err)
+			later = true
 		}
 		if linked {
 			dir := filepath.Join(w.Folder, git.Dir, name)

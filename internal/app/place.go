@@ -407,11 +407,11 @@ func (a *App) toldAll(list []wire.Folder) map[string][]string {
 }
 
 // tellsClosed has the agents of sessions around the old and the new place begin anew, if something else
-// is closed to them there. The next message goes on with that.
-func (a *App) tellsClosed(was map[string][]string) {
+// is closed to them there. The next message goes on with that. With a reason one at work stops too.
+func (a *App) tellsClosed(was map[string][]string, why string) {
 	for id, now := range a.toldAll(a.Config().Folders) {
 		if old, known := was[id]; known && !slices.Equal(old, now) {
-			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+			a.opt.Agent.Renew(id, why)
 		}
 	}
 }

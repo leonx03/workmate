@@ -2,12 +2,15 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -275,11 +278,23 @@ func (j *joiningCodex) works() {
 
 // ---- With commands as the server gives them ----
 
+// does leaves a file that tells the agent what to do. Windows refuses that while the agent takes
+// the one of before away, so then it waits until that is gone.
 func (n *noted) does(what string) {
 	n.t.Helper()
-	if err := os.WriteFile(n.file()+what, nil, 0o600); err != nil {
+	err := os.WriteFile(n.file()+what, nil, 0o600)
+	for end := time.Now().Add(inTime); beingTaken(err) && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		err = os.WriteFile(n.file()+what, nil, 0o600)
+	}
+	if err != nil {
 		n.t.Fatal(err)
 	}
+}
+
+// beingTaken reports whether Windows says that somebody else has the file, or that it is being deleted.
+func beingTaken(err error) bool {
+	const denied, sharing = syscall.Errno(5), syscall.Errno(32)
+	return runtime.GOOS == "windows" && (errors.Is(err, denied) || errors.Is(err, sharing))
 }
 
 // reads lets the agent read what waits, once it has this message too. That one is given is written

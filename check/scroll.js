@@ -294,12 +294,14 @@ const cases = {
   'end-again': async t => { // who goes back to the end goes along again
     await t.up(150); await comes(t, 'text'); await t.still('150 px up'); await t.do(async () => { W.marks = null; W.end(); await W.frames(2) }); await comes(t, 'text'); await t.atEnd('back at the end');
     await t.do(async () => { W.up(150); await W.frames(2); W.end(); W.up(3); W.end(); W.news.text(); await W.frames(3) }); await t.atEnd('back at the end before the event');
-    // What was in sight up there folds a moment later, also while something new comes in.
-    for (const last of ['step', 'text']) for (const px of [10, 150]) for (const ms of [0, 60, 140, 200]) {
+  },
+  // What was in sight up there folds a moment later, also while something new comes in. Each is a case of its own, so that the limit of a case is not for the sum of them.
+  ...Object.fromEntries(['step', 'text'].flatMap(last => [10, 150].map(px => [`end-again-${last}-${px}`, async t => {
+    for (const ms of [0, 60, 140, 200]) {
       await t.up(px); for (const what of ['text', 'step', 'text', 'step', 'text', last]) await comes(t, what);
       await t.do(async ([ms]) => { W.marks = null; W.end(); await new Promise(r => setTimeout(r, ms)); W.news.text(); await W.frames(3) }, ms); await t.atEnd(`back at the end from ${px} px up, a text after ${ms} ms`); await t.do(async () => { await new Promise(r => setTimeout(r, 200)); await W.frames(2) }); await t.atEnd(`and a moment later, ${ms} ms`);
     }
-  },
+  }]))),
   'end-folds': async t => { // what stood in sight folds right when the box of the message got higher, before the page heard of that
     const box = t.p.getByRole('textbox', {name: 'Message', exact: true});
     for (const last of ['step', 'text']) {

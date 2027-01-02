@@ -211,6 +211,12 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 		}},
 		{handler: "updateWord", method: "POST", person: 409, path: func() (string, string) { return "/api/update", `{"id":"none","do":"close"}` }},
 		{handler: "adminWord", method: "POST", person: 403, path: func() (string, string) { return "/api/computers/" + pc + "/admin", `{"do":"on"}` }},
+		{handler: "closeDrive", method: "POST", person: 204, path: func() (string, string) {
+			if code, text := h.do(h.App(), "POST", "/api/app/disk", `[{"name":"C:","free":1,"total":100,"level":"almost","on":[]}]`); code != 204 {
+				t.Fatal(code, text)
+			}
+			return "/api/drives/close", `{"computer":"` + pc + `","drive":"C:","level":"almost"}`
+		}},
 		{handler: "readKeys", method: "GET", person: 200, path: func() (string, string) { return "/api/keychanges", "" }},
 		{handler: "keyWord", method: "POST", person: 409, path: func() (string, string) { return "/api/keychanges", `{"computer":"none","do":"start"}` }},
 		{handler: "showScreen", method: "GET", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/screen", "" }},

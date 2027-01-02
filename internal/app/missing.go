@@ -99,6 +99,7 @@ func (a *App) tellMissing(ctx context.Context, again bool) {
 
 func (a *App) watchMissing(ctx context.Context) {
 	for ctx.Err() == nil {
+		a.tellDrives(ctx)
 		pause(ctx, missingEvery)
 		a.settleOpened(ctx)
 		a.tellMissing(ctx, false)

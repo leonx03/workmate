@@ -189,6 +189,7 @@ type PrivateRefused struct {
 type Private struct {
 	text, keys string // folders
 	unlock     func()
+	alone      bool // the disk has locks, so no other server has the folders
 
 	using sync.RWMutex // held for reading by each call until it is done, so that Close waits for those
 
@@ -313,7 +314,8 @@ func readQuietly(path string) (b []byte, err error) {
 // cannot be opened does not stop the others: see List.
 func OpenPrivate(dir, keys string) (_ *Private, err error) {
 	var unlock func()
-	if err := quietly(func() (err error) { unlock, err = Lock(dir); return err }); err != nil {
+	var alone bool
+	if err := quietly(func() (err error) { unlock, alone, err = lockDir(dir); return err }); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -321,7 +323,7 @@ func OpenPrivate(dir, keys string) (_ *Private, err error) {
 			unlock()
 		}
 	}()
-	p := &Private{text: filepath.Join(dir, "threads"), keys: keys, unlock: unlock,
+	p := &Private{text: filepath.Join(dir, "threads"), keys: keys, unlock: unlock, alone: alone,
 		all: map[PrivateID]*private{}, refused: map[PrivateID]error{}, rests: map[PrivateID]bool{}, going: map[PrivateID]chan struct{}{}}
 	for _, d := range []string{p.keys, p.text} {
 		if err := quietly(func() error { return os.MkdirAll(d, 0o700) }); err != nil {
@@ -418,6 +420,7 @@ func (p *Private) Close() {
 		t.forget()
 		t.mu.Unlock()
 	}
+	p.here.Forget()
 	p.unlock()
 }
 
@@ -426,10 +429,13 @@ func (t *private) forget() {
 	t.key = nil
 }
 
+// aKey is told of each key of a thread that comes into memory. A test looks whether it goes again.
+var aKey = func([]byte) {}
+
 var errErased = errors.New("this key was removed")
 
 // load reads all of a thread that has a key. It changes nothing.
-func (p *Private) load(id PrivateID) (*private, error) {
+func (p *Private) load(id PrivateID) (_ *private, err error) {
 	locked, err := readQuietly(p.keyFile(id))
 	if err != nil {
 		return nil, err
@@ -446,9 +452,16 @@ func (p *Private) load(id PrivateID) (*private, error) {
 		return nil, why
 	}
 	t := &private{id: id, seen: map[string]int64{}, row: PrivateThread{ID: id}}
+	defer func() {
+		if err != nil {
+			t.forget()
+		}
+	}()
 	if t.key, err = here.Open(locked); err != nil {
 		return nil, err
-	} else if len(t.key) != chacha20poly1305.KeySize {
+	}
+	aKey(t.key)
+	if len(t.key) != chacha20poly1305.KeySize {
 		return nil, seal.ErrOther
 	}
 	b, err := readQuietly(p.nowFile(id))
@@ -632,21 +645,54 @@ func (t *private) steps(about *PrivateAbout, evs []wire.Event) (in inPart, out [
 	return in, out, nil
 }
 
-// locks gives what locks the key of a new thread.
+// locks gives what locks the key of a new thread. It makes the file for that if there is none or it
+// is damaged, but only if no thread can need the one that was there.
 func (p *Private) locks() (*seal.Here, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if errors.Is(p.why, seal.ErrNoFile) {
-		if len(p.all)+len(p.refused)+len(p.going) > 0 { // it was there, and may come back
-			return nil, seal.ErrOther
-		}
-		here, err := seal.NewHere(filepath.Join(p.keys, hereFile))
-		if err != nil {
-			return nil, err
-		}
-		p.here, p.why = here, nil
+	if p.why == nil {
+		return p.here, nil
 	}
-	return p.here, p.why
+	file := filepath.Join(p.keys, hereFile)
+	here, err := (*seal.Here)(nil), p.why
+	needed := len(p.all)+len(p.refused)+len(p.going) > 0
+	if !needed {
+		needed = p.others()
+		here, err = seal.OpenHere(file) // a person can have repaired it, or another server made it
+	}
+	none, damaged := errors.Is(err, seal.ErrNoFile), errors.Is(err, seal.ErrOther) || errors.Is(err, seal.ErrShown)
+	switch {
+	case none && needed: // it was there, and may come back
+		err = seal.ErrOther
+	case none:
+		if here, err = seal.NewHere(file); errors.Is(err, seal.ErrOther) { // another server was first
+			here, err = seal.OpenHere(file)
+		}
+	case damaged && !needed && p.alone: // else another server could be at it too
+		here, err = seal.RenewHere(file)
+	}
+	if err != nil {
+		return nil, err // also if it could not be read just now: then it can be a good one
+	}
+	p.here, p.why = here, nil
+	return here, nil
+}
+
+// others reports whether the folders can have a thread that is in no list here: on a disk without
+// locks another server can have made one. p.mu is held.
+func (p *Private) others() bool {
+	for _, d := range []string{p.keys, p.text} {
+		names, err := inFolder(d)
+		if err != nil {
+			return true
+		}
+		for _, name := range names {
+			if id, ok := ReadPrivateID(strings.TrimSuffix(name, nowExt)); ok && name != hereFile && !p.rests[id] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Create makes a private thread with its first steps. When it returns, all of it is on disk.
@@ -662,7 +708,14 @@ func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, 
 	}
 	id := PrivateID{NewID()}
 	t := &private{id: id, key: make([]byte, chacha20poly1305.KeySize), seen: map[string]int64{}, row: PrivateThread{ID: id}}
+	kept := false
+	defer func() {
+		if !kept {
+			t.forget()
+		}
+	}()
 	rand.Read(t.key)
+	aKey(t.key)
 	in, out, err := t.steps(&about, evs)
 	if err != nil {
 		return none(err)
@@ -699,14 +752,13 @@ func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, 
 			p.mu.Unlock()
 			p.clear(id)
 		}
-		t.forget()
 		return none(err)
 	}
 	t.apply(in, int64(len(part)), tagOf(part))
 	row := t.told()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.all[id] = t
+	p.all[id], kept = t, true
 	return row, out, nil
 }
 

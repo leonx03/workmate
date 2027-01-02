@@ -674,9 +674,53 @@ func (r *reader) near(arg string) bool {
 	if r.Inside == nil || web(arg) || arg == "/dev/null" {
 		return true
 	}
-	for _, at := range piece.FindAllStringIndex(arg, -1) {
-		if p := arg[at[0]:at[1]]; ofSite(arg, at[0]) || !r.nearPath(p) || strings.HasPrefix(p, "-") && !r.nearPath(short.ReplaceAllString(p, "")) {
+	good := func(p string) bool {
+		return r.nearPath(p) && (!strings.HasPrefix(p, "-") || r.nearPath(short.ReplaceAllString(p, "")))
+	}
+	pieces := piece.FindAllStringIndex(arg, -1)
+	for _, at := range pieces {
+		if ofSite(arg, at[0]) || !good(arg[at[0]:at[1]]) {
 			return false
+		}
+	}
+	return !strings.Contains(arg, ",") || r.nearCommas(arg, pieces, good)
+}
+
+// manyRuns is how many paths with a comma in them one word may hold.
+const manyRuns = 500
+
+// nearCommas is near for the paths in a word that have a comma themselves. A comma
+// can stand between two paths or in the name of one, and a word does not say which. So
+// each row of pieces with nothing but commas between them has to be good as one path
+// too, also with the commas that stand before and behind it.
+func (r *reader) nearCommas(arg string, pieces [][]int, good func(string) bool) bool {
+	runs := 0
+	for i := range pieces {
+		from := pieces[i][0]
+		first := len(strings.TrimRight(arg[:from], ","))
+		if first > 0 && first < from {
+			first++ // one of them only stands between two paths
+		}
+		for j := i; j < len(pieces); j++ {
+			if j > i {
+				if gap := arg[pieces[j-1][1]:pieces[j][0]]; strings.Trim(gap, ",") != "" || runtime.GOOS == "windows" && disk.MatchString(arg[pieces[j][0]:]) {
+					break // the next path begins there
+				}
+			}
+			to := pieces[j][1]
+			last := len(arg) - len(strings.TrimLeft(arg[to:], ","))
+			if last < len(arg) && last > to {
+				last--
+			}
+			for n, x := range [][2]int{{from, to}, {first, to}, {from, last}, {first, last}} {
+				p := arg[x[0]:x[1]]
+				if !strings.Contains(p, ",") || n&1 > 0 && first == from || n > 1 && last == to {
+					continue
+				}
+				if runs++; runs > manyRuns || !good(p) {
+					return false
+				}
+			}
 		}
 	}
 	return true

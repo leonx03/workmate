@@ -511,6 +511,22 @@ func (s *Server) replied(me, x wire.Session) string {
 	return ""
 }
 
+// lockOf tells a coordinator that a lead right under it is locked, or that it may go on since the user
+// answered and waits for a message. What was stopped, put away or taken over is held up by that, and the
+// row says so.
+func lockOf(me, x wire.Session) string {
+	x.Own = private(me, x) // who is on a local model itself may know it of one
+	switch {
+	case !fitsUnder(me.ID, x):
+		return ""
+	case x.Alone >= maxAlone:
+		return fmt.Sprintf("\n  locked: %d messages without the user", maxAlone)
+	case x.Awaits:
+		return "\n  may go on, and waits for a message from you"
+	}
+	return ""
+}
+
 func conversationOf(me wire.Session, via string) string {
 	if me.ID == via {
 		return "this conversation"
@@ -672,7 +688,7 @@ func (s *Server) superviseLook(me wire.Session, l *link) (wire.SupervisorAnswer,
 			b.WriteString("The older ones are left out.\n")
 			break
 		}
-		b.WriteString("- " + s.row(me, x) + s.replied(me, x) + "\n")
+		b.WriteString("- " + s.row(me, x) + lockOf(me, x) + s.replied(me, x) + "\n")
 	}
 	if text := landText(me.Landings, math.MaxInt); text != "" {
 		b.WriteString("\n" + text)
@@ -974,6 +990,7 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 		text = s.withRole(l, role, q.Folder, kind, q.Model, text)
 	}
 	var along gaveAlong
+	var gives []wire.Event
 	made, after, ask, err := func() (made string, after func(), ask wire.SupervisorAnswer, err error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -1007,6 +1024,9 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 			}
 			return made, after, ask, err
 		}
+		if gives, err = s.store.GivesOut(me.ID); err != nil {
+			return "", nil, none, errStorage
+		}
 		made, evs, err := s.store.Create(row, text, me.Role)
 		if err != nil {
 			err = errStorage
@@ -1022,6 +1042,9 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 		return ask, nil
 	}
 	after()
+	if len(gives) > 0 {
+		s.hearsAgain(me)
+	}
 	out = "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."
 	if role != "" {
 		out = "Started as " + made + ". It is a lead. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."
@@ -1204,6 +1227,7 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 	if err := s.room(me, x.ID, x.Role); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
+	var gives []wire.Event
 	evs, ask, err := func() ([]wire.Event, wire.SupervisorAnswer, error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -1253,6 +1277,9 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 		if wait, err := s.waitsForYes(me, ask, me.Own, q.OK); wait || err != nil {
 			return nil, ask, err
 		}
+		if gives, err = s.store.GivesOut(me.ID); err != nil {
+			return nil, none, errStorage
+		}
 		evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
 			Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})
 		if err != nil {
@@ -1268,6 +1295,12 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 	s.pushEvents(x.ID, evs)
 	s.deliver(x.ID, evs)
 	s.lost(me, x, "The coordinator went on with one of its sessions, so it does not hear how that ends.")
+	if len(gives) > 0 {
+		s.hearsAgain(me)
+	}
+	if x.Awaits { // as it was before this message
+		s.hearsAgain(x)
+	}
 	return wire.SupervisorAnswer{Text: "Sent. You get a message when it is finished."}, nil
 }
 
@@ -1515,8 +1548,9 @@ func (s *Server) tellMissed(id string) {
 	}
 }
 
-// hearsAgain is for one that heard nothing any more until a person said something there. It is at work
-// with that now, and what it missed comes right behind it.
+// hearsAgain is for one that heard nothing any more until a person said something there, or after an answer
+// to its coordinator until somebody wrote there or it gave out work. It is at work with that now, and what
+// it missed comes right behind it.
 func (s *Server) hearsAgain(x wire.Session) {
 	if x.Role == "" {
 		return
@@ -1535,10 +1569,10 @@ func (s *Server) hearsAgain(x wire.Session) {
 
 // personAnswered looks whether an answer ended that. Was is the session just before it.
 func (s *Server) personAnswered(was wire.Session) {
-	if was.Alone < maxAlone && !stoppedByPerson(was) {
+	if was.Alone < maxAlone && !was.Awaits && !stoppedByPerson(was) {
 		return
 	}
-	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone && now.Halter == "" {
+	if now, err := s.store.Session(was.ID); err == nil && now.Alone < maxAlone && !now.Awaits && now.Halter == "" {
 		s.hearsAgain(now)
 	}
 }
@@ -1826,6 +1860,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return errStopped
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
+	case me.Awaits:
+		return deaf("the user let it go on, and it waits for a message first")
 	case l == nil:
 		return errOff
 	case !s.maySupervise(me, l, x.Folder):
@@ -1854,7 +1890,7 @@ func (s *Server) asksSupervisor(id string, l *link) (wire.Command, error) {
 	if private(me, x) {
 		return no(errPrivate)
 	}
-	me.Alone = 0 // this is no message, and nothing goes on because of it
+	me.Alone, me.Awaits = 0, false // this is no message, and nothing goes on because of it
 	if err := s.hears(me, l, x); err != nil {
 		return no(err)
 	}
@@ -2167,7 +2203,7 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 		about += notSeen
 	}
 	ev := message(me)
-	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, store.NewID(), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
+	ev.Kind, ev.ID, ev.By, ev.From, ev.Text = wire.User, cmp.Or(ev.ID, store.NewID()), wire.Self, cmp.Or(ev.From, me.ID), about+ev.Text
 	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
 	evs, err := s.store.Tell(me.ID, ev)
 	if errors.Is(err, store.ErrStopped) { // just now

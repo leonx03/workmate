@@ -104,6 +104,18 @@ func (p *privateTest) says(body map[string]any) (ids []string) {
 	return x.Threads
 }
 
+// restsAfterItsTask waits until the only thread did what it began with, here and at the server. A thread
+// rests here for a moment before its first message too. That it began goes to the server beside all
+// else, and until that is there the server neither calls it at work nor takes a message for it.
+func (p *privateTest) restsAfterItsTask(id store.PrivateID) {
+	p.t.Helper()
+	p.until("it rests", func() bool {
+		now := p.window().Threads[0]
+		did := func(ev wire.Event) bool { return ev.Kind == wire.Done }
+		return p.word(id) == privateRests && !now.Waits && !now.Busy && slices.ContainsFunc(p.steps(id.String()), did)
+	})
+}
+
 func (p *privateTest) steps(id string) (all []wire.Event) {
 	p.t.Helper()
 	var x struct{ Steps []wire.Event }
@@ -259,7 +271,7 @@ func TestAMessageThatTheAppNeverGot(t *testing.T) {
 	p.takesOrders()
 	id := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x"})[0]
 	x, _ := store.ReadPrivateID(id)
-	p.until("it rests", func() bool { return p.word(x) == privateRests && !p.window().Threads[0].Busy })
+	p.restsAfterItsTask(x)
 	lost := func() int64 {
 		p.set(func() { p.orders = nil })
 		p.says(map[string]any{"do": "say", "thread": id, "text": "a-secret-question"})
