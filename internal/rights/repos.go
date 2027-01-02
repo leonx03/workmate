@@ -57,29 +57,47 @@ func cloneIn(folder, repo string) string {
 
 // pushes gives what a session in a folder may do with a repository that it gets a copy of:
 // send it to GitHub, or no. That goes by the folder of the session, and by the one that the
-// repository is linked to. Whether it gets a copy at all is got.
-func pushes(list []wire.Folder, path, account, model, repo string) (level string, got bool) {
+// repository is linked to, with its clone. Set is that somebody set there that it asks, and got
+// whether it gets a copy at all.
+func pushes(list []wire.Folder, path, account, model, repo string) (level string, set, got bool) {
 	f, from := Around(list, path), ReposFor(list, path, account, model)
 	if f == nil || from == nil || Reach(f, account, model) == wire.No {
-		return wire.No, false
+		return wire.No, false, false
 	}
 	// The clone has the name as it is there, which can have other capitals.
 	i := slices.IndexFunc(from.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
 	if i < 0 {
-		return wire.No, false
+		return wire.No, false, false
 	}
 	clone := cloneIn(from.Path, from.Repos[i])
 	if !LetsClone(list, clone, path, account, model) {
-		return wire.No, false
+		return wire.No, false, false
 	}
 	if f.Local || from.Local || Local(list, clone) || !Reaches(list, repo, path, clone, from.Path) {
-		return wire.No, true
+		return wire.No, false, true
 	}
 	level = wire.Yes
-	for _, r := range []wire.Rule{Of(f, account), Of(from, account)} {
+	for _, g := range append(CopyRules(list, from.Path, clone), f) {
+		r := Of(g, account)
 		level = Least(level, Least(r.Push, r.Write))
 	}
-	return level, true
+	return level, CopySetToAsk(list, from.Path, clone, account), true
+}
+
+// CopyRules gives the folders whose rules about pushing count for a copy of a repository, wherever
+// the session works: the one that it is linked to, and its clone if that is a linked folder itself.
+func CopyRules(list []wire.Folder, linked, clone string) (out []*wire.Folder) {
+	for _, path := range []string{linked, clone} {
+		if f := Find(list, path); f != nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// CopySetToAsk is PushSetToAsk for those.
+func CopySetToAsk(list []wire.Folder, linked, clone, account string) bool {
+	return slices.ContainsFunc(CopyRules(list, linked, clone), func(f *wire.Folder) bool { return PushSetToAsk(list, f, account) })
 }
 
 // PushSetToAsk reports whether somebody set that pushing asks for an account in a folder, there or in

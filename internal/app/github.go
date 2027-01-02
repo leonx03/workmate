@@ -62,10 +62,11 @@ func (a *App) endsMain(r *http.Request, w work) (why string) {
 }
 
 // goesAtGitHub reports whether what a command in the sandbox asks of GitHub goes on without a question.
-// Main is for what ends on the main branch, and speaks for what others read in the name of a person.
-func (a *App) goesAtGitHub(w work, level func() string, main, speaks bool, ks []string) bool {
+// From is the folder with the repository. Main is for what ends on the main branch, and speaks for what
+// others read in the name of a person. What a person approved counts, and auto mode as for pushing.
+func (a *App) goesAtGitHub(w work, from string, level func() string, main, speaks bool, ks []string) bool {
 	goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(w)
-	return goes || !speaks && level() == wire.Yes || a.granted(w, ks)
+	return goes || !speaks && level() == wire.Yes || a.approved(w, ks, a.auto(w) && !a.pushAsks(w, from, level()))
 }
 
 // gitHub answers what a command in the sandbox asks of GitHub. The app does it
@@ -106,19 +107,18 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 	}
 	if !q.Reads {
 		x, main := a.works.get(session), a.endsMain(r, x)
-		why := whySpeaks
+		why, from := whySpeaks, x.Folder
+		for _, c := range x.Copies {
+			if strings.EqualFold(c.Repo, q.Repo) {
+				from = c.Clone
+			}
+		}
 		if main != "" {
 			why = main
 		} else if level() != wire.Yes {
-			from := x.Folder
-			for _, c := range x.Copies {
-				if strings.EqualFold(c.Repo, q.Repo) {
-					from = c.Clone
-				}
-			}
 			why = a.whyPushes(x, from)
 		}
-		if !a.goesAtGitHub(x, level, main != "", q.Speaks, q.Kinds) {
+		if !a.goesAtGitHub(x, from, level, main != "", q.Speaks, q.Kinds) {
 			got := a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()})
 			if got.Nobody {
 				refuse(http.StatusForbidden, wire.NobodyText)

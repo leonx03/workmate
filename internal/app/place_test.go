@@ -173,7 +173,7 @@ func TestAnAgentGetsNoFurtherThanTheTable(t *testing.T) {
 		if l.merges("in", l.shop, "me/shop") == no {
 			t.Errorf("%s: it merges: %v", when, no)
 		}
-		for c, no := range map[string]bool{"git push origin HEAD": no, "git -C " + slashed(l.shop) + " push origin HEAD": no, "cd " + slashed(l.shop) + " && gh pr create --fill": away, "gh pr create -R me/shop": away, "gh pr merge 3 -R me/shop": no} {
+		for c, no := range map[string]bool{"git push origin HEAD": no, "git -C " + slashed(l.shop) + " push origin HEAD": no, "cd " + slashed(l.shop) + " && gh pr create --fill": no, "gh pr create -R me/shop": no, "gh pr list -R me/shop": away, "gh pr merge 3 -R me/shop": no} {
 			if got := runIn(x.app, "in", c); (got == wire.No) != no {
 				t.Errorf("%s: %s: %s", when, c, got)
 			}

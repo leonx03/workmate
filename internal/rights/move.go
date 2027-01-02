@@ -414,6 +414,8 @@ const (
 	commands = "commands"    // of that kind, wherever they run
 	boxed    = "sandbox"     // the same in the sandbox
 	atHub    = "github"      // for auto mode; with a name of a repository behind it, in a copy of that one
+	reading  = "reads there" // at GitHub with a command directly on the computer, which pushing has no say in; with a name as above
+	naming   = "named"       // for a repository: a command directly on the computer can change issues and more there
 	sending  = "tool"        // the tool for pushing, which auto mode lets go on where nobody set that it asks
 	ofCopy   = "copy"        // for a repository of which the session gets a copy
 	ofLinked = "linked"      // directly on the computer, in a session with copies: all of those are linked too
@@ -488,8 +490,9 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	hub := func(to string) bool { return f.Sandbox && run != no && to != no } // only its commands go there
 	out := f.Direct && run != no && !f.Local                                  // directly on the computer, wherever they go
 	all := out && !keepsAway(list, path, account, model)                      // the same with the copies of a session
-	c.put(wire.Auto, atHub, yesNo(goes && hub(push) || free && out))
-	c.put(wire.Auto, atHub+" anywhere", yesNo(free && out))
+	c.put(wire.Auto, atHub, yesNo(goes && hub(push) || free && out && push != no))
+	c.put(wire.Auto, atHub+" anywhere", yesNo(free && out && push != no))
+	c.put(wire.Auto, reading, yesNo(free && out))
 	if free && all {
 		c.put(Hub, "", yes)
 	} else if all {
@@ -497,15 +500,21 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	}
 	copies, copied, from := map[string]string{}, false, ReposFor(list, path, account, model) // what may go to GitHub from each
 	for _, r := range repos {
-		to, got := pushes(list, path, account, model, r)
+		to, set, got := pushes(list, path, account, model, r)
 		r = strings.ToLower(r)
 		copies[r], copied = to, copied || got
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
 		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
 		c.put(wire.Repo+" "+r, commits, yesNo(got && run != no && (f.Direct || Least(Of(from, account).Write, yes) != no)))
-		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
-		if c.put(wire.Push+" "+r, sending, to); goes && to != no && !PushSetToAsk(list, from, account) {
+		there := to // directly on the computer a command can name a repository without a copy of it
+		if !got {
+			there = push
+		}
+		c.put(wire.Auto, atHub+" "+r, yesNo(goes && !set && (hub(to) || free && all && there != no)))
+		c.put(wire.Auto, reading+" "+r, yesNo(free && all))
+		c.put(wire.Repo+" "+r, naming, yesNo(all && there != no))
+		if c.put(wire.Push+" "+r, sending, to); goes && to != no && !set {
 			c.put(wire.Push+" "+r, sending, yes)
 		}
 	}
@@ -1015,7 +1024,11 @@ func (d *differ) copies(to, id string, repos []string) {
 		d.perModel(got, func(m string) one {
 			x := look(m)
 			_, _, more := d.gets(got, m)
-			if len(more) == 1 && more[0] == fetched {
+			// Only without the copy does this row say that. Else one about pushing does, or the
+			// one about GitHub, where no command went there.
+			away := slices.Contains(more, naming) && x.was == wire.Yes && x.now == wire.No && d.had[id][m].level(Hub) != wire.No
+			more = slices.DeleteFunc(more, func(part string) bool { return part == naming })
+			if x.more = len(more) > 0 || away; len(more) == 1 && more[0] == fetched {
 				_, _, sends := d.gets(push, m)
 				x.more = len(sends) == 0 // else that row says that it is not away from GitHub any more
 			}
@@ -1026,6 +1039,9 @@ func (d *differ) copies(to, id string, repos []string) {
 				}
 				if slices.Contains(more, commits) {
 					says = append(says, "What a session commits in its copy comes to the branch of this repository now.")
+				}
+				if away {
+					says = append(says, "A session gets no copy of "+r+" any more. A command can name it, and then goes by what this folder says about pushing.")
 				}
 				x.text = strings.Join(says, " ")
 			}
