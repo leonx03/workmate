@@ -2002,6 +2002,7 @@ const drivesAnswer = (p, no) => p.evaluate(no => { const real = fetch; window.sh
 const drivesHeard = async (p, ...want) => { await calm(p); const got = await p.evaluate(() => window.shutDrives.join(', ')); if (got !== want.join(', ')) throw new Error(`the server heard “${got}”, not “${want.join(', ')}”`) };
 const shutsDrive = async p => { await p.waitForTimeout(550); await driveBox(p).getByRole('button', {name: 'Close', exact: true}).click(); await driveBox(p).waitFor({state: 'detached'}) };
 const DRIVETODO = ['Delete sessions that are done.', 'Clear temporary files with the tool of the system.', 'Workmate deletes nothing by itself.'], WSLROOM = 'Room that you make inside WSL counts only after you make the disk of WSL smaller.';
+const DRIVEWAITS = 'Drive C: is almost full: 9.2 GB is free of 931.5 GB. A new session that another session started waits for that. The agent starts by itself once there is room. Stop takes the message back.';
 const driveStates = {
   'drive-getting': {both: true, data: withDrives([gettingFull()]), act: async p => { await driveSays(p, 'Drive C: is getting full', '24 GB free · desktop'); await noDriveBox(p, 'under the first limit') }},
   'drive-getting-open': {both: true, data: withDrives([gettingFull()]), act: async (p, on) => {
@@ -2056,6 +2057,17 @@ const driveStates = {
   'drive-off': {data: d => { withDrives([almostFull()])(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 9 * MIN}) }, act: async p => { await noDriveRow(p); await noDriveBox(p, 'for a computer that is off') }},
   'drive-folded': {on: 'window', width: 1000, data: withDrives([almostFull({closed: true})]), act: async p => { await p.locator('#side.thin [data-k=drives]').click(); await driveBox(p).waitFor(); await shutsDrive(p) }},
   'drive-archived': {data: withDrives([gettingFull()]), act: async p => { await driveOpens(p); await driveBox(p).getByRole('button', {name: 'Archived sessions'}).click(); await goes(p, 'archived', 'the button'); await driveBox(p).waitFor({state: 'detached'}) }},
+  // Without a server the window goes by what the app says of its own computer: at a fresh start, and once the connection is gone.
+  'drive-no-server': {on: 'window', data: d => { lost()(d); d.app.drives = [almostFull(), drive('D:', 410, '', [root])] }, act: async p => { await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop'); await noDriveBox(p, 'without a server'); await driveOpens(p); await says(p, 'dialog[open]', '9.2 GB of 931 GB is free on desktop.', ...DRIVETODO) }},
+  'drive-server-gone': {on: 'window', data: threeDrives, act: async p => {
+    await shutsDrive(p); await driveSays(p, 'Drive /', 'almost full', '6.4 GB free · laptop, and 2 more'); await appSaid(p, (x, list) => { x.drives = list }, [gettingFull()]); await p.evaluate(() => { setOnline(false); return askApp() });
+    await driveSays(p, 'Drive C: is getting full', '24 GB free · desktop'); await noDriveBox(p, 'without a server');
+    await p.evaluate(() => { app.drives = []; drawList() }); await noDriveRow(p); await p.evaluate(() => { setOnline(true); drawList() }); await driveSays(p, 'Drive /', 'almost full', '6.4 GB free · laptop, and 2 more');
+  }},
+  // A session that a coordinator started waits, and says why. It did not begin yet, so the page has nothing else of it.
+  'drive-waits': {at: 's/s8', both: true, talk: [['user', {id: 'w1', text: 'Write the text for the new page', from: 's0', by: 'coordinator'}], ['got', {id: 'has:user:w1'}], ['tool', {id: 'w2', tool: 'Workmate', text: 'wait for room on the drive', detail: DRIVEWAITS}]],
+    data: d => { withDrives([almostFull({closed: true})])(d); crew('s1')(d); d.state.sessions.push(session('s8', 'Write the text for the new page', 'running', 0, {parent: 's0', last: 3, now: doing(4, 'Workmate', 'wait for room on the drive', 240)})) },
+    act: async p => { await p.locator('#log').getByText('wait for room on the drive').first().click(); await says(p, '#log', 'Drive C: is almost full: 9.2 GB is free of 931.5 GB.', 'The agent starts by itself once there is room.') }},
   'settings-drives': {at: 'settings', both: true, data: d => { withDrives([gettingFull({closed: true}), drive('D:', 410, '', [root])], [drive('/', 9.2, 'almost', ['settings'], {closed: true})], [drive('/', 52, '', ['server'])])(d); for (const c of d.state.computers) c.memory = {free: 9.5 * GIB, total: 32 * GIB, use: {s3: 0.6 * GIB}} }, act: async p => {
     await says(p, 'main', 'Drives of desktop', '931 GB in all', '24 GB free', '410 GB free', 'Drives of laptop', 'almost full', 'Drives of the server'); await p.getByText('Memory of desktop').evaluate(e => e.scrollIntoView());
   }},

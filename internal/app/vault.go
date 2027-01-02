@@ -396,8 +396,9 @@ func (a *App) aside(ctx context.Context) (free func(), err error) {
 		x.shut = false
 		x.mu.Unlock()
 	}
-	// In this order: a session on its way to its agent is in the one list, and then in the other.
-	if inside > 0 || slices.ContainsFunc(a.preparing(), func(id string) bool {
+	// In this order: a session on its way to its agent is in the one list, and then in the other. One
+	// that only waits for room on a drive is in none, and comes to passGate after that, which is shut.
+	if inside > 0 || slices.ContainsFunc(a.onTheWay(), func(id string) bool {
 		w := a.works.get(id)
 		return w.Place == wire.Direct || w.Folder == "" // of a new one it is not known yet
 	}) || !a.opt.Agent.Vacate(ctx) {

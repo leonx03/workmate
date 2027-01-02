@@ -89,17 +89,37 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 	w.line = append(w.line, session)
 	w.waits[session] = cancel
 	w.mu.Unlock()
-	told := ""
-	say := func(ev wire.Event) {
-		ev.ID, ev.At = told, time.Now().UnixMilli()
-		a.record(session, ev)
-	}
 	defer func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.line = slices.DeleteFunc(w.line, func(s string) bool { return s == session })
 		delete(w.waits, session)
 	}()
+	return a.waitUntil(ctx, session, "wait for free memory", func() (why string, ok bool) {
+		if !w.first(session) {
+			return othersFirst, false
+		}
+		why, settling := a.short(ctx, boxed)
+		if why == "" {
+			w.starts(session)
+			return "", true
+		}
+		if a.opt.Agent.MakeRoom(ctx, !settling) {
+			return "", false // it needs a moment to go
+		}
+		return why, false
+	})
+}
+
+// waitUntil waits until look says that the agent of a session can start. It looks again each
+// roomEvery, and why it waits shows in the conversation as a step with this text. Who calls it left the
+// update, so that does not wait for it, and enters again after it.
+func (a *App) waitUntil(ctx context.Context, session, text string, look func() (why string, ok bool)) error {
+	told := ""
+	say := func(ev wire.Event) {
+		ev.ID, ev.At = told, time.Now().UnixMilli()
+		a.record(session, ev)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			if told != "" {
@@ -116,28 +136,23 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 			a.update.leave(session)
 			continue
 		}
-		why := othersFirst
-		if w.first(session) {
-			settling := false
-			if why, settling = a.short(ctx, boxed); why == "" {
-				w.starts(session)
-				if told != "" {
-					say(wire.Event{Kind: wire.Result, OK: true, Text: "There is room now."})
-				}
-				return nil
+		why, ok := look()
+		if ok {
+			if told != "" {
+				say(wire.Event{Kind: wire.Result, OK: true, Text: "There is room now."})
 			}
-			if a.opt.Agent.MakeRoom(ctx, !settling) {
-				pause(ctx, time.Second) // it needs a moment to go
-				continue
-			}
+			return nil
 		}
-		if told == "" {
+		if told == "" && why != "" {
 			told = store.NewID()
-			say(wire.Event{Kind: wire.Tool, Tool: wire.Self, Text: "wait for free memory", Detail: why + " The agent starts by itself once there is room. Stop takes the message back."})
+			say(wire.Event{Kind: wire.Tool, Tool: wire.Self, Text: text, Detail: why + " The agent starts by itself once there is room. Stop takes the message back."})
 		}
-		pause(ctx, time.Second)
+		pause(ctx, roomEvery)
 	}
 }
+
+// roomEvery is how often a session that waits for room looks again.
+var roomEvery = time.Second
 
 const othersFirst = "Other sessions wait for memory too, and were first."
 

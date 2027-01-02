@@ -4591,11 +4591,14 @@ function leftOf(c) {
 // drivesOn gives the drives of a computer, or with '' that with the data of a server of its own. One
 // that is off gives none, because its numbers are old.
 const drivesOn = id => (id ? computer(id).online && computer(id).drives : state.drives) || [];
-const drivesKnown = () => ['', ...state.computers.map(c => c.id)].flatMap(at => drivesOn(at).map(x => ({...x, at, key: at + '/' + x.name})));
+// drivesHere are those of this computer as the app says them, for its window without a server. What
+// a person hid is not in it, so that is still as the server last said.
+const drivesHere = () => !online && APP && app?.drives || null;
+const drivesKnown = () => drivesHere()?.map(x => ({...x, closed: !!computer(me.id).drives?.some(y => y.name === x.name && y.level === x.level && y.closed), at: me.id || 'here', key: (me.id || 'here') + '/' + x.name})) || ['', ...state.computers.map(c => c.id)].flatMap(at => drivesOn(at).map(x => ({...x, at, key: at + '/' + x.name})));
 // lowDrives has the worst one first, without those that a person hid. What this device kept from before does not count.
-const lowDrives = () => !loaded ? [] : drivesKnown().filter(x => x.level === 'almost' || x.level === 'getting' && !x.closed).sort((a, b) => (b.level === 'almost') - (a.level === 'almost') || a.free - b.free);
+const lowDrives = () => !loaded && !drivesHere() ? [] : drivesKnown().filter(x => x.level === 'almost' || x.level === 'getting' && !x.closed).sort((a, b) => (b.level === 'almost') - (a.level === 'almost') || a.free - b.free);
 const LOW = {getting: 'getting full', almost: 'almost full'}, driveRoom = n => n < 10 * 2 ** 30 ? gb(n) : Math.floor(n / 2 ** 30) + ' GB';
-const driveAt = x => !x.at ? 'the server' : lone() && !state.drives?.length ? '' : honestly(computer(x.at).name);
+const driveAt = x => drivesHere() ? lone() ? '' : honestly(app.name) : !x.at ? 'the server' : lone() && !state.drives?.length ? '' : honestly(computer(x.at).name);
 // driveRow stands in the first column as long as a drive is low. It is one row, for the worst.
 function driveRow() {
   const low = lowDrives(), x = low[0]; if (!x) return null;
@@ -9114,7 +9117,7 @@ async function connect() {
     if (APP) await askApp();
   }
 }
-function setOnline(v) { if (online !== v) { online = v; if (v) { whoami().then(showLink); for (const id of outbox.keys()) sendOut(id); if (ses?.st?.fail) { ses.st.key = ses.st.fail = ''; redoState() } } drawWaits(); showLink() } }
+function setOnline(v) { if (online !== v) { online = v; drivesDrawn = ''; if (v) { whoami().then(showLink); for (const id of outbox.keys()) sendOut(id); if (ses?.st?.fail) { ses.st.key = ses.st.fail = ''; redoState() } } drawWaits(); showLink() } }
 // A phone that slept keeps a dead connection: look again on waking up.
 // One that is hidden does it too while its sound is on.
 const looks = () => !document.hidden || sound().on;
@@ -9136,12 +9139,12 @@ async function whoami() {
   showLink();
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
-let appAsked = 0, appNewest = 0;
+let appAsked = 0, appNewest = 0, drivesDrawn = '';
 // appSays is what the settings show. Who is at work and the time of the last try
 // are not in there, and drawing again would lose what somebody typed.
 // The usage has its own place on the page, so new numbers do not draw it again.
-const appSays = () => JSON.stringify({...app, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
-async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page); if (!keysHere) readKeys(); privSure = true; if (!privs !== !privMay()) readPrivs() } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
+const appSays = () => JSON.stringify({...app, drives: null, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
+async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page); const low = JSON.stringify(drivesHere()); if (drivesDrawn !== low) { drivesDrawn = low; drawList() } if (!keysHere) readKeys(); privSure = true; if (!privs !== !privMay()) readPrivs() } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
 // whyNot is why there is no connection, once that lasts. In an app alone the window still reaches
 // what it keeps while a full disk stops the work.
 const whyNot = () => app?.problem && (!online || alone()) && Date.now() - app.problem.since > 15000 ? app.problem.text : '';
