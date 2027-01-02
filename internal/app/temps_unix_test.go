@@ -41,7 +41,8 @@ func TestAMountInATemporaryFolder(t *testing.T) {
 		"on itself": func(x *tempTest) string { return x.at(tempA) },
 	} {
 		x := newTemps(t)
-		check := sameAfter(t, "the folder", x.has(tempA))
+		noWrites(t, x.has(tempA)) // it keeps its rights too
+		check := sameAfter(t, "the folder", x.at(tempA))
 		mounts = func() ([]string, error) { return []string{"/", x.at(tempB), place(x)}, nil }
 		if err := x.clear(tempA, looked); !errors.Is(err, errTempMount) {
 			t.Errorf("%s: %v", what, err)

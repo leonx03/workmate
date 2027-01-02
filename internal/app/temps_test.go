@@ -133,6 +133,14 @@ func sameAfter(t *testing.T, what, dir string) (check func()) {
 	}
 }
 
+// noWrites takes the right to write in a folder from its own user, and gives others the right to read it.
+// So it shows if somebody gives it other rights.
+func noWrites(t *testing.T, dir string) {
+	t.Helper()
+	ok(t, os.Chmod(dir, 0o555))
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+}
+
 // victim is a folder outside with something in it.
 func victim(t *testing.T) (dir string, check func()) {
 	t.Helper()
@@ -243,6 +251,7 @@ func TestWhatIsNotInTheList(t *testing.T) {
 	x := newTemps(t)
 	x.has(tempB)
 	write(t, "keep", folder(t, x.at(tempA)), "keep.txt")
+	noWrites(t, x.at(tempA)) // and it keeps its rights
 	check := sameAfter(t, "the folder that is not in the list", x.at(tempA))
 	try := func(what string) {
 		t.Helper()
@@ -286,6 +295,9 @@ func TestADamagedListOfTemporaryFolders(t *testing.T) {
 			check := sameAfter(t, "the folder of the session", x.at(tempA))
 			if err := x.clear(tempA, looked); !errors.Is(err, errTempList) {
 				t.Errorf("clearing: %v", err)
+			}
+			if dir, err := x.make(tempA); !errors.Is(err, errTempOther) || dir != "" { // nobody knows that it was ours
+				t.Errorf("made %q, %v", dir, err)
 			}
 			check()
 			outside()
@@ -498,6 +510,7 @@ func TestSwapsWhileItClears(t *testing.T) {
 func TestTheLookComesFirst(t *testing.T) {
 	x := newTemps(t)
 	dir := x.has(tempA)
+	noWrites(t, dir) // no means also no other rights
 	check := sameAfter(t, "the folder", dir)
 	if err := x.clear(tempA, nil); !errors.Is(err, errTempBlind) {
 		t.Errorf("without a look: %v", err)
@@ -536,8 +549,8 @@ func TestATemporaryFolderOfAnotherUser(t *testing.T) {
 		} {
 			t.Run(what+" "+how, func(t *testing.T) {
 				x := newTemps(t)
-				ok(t, os.Chmod(x.has(tempA), 0o500)) // and what is of somebody else gets no other rights
-				t.Cleanup(func() { os.Chmod(x.at(tempA), 0o700) })
+				x.has(tempA)
+				noWrites(t, place(x)) // and what is of somebody else gets no other rights
 				check := sameAfter(t, "the temporary folder", x.in)
 				of, err := os.Stat(place(x))
 				ok(t, err)
@@ -582,10 +595,11 @@ func (x *tempTest) tree() (moments int) {
 	return moments
 }
 
-// A program moves a folder out while it is cleared, at each moment that there is. From then on nothing
-// in it changes any more. On Windows it cannot move one that the clearing is in.
+// A program moves a folder out while it is cleared, at each moment that there is: one in the folder of
+// the session, that itself, the one around it, or the whole temporary folder. From then on nothing in it
+// changes any more. On Windows it cannot move one that the clearing is in.
 func TestAFolderThatMovesOutWhileItClears(t *testing.T) {
-	for _, level := range []string{"", "big", "big/deep", "big/shut"} {
+	for _, level := range []string{"../..", "..", "", "big", "big/deep", "big/shut"} {
 		n := newTemps(t).tree()
 		moved, held := 0, 0
 		for k := range n {
@@ -606,31 +620,83 @@ func TestAFolderThatMovesOutWhileItClears(t *testing.T) {
 				if err == nil {
 					moved++
 					check = sameAfter(t, "what moved out at "+what+" "+path, out)
-					if what == "rights" && path == x.at(tempA, "big", "shut") { // see dropOwn: the look was just before, so this one still opens for its user
-						was := allIn(t, out)
-						check = func() {
-							if now := allIn(t, out); !slices.Equal(now, was) {
-								t.Errorf("%q moved out with %q, and has %q", level, was, now)
-							}
-						}
-					}
 				}
 			}
 			err := x.clear(tempA, looked)
 			check()
 			x.step = nil
-			if there(out) && level != "" && runtime.GOOS != "windows" && there(x.at(tempA)) && !errors.Is(err, errTempInUse) {
-				t.Errorf("%q: it says %v", level, err)
+			if there(out) {
+				if runtime.GOOS != "windows" && err != nil && !errors.Is(err, errTempInUse) || err == nil && there(x.at(tempA)) {
+					t.Errorf("%q: it says %v", level, err)
+				}
+				if err != nil && there(filepath.Dir(from)) { // it comes back, and then all goes
+					ok(t, os.Rename(out, from))
+				}
 			}
-			if err := x.clear(tempA, looked); err != nil || there(x.at(tempA)) {
-				t.Errorf("%q: after that: %v", level, err)
+			if x.listed(tempA) {
+				if err := x.clear(tempA, looked); err != nil || there(x.at(tempA)) {
+					t.Errorf("%q: after that: %v", level, err)
+				}
 			}
 			if t.Failed() {
 				return
 			}
 		}
-		if moved == 0 || runtime.GOOS == "windows" && level != "big/shut" && held == 0 {
+		if moved == 0 && (runtime.GOOS != "windows" || level != "../..") || runtime.GOOS == "windows" && level != "big/shut" && held == 0 {
 			t.Errorf("%q: the test proves nothing", level)
+		}
+	}
+}
+
+// The same while it is made: what moved out gets nothing new and no other rights, and the list does not
+// name what is not there.
+func TestAFolderThatMovesOutWhileItIsMade(t *testing.T) {
+	for what, before := range map[string]func(x *tempTest){
+		"new": func(x *tempTest) {},
+		"ours": func(x *tempTest) {
+			ok(x.t, os.Chmod(x.has(tempA), 0o755))
+			ok(x.t, os.Chmod(filepath.Dir(x.at(tempA)), 0o755))
+		},
+		"of a crash": func(x *tempTest) {
+			ok(x.t, os.Chmod(folder(x.t, x.at(tempA)), 0o755))
+			ok(x.t, os.Chmod(filepath.Dir(x.at(tempA)), 0o755))
+		},
+	} {
+		n, seen := newTemps(t), 0
+		before(n)
+		n.step = func(string, string) { seen++ }
+		_, err := n.make(tempA)
+		ok(t, err)
+		for _, level := range []string{"../..", "..", ""} {
+			moved := 0
+			for k := range seen {
+				x := newTemps(t)
+				before(x)
+				had := there(x.path)
+				out := filepath.Join(newTemp(t), "out")
+				from, i, check := x.at(tempA, filepath.FromSlash(level)), 0, func() {}
+				x.step = func(step, path string) {
+					if i++; i != k+1 || !there(from) {
+						return
+					}
+					err := os.Rename(from, out)
+					if path != from && within(from, path) && runtime.GOOS == "windows" && err == nil {
+						t.Errorf("%s, %q: it moved out while it was at %s %s", what, level, step, path)
+					}
+					if err == nil {
+						moved++
+						check = sameAfter(t, what+": what moved out at "+step+" "+path, out)
+					}
+				}
+				dir, err := x.make(tempA)
+				check()
+				if err == nil && (!there(dir) || !x.listed(tempA)) || err != nil && !had && there(x.path) {
+					t.Errorf("%s, %q, moment %d: made %q, %v, and in the list: %v", what, level, k, dir, err, x.listed(tempA))
+				}
+			}
+			if moved == 0 && runtime.GOOS != "windows" {
+				t.Errorf("%s, %q: the test proves nothing", what, level)
+			}
 		}
 	}
 }

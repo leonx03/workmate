@@ -32,23 +32,9 @@ func makeOwn(in *os.File, name string) error {
 	return tempErr("mkdir", in, name, unix.Mkdirat(int(in.Fd()), name, 0o700))
 }
 
-// dropEmpty removes a folder if nothing is in it.
-func dropEmpty(in *os.File, name string) error {
-	return tempErr("rmdir", in, name, unix.Unlinkat(int(in.Fd()), name, unix.AT_REMOVEDIR))
-}
-
 func isGone(in *os.File, name string) bool {
 	var st unix.Stat_t
 	return errors.Is(unix.Fstatat(int(in.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
-}
-
-// shutOwn closes a folder of this user for others, if it was there already and is open.
-func shutOwn(in *os.File) error {
-	st, err := in.Stat()
-	if err != nil || st.Mode().Perm() == 0o700 {
-		return err
-	}
-	return in.Chmod(0o700)
 }
 
 func tempErr(what string, in *os.File, name string, err error) error {

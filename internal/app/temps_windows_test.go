@@ -110,18 +110,49 @@ func TestAFolderBecomesALinkWhileItClears(t *testing.T) {
 	}
 }
 
+// A program tries to move a thing out when it is open already to be removed, so after the last look. It
+// cannot. If it could, the thing would go at its new place.
+func TestWhatGoesCannotMoveOut(t *testing.T) {
+	was := removeNow
+	t.Cleanup(func() { removeNow = was })
+	x := newTemps(t)
+	dir := x.has(tempA)
+	folder(t, dir, "empty")
+	last, tried := "", map[string]bool{}
+	x.step = func(what, path string) { last = path }
+	removeNow = func(h windows.Handle) error {
+		out := filepath.Join(newTemp(t), "out")
+		st, err := os.Lstat(last)
+		ok(t, err)
+		if os.Rename(last, out) == nil {
+			t.Errorf("%s moved out while it was removed", last)
+		}
+		tried[st.Mode().Type().String()] = true
+		err = was(h)
+		if there(last) {
+			t.Errorf("%s is still there", last)
+		}
+		return err
+	}
+	ok(t, x.clear(tempA, looked))
+	if len(tried) != 2 || there(dir) {
+		t.Errorf("the test proves nothing: %v", tried)
+	}
+}
+
 // What a program has open stays, and the rest goes. Once it is closed, all goes.
 func TestATemporaryFolderInUse(t *testing.T) {
-	opens := func(share uint32) func(t *testing.T, x *tempTest) func() {
+	opens := func(access, share uint32) func(t *testing.T, x *tempTest) func() {
 		return func(t *testing.T, x *tempTest) func() {
-			h, err := windows.CreateFile(windows.StringToUTF16Ptr(x.at(tempA, "deep", "er", "b.txt")), windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, 0, 0)
+			h, err := windows.CreateFile(windows.StringToUTF16Ptr(x.at(tempA, "deep", "er", "b.txt")), access, share, nil, windows.OPEN_EXISTING, 0, 0)
 			ok(t, err)
 			return func() { windows.CloseHandle(h) }
 		}
 	}
 	for what, uses := range map[string]func(t *testing.T, x *tempTest) func(){
-		"a file for it alone":     opens(0),
-		"a file that others read": opens(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE),
+		"a file for it alone":      opens(windows.GENERIC_READ, 0),
+		"a file that others read":  opens(windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE),
+		"a file that can move out": opens(windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE),
 		"a program works there": func(t *testing.T, x *tempTest) func() {
 			c := exec.Command("cmd", "/c", "echo x& set /p x=")
 			c.Dir = x.at(tempA, "deep", "er")

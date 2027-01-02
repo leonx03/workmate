@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -93,14 +94,19 @@ func makeOwn(in *os.File, name string) error {
 
 // shutOwn has nothing to do here: what makeOwn makes has its rights, and what was there before is in
 // a folder that Windows closes for others.
-func shutOwn(*os.File) error { return nil }
+func shutOwn(...*os.File) error { return nil }
 
+// isStill has nothing to look at: openBase and openFolder hold a folder in its place, and Windows moves
+// none that has something open in it.
+func isStill(...*os.File) error { return nil }
+
+// openBase opens the temporary folder of a person. Also Go does not share the right to move it.
 func openBase(path string) (*os.File, error) { return os.Open(path) }
 
 // openFolder opens a folder in another one, and no link or file with its name. As long as it is open
 // nobody can move it, remove it or give it another name: that is not shared. sure hears of it before
-// it is used. Nothing here needs other rights.
-func openFolder(outer *os.File, name string, rights bool, sure func(*os.File) error) (*os.File, error) {
+// it is used.
+func openFolder(outer *os.File, name string, sure func(*os.File) error) (*os.File, error) {
 	in, err := openIn(outer, name, windows.FILE_GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
 	if err != nil {
 		return nil, err
@@ -117,6 +123,14 @@ func openFolder(outer *os.File, name string, rights bool, sure func(*os.File) er
 		return nil, err
 	}
 	return in, nil
+}
+
+func nothingIn(in *os.File) (bool, error) {
+	_, err := in.Readdirnames(1)
+	if err == io.EOF {
+		return true, nil
+	}
+	return false, err
 }
 
 func isGone(in *os.File, name string) bool {
@@ -193,7 +207,7 @@ func empties(in *os.File, step tempStep) error {
 
 func emptiesOne(outer *os.File, name string, step tempStep) error {
 	step.at("open", outer, name)
-	in, err := openFolder(outer, name, false, func(*os.File) error { return nil })
+	in, err := openFolder(outer, name, func(*os.File) error { return nil })
 	if errors.Is(err, errTempAway) {
 		return fmt.Errorf("%w: a program put something else at %s", errTempInUse, filepath.Join(outer.Name(), name))
 	} else if err != nil {
@@ -218,14 +232,14 @@ func dropEmptied(outer, in *os.File, name string, step tempStep) error {
 	return removeAt(outer, name, was)
 }
 
-func dropEmpty(in *os.File, name string) error { return removeAt(in, name, nil) }
-
 // removeAt removes a file, a link or an empty folder, and with was only if it is still that one. Of a
 // file that is read-only the mark stays: the file can have another name outside, and the mark is of
 // both. An old kind of disk cannot do that, and there such a file stays.
+//
+// As long as it is open here nobody can move it out: that is not shared. So it is still in that folder
+// when it goes. What a program has open in a way that forbids this is in use, and stays.
 func removeAt(outer *os.File, name string, was os.FileInfo) error {
-	const all = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
-	f, err := openIn(outer, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, all, windows.FILE_OPEN, 0, nil)
+	f, err := openIn(outer, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, 0, nil)
 	if err != nil {
 		return err
 	}
