@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -389,4 +391,370 @@ func TestWhatWasClosedStaysSoWhenTheAppComesBack(t *testing.T) {
 	m.has("C:", 9)
 	a.tellDrives(t.Context())
 	wants("a new dip", wire.AlmostFull, false)
+}
+
+// ---- New sessions that another session starts ----
+
+const waitsForDrive = "wait for room on the drive"
+
+// fullTest is an app with real folders and agents on a made-up drive, C:, and one more, D:, that
+// has room. Its linked folder has git.
+type fullTest struct {
+	*memoryTest
+	drives *madeUpDrives
+}
+
+func newFullTest(t *testing.T, free int64) *fullTest {
+	f := &fullTest{memoryTest: newMemoryTest(t, 15<<30)}
+	f.drives = madeUpOn(f.App, nil, map[string]int64{"C:": free, "D:": 500})
+	f.App.drives.of = func(path string) (store.Drive, error) {
+		if path == f.opt.Dir {
+			return store.Drive{Name: "D:", ID: "D:"}, nil
+		}
+		return store.Drive{Name: "C:", ID: "C:"}, nil
+	}
+	folder := f.cfg.Folders[0].Path
+	gitIn(t, folder, "init", "-q", "-b", "main")
+	gitIn(t, folder, "commit", "-q", "--allow-empty", "-m", "first")
+	f.lookDrives()
+	return f
+}
+
+func (f *fullTest) room(free int64) {
+	f.drives.has("C:", free)
+	f.lookDrives()
+}
+
+// gets is a message as the server sends it. More can change it.
+func (f *fullTest) gets(session, id, text string, more ...func(*wire.Command)) {
+	c := wire.Command{Type: wire.User, Session: session, ID: id, Folder: f.cfg.Folders[0].Path, Account: "default", Place: wire.Direct, Text: text}
+	for _, x := range more {
+		x(&c)
+	}
+	f.do(f.t.Context(), c)
+}
+
+func ofAnother(c *wire.Command) { c.Parent = true }
+
+// steps gives how often a session began to wait for this, and how that ended.
+func (f *fullTest) steps(session, text string) (began int, ends []string) {
+	ids := map[string]bool{}
+	for _, ev := range f.events(session) {
+		if ev.Kind == wire.Tool && ev.Tool == wire.Self && ev.Text == text {
+			began++
+			ids[ev.ID] = true
+		} else if ev.Kind == wire.Result && ids[ev.ID] {
+			ends = append(ends, ev.Text)
+		}
+	}
+	return began, ends
+}
+
+func (f *fullTest) waits(session string) {
+	f.t.Helper()
+	f.until(session+" waits for the drive", func() bool {
+		began, ends := f.steps(session, waitsForDrive)
+		return began == len(ends)+1
+	})
+}
+
+func (f *fullTest) turns(session string) (n int) {
+	for _, ev := range f.events(session) {
+		if ev.Kind == wire.Done {
+			n++
+		}
+	}
+	return n
+}
+
+// untouched fails if something was made or started for a session.
+func (f *fullTest) untouched(session string) {
+	f.t.Helper()
+	w := f.works.get(session)
+	name, branch := ownBranch(session)
+	if w.Dir != "" || w.Folder != "" || !notThere(filepath.Join(f.cfg.Folders[0].Path, ".workmate", name)) || gitIn(f.t, f.cfg.Folders[0].Path, "branch", "--list", branch) != "" {
+		f.t.Errorf("%s has something already: %+v", session, w)
+	}
+	if f.opt.Agent.Has(session, "default") {
+		f.t.Errorf("%s has an agent", session)
+	}
+}
+
+func TestANewSessionOfAnotherWaitsForTheDrive(t *testing.T) {
+	f := newFullTest(t, 9)
+	f.gets("kid00000", "1", "hello", ofAnother)
+	f.waits("kid00000")
+	i := slices.IndexFunc(f.events("kid00000"), func(ev wire.Event) bool { return ev.Text == waitsForDrive })
+	if got, want := f.events("kid00000")[i].Detail, "Drive C: is almost full: 9.0 GB is free of 1000.0 GB. A new session that another session started waits for that. The agent starts by itself once there is room. Stop takes the message back."; got != want {
+		t.Errorf("it says %q", got)
+	}
+	f.untouched("kid00000")
+
+	f.gets("person00", "1", "hello") // and so does one from an older server, which does not say who started it
+	f.until("the one of a person answers", func() bool { return f.turns("person00") == 1 })
+	if began, _ := f.steps("person00", waitsForDrive); began != 0 || f.works.get("person00").Dir == "" {
+		t.Errorf("the one of a person waited %d times: %+v", began, f.works.get("person00"))
+	}
+
+	f.room(11) // above the limit, and not a sixth above it
+	time.Sleep(1500 * time.Millisecond)
+	if _, ends := f.steps("kid00000", waitsForDrive); len(ends) != 0 {
+		t.Errorf("at 11 GB it ends with %q", ends)
+	}
+	f.untouched("kid00000")
+
+	f.room(12)
+	f.until("it answers by itself", func() bool { return f.turns("kid00000") == 1 })
+	if began, ends := f.steps("kid00000", waitsForDrive); began != 1 || !slices.Equal(ends, []string{"There is room now."}) || f.works.get("kid00000").Dir == "" {
+		t.Errorf("it waited %d times, ended with %q and has %+v", began, ends, f.works.get("kid00000"))
+	}
+	f.gets("kid00001", "1", "hello", ofAnother) // with room there is nothing to say
+	f.until("the next one answers", func() bool { return f.turns("kid00001") == 1 })
+	if began, _ := f.steps("kid00001", waitsForDrive); began != 0 {
+		t.Error("it waited with room on the drive")
+	}
+}
+
+// The level of each drive counts, whatever is on it, and only the second one.
+func TestWhichDrivesHoldANewSession(t *testing.T) {
+	a, _ := newApp(t)
+	for _, x := range []struct {
+		c, d int64 // in GB; below 0 the drive is gone
+		want string
+	}{{500, 500, ""}, {20, 20, ""}, {500, 9, "D:"}, {9, 500, "C:"}, {9, 8, "D:"}, {8, 9, "C:"}, {-1, 500, ""}, {-1, 9, "D:"}, {-1, -1, ""}} {
+		a.drives.mu.Lock()
+		a.drives.now, a.drives.looked = nil, true
+		for name, free := range map[string]int64{"C:": x.c, "D:": x.d} {
+			if free >= 0 {
+				disk := store.Disk{Free: free << 30, Total: 1000 << 30}
+				a.drives.now = append(a.drives.now, wire.Drive{Name: name, Free: disk.Free, Total: disk.Total, Level: store.Level(disk, "")})
+			}
+		}
+		a.drives.mu.Unlock()
+		why, looked := a.almostFull()
+		if !looked || (why == "") != (x.want == "") || !strings.HasPrefix(why, strings.TrimSuffix("Drive "+x.want, "Drive ")) {
+			t.Errorf("%d and %d GB: %q", x.c, x.d, why)
+		}
+	}
+}
+
+func TestASessionThatBeganDoesNotWaitForTheDrive(t *testing.T) {
+	f := newFullTest(t, 500)
+	loose := folder(t, t.TempDir(), "loose") // without git a session has no copy
+	loose, err := filepath.EvalSymlinks(loose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.keep(func(c *Config) {
+		c.Folders = append(slices.Clone(c.Folders), wire.Folder{Path: loose, Direct: true, Who: map[string]wire.Rule{"default": {}}})
+	})
+	inLoose := func(c *wire.Command) { c.Folder = loose }
+	f.gets("copy0000", "1", "hello", ofAnother)
+	f.gets("loose000", "1", "hello", ofAnother, inLoose)
+	f.until("both answer", func() bool { return f.turns("copy0000") == 1 && f.turns("loose000") == 1 })
+	f.works.pending.Wait()
+	if f.works.get("copy0000").Dir == "" || f.works.get("loose000").Dir != "" {
+		t.Fatal("which one has a copy")
+	}
+	f.room(9)
+	f.gets("copy0000", "2", "hello", ofAnother)
+	f.gets("loose000", "2", "hello", ofAnother, inLoose)
+	f.until("both go on", func() bool { return f.turns("copy0000") == 2 && f.turns("loose000") == 2 })
+	f.opt.Agent.Stop("copy0000") // and with a new agent
+	f.opt.Agent.Stop("loose000")
+	f.gets("copy0000", "3", "hello", ofAnother)
+	f.gets("loose000", "3", "hello", ofAnother, inLoose)
+	f.until("both go on with a new agent", func() bool { return f.turns("copy0000") == 3 && f.turns("loose000") == 3 })
+	// One that this app does not know any more, as after its settings were lost.
+	f.gets("talked00", "1", "hello", ofAnother, inLoose, func(c *wire.Command) { c.Agent = "talk" })
+	f.until("one with a conversation goes on", func() bool { return f.turns("talked00") == 1 })
+	for _, s := range []string{"copy0000", "loose000", "talked00"} {
+		if began, _ := f.steps(s, waitsForDrive); began != 0 {
+			t.Errorf("%s waited", s)
+		}
+	}
+}
+
+func TestStopWhileASessionWaitsForTheDrive(t *testing.T) {
+	f := newFullTest(t, 9)
+	for s, c := range map[string]wire.Command{
+		"stopped0": {Type: "stop"},
+		"byname00": {Type: "stop", ID: "s", Only: []string{wire.User + ":1"}},
+		"takenb00": {Type: wire.TakeBack, ID: "t", Only: []string{wire.User + ":1"}},
+	} {
+		f.gets(s, "1", "hello", ofAnother)
+		f.waits(s)
+		c.Session = s
+		f.do(t.Context(), c)
+		f.until(s+" is taken back", func() bool {
+			_, ends := f.steps(s, waitsForDrive)
+			return slices.Equal(ends, []string{"Stopped before there was room."}) && len(f.preparing()) == 0
+		})
+		f.untouched(s)
+	}
+	f.until("the server hears of a Stop", func() bool { return f.has("stopped0", wire.Done) })
+	f.gets("stopped0", "2", "hello", ofAnother) // it still has nothing, so it waits again
+	f.waits("stopped0")
+	f.room(12)
+	f.until("the later message goes", func() bool { return f.opt.Agent.Has("stopped0", "default") && len(f.preparing()) == 0 })
+	time.Sleep(1200 * time.Millisecond)
+	f.untouched("byname00")
+	f.untouched("takenb00")
+}
+
+func TestDeletingASessionThatWaitsForTheDrive(t *testing.T) {
+	f := newFullTest(t, 9)
+	f.gets("deleted0", "1", "hello", ofAnother)
+	f.waits("deleted0")
+	f.do(t.Context(), wire.Command{Type: wire.Forget, Session: "deleted0", ID: "deleted0"})
+	f.until("the server hears that it is cleaned up", func() bool { return f.has("deleted0", wire.Got) && len(f.preparing()) == 0 })
+	f.room(12)
+	time.Sleep(1200 * time.Millisecond)
+	f.untouched("deleted0")
+	f.works.mu.Lock()
+	defer f.works.mu.Unlock()
+	if _, is := f.works.all["deleted0"]; is || len(f.works.halts) != 0 {
+		t.Error("something of it stays")
+	}
+}
+
+// Who waits for the drive is not in the line for memory, and comes in there once there is room.
+func TestTheDriveAndMemoryAtTheSameTime(t *testing.T) {
+	f := newFullTest(t, 9)
+	f.gets("works000", "1", "think")
+	f.until("one works", func() bool { return f.opt.Agent.Busy() == 1 })
+	f.free.Store(2 << 30)
+	line := func() []string {
+		f.memory.mu.Lock()
+		defer f.memory.mu.Unlock()
+		return slices.Clone(f.memory.line)
+	}
+	memory := func(s string) bool {
+		began, ends := f.steps(s, "wait for free memory")
+		return began == 1 && len(ends) == 0
+	}
+	f.gets("kid00000", "1", "think", ofAnother)
+	f.waits("kid00000")
+	f.gets("person00", "1", "think")
+	f.until("the one of a person waits for memory", func() bool { return memory("person00") })
+	if got := line(); !slices.Equal(got, []string{"person00"}) {
+		t.Errorf("in the line for memory: %q", got)
+	}
+	f.free.Store(15 << 30)
+	f.until("the one of a person works", func() bool { return f.opt.Agent.Busy() == 2 })
+	f.free.Store(2 << 30)
+	f.room(12)
+	f.until("the other one waits for memory now", func() bool { return memory("kid00000") })
+	if _, ends := f.steps("kid00000", waitsForDrive); !slices.Equal(ends, []string{"There is room now."}) {
+		t.Errorf("the wait for the drive ends with %q", ends)
+	}
+	f.free.Store(15 << 30)
+	f.until("all work", func() bool { return f.opt.Agent.Busy() == 3 })
+}
+
+func TestAnUpdateDoesNotWaitForTheDrive(t *testing.T) {
+	f := newFullTest(t, 9)
+	f.gets("kid00000", "1", "hello", ofAnother)
+	f.waits("kid00000")
+	f.update.close()
+	if list := f.waitsFor(); len(list) != 0 {
+		t.Errorf("the update waits for %+v", list)
+	}
+	f.until("its step says so", func() bool {
+		_, ends := f.steps("kid00000", waitsForDrive)
+		return slices.Equal(ends, []string{"Workmate is being updated. This goes on after that."})
+	})
+	f.room(12)
+	time.Sleep(1200 * time.Millisecond)
+	f.untouched("kid00000") // nothing begins during an update
+	f.room(9)
+	f.update.reopen()
+	f.until("it waits again", func() bool { began, _ := f.steps("kid00000", waitsForDrive); return began == 2 })
+	f.room(12)
+	f.until("it answers", func() bool { return f.turns("kid00000") == 1 })
+}
+
+// Right after its start the app does not know yet how full the drives are. Nobody hears of that
+// moment.
+func TestANewSessionWaitsForTheFirstLook(t *testing.T) {
+	f := newFullTest(t, 500)
+	f.App.drives.mu.Lock()
+	f.App.drives.looked, f.App.drives.now = false, nil
+	f.App.drives.mu.Unlock()
+	f.gets("person00", "1", "hello")
+	f.until("the one of a person answers", func() bool { return f.turns("person00") == 1 })
+	f.gets("kid00000", "1", "hello", ofAnother)
+	time.Sleep(300 * time.Millisecond)
+	f.untouched("kid00000")
+	f.lookDrives()
+	f.until("it answers", func() bool { return f.turns("kid00000") == 1 })
+	if began, _ := f.steps("kid00000", waitsForDrive); began != 0 {
+		t.Error("it says that it waited")
+	}
+}
+
+// With a real server: a session that a coordinator starts waits, also after the app started again
+// and after an update of both, and then it starts once.
+func TestWhatWaitsForTheDriveOutlastsARestart(t *testing.T) {
+	src, was := &App{}, opened
+	m := madeUpOn(src, nil, map[string]int64{"C:": 500})
+	opened = func(a *App) {
+		was(a)
+		a.drives.of = func(string) (store.Drive, error) { return store.Drive{Name: "C:", ID: "C:"}, nil }
+		a.drives.look, a.drives.wsl = src.drives.look, src.drives.wsl
+	}
+	t.Cleanup(func() { opened = was })
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	boss := u.supervisor()
+	m.has("C:", 9)
+	u.app.tellDrives(t.Context())
+	if got, ok := u.app.supervise(boss, "start_session", json.RawMessage(`{"title":"The shop","task":"do: run quick kid"}`)); !ok {
+		t.Fatal(got)
+	}
+	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Parent == boss })
+	if i < 0 {
+		t.Fatal("no session was started")
+	}
+	kid := u.list()[i].ID
+	waits := func(times int) {
+		t.Helper()
+		eventually(t, "it waits for the drive", func() bool {
+			began, ended := 0, map[string]bool{}
+			for _, ev := range u.events(u.phone, kid) {
+				if ev.Kind == wire.Tool && ev.Text == waitsForDrive {
+					began++
+					ended[ev.ID] = false
+				} else if _, is := ended[ev.ID]; is && ev.Kind == wire.Result {
+					ended[ev.ID] = true
+				}
+			}
+			open := 0
+			for _, over := range ended {
+				if !over {
+					open++
+				}
+			}
+			return began >= times && open >= 1
+		})
+		if n := u.did("ran", "quick kid"); n != 0 {
+			t.Fatalf("it ran %d times while the drive is almost full", n)
+		}
+	}
+	waits(1)
+	u.lets("boss")
+	u.idle(boss)
+	u.stopApp()
+	u.boot()
+	waits(2)
+	u.prepare()
+	u.replace()
+	waits(3)
+	m.has("C:", 12)
+	u.app.tellDrives(t.Context())
+	u.once("quick kid")
+	u.idle(kid)
+	u.stopApp()
+	u.boot()
+	u.idle(kid)
+	u.once("quick kid")
 }

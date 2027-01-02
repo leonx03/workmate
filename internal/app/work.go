@@ -474,6 +474,14 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			halted()
 			return
 		}
+		if woke == nil { // first, so that all below is looked at after it
+			waited, err := a.waitForDrive(ctx, c)
+			if err != nil {
+				halted()
+				return
+			}
+			later = later || waited
+		}
 		if waited, err := a.passes(ctx, since, &c, &job, mine); err != nil {
 			halted()
 			return
