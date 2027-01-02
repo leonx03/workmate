@@ -194,3 +194,37 @@ func TestTheKeyIsForgotten(t *testing.T) {
 	h.Forget()
 	(*Here)(nil).Forget() // there never was a file
 }
+
+// Who has a key in memory can see whether it is still the one in the file. That changes nothing.
+func TestTheKeyIsStillInTheFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "user")
+	h, err := NewHere(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.In(file); err != nil {
+		t.Errorf("right after it was made: %v", err)
+	}
+	os.Chmod(file, 0o644)
+	if err := h.In(file); !errors.Is(err, ErrShown) {
+		t.Errorf("open to others: %v", err)
+	}
+	os.Truncate(file, 0)
+	os.Chmod(file, 0o600)
+	if err := h.In(file); !errors.Is(err, ErrOther) {
+		t.Errorf("empty: %v", err)
+	}
+	os.Remove(file)
+	if err := h.In(file); !errors.Is(err, ErrNoFile) {
+		t.Errorf("gone: %v", err)
+	}
+	if _, err := NewHere(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.In(file); !errors.Is(err, ErrOther) {
+		t.Errorf("another one: %v", err)
+	}
+	if _, err := h.Lock([]byte(secret)); err != nil {
+		t.Errorf("it does not lock any more: %v", err)
+	}
+}
