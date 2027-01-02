@@ -581,8 +581,8 @@ func (q *quest) files() {
 	// Reading goes through read_outside where the tools do not do it.
 	read := func(real, asks string, by ...string) got {
 		switch {
-		case never(q.list, real, q.account, q.model):
-			return got{stop: readNever}
+		case a.neverReads(q.w, real):
+			return got{stop: readNever, by: by}
 		case !q.direct && a.boxedIn(q.w):
 			return got{}
 		case a.mayRead(q.w, real) || a.freeRead(q.w, real, false) || a.readsHome(q.w, real):
@@ -592,6 +592,12 @@ func (q *quest) files() {
 	}
 	q.put("read the folder itself", read(filepath.Join(q.folder, "a.txt"), readBox))
 	q.put("read in the folder in it", read(filepath.Join(q.deep, "a.txt"), readAsks, inIt+rights.Reads, inIt+wire.Who))
+	if q.direct && q.w.Dir != "" { // a place in its own copy goes by the rules of what was copied
+		q.put("read its own copy", read(filepath.Join(q.w.Dir, "a.txt"), readBox))
+		if rel, err := filepath.Rel(q.folder, q.deep); q.itself && err == nil {
+			q.put("read the folder in it, in its own copy", read(filepath.Join(q.w.Dir, rel, "a.txt"), readAsks, inIt+rights.Reads, inIt+wire.Who))
+		}
+	}
 	q.put("read elsewhere", read(q.path("else/a.txt"), readFar))
 	q.put("read another linked folder", read(q.path("y/a.txt"), readFar))
 }
@@ -1488,7 +1494,9 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	if aThird { // an approved command that begins to go on in the sandbox, where commands ask and a folder in it is closed
 		add(wire.ModeAuto, true, "rights", []spot{{wire.Direct, 4, "", 0}, {wire.Sandbox, 4, "", 0}}, every, []string{kinds.Run + "make"}, 2, false, "a")
 	}
-	add(wire.ModeAsk, false, "rights", few, every, without, 0, true, "a")
+	for deep := range 3 { // in its own copy a folder can be open, on ask or closed too
+		add(wire.ModeAsk, false, "rights", few, every, without, deep, true, "a")
+	}
 	add(wire.ModeAsk, true, "rights", few, every, []string{kinds.Search}, 1, false, "a")
 	by := []spot{}
 	for _, closed := range []string{"", "account", "asks", "closed"} {
