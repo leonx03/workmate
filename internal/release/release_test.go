@@ -417,8 +417,8 @@ func TestFixed(t *testing.T) {
 	if k, err := Trusted(); keys == "" && !errors.Is(err, ErrNoKey) || keys != "" && err != nil {
 		t.Errorf("got %v, %v", k, err)
 	}
-	if Looks {
-		t.Error("the app may not look yet")
+	if !Looks {
+		t.Error("the app does not look for releases")
 	}
 }
 
