@@ -2236,7 +2236,11 @@ func TestAServerThatDoesNotKnowKeyChanges(t *testing.T) {
 func TestTheNumberOfAQuestion(t *testing.T) {
 	k := newKeyTest(t, false)
 	var mu sync.Mutex
-	var got []wire.KeyTell
+	type try struct {
+		wire.KeyTell
+		at time.Time
+	}
+	var got []try
 	busy := true
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/app/keychanges/tell" {
@@ -2244,14 +2248,14 @@ func TestTheNumberOfAQuestion(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		var q wire.KeyTell
-		json.NewDecoder(r.Body).Decode(&q)
+		q := try{at: time.Now()}
+		json.NewDecoder(r.Body).Decode(&q.KeyTell)
 		if got = append(got, q); busy && q.Ask != 0 {
 			w.WriteHeader(http.StatusConflict)
 		}
 	}))
 	defer hs.Close()
-	asks := func() (out []wire.KeyTell) {
+	asks := func() (out []try) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, q := range got {
@@ -2267,20 +2271,23 @@ func TestTheNumberOfAQuestion(t *testing.T) {
 	k.asked("the key of the shop")
 	k.must(wire.KeyStart, k.starting())
 	k.until(wire.KeyWaits)
-	eventually(t, "the first question is sent", func() bool { return len(asks()) > 0 })
-	time.Sleep(200 * time.Millisecond) // twenty looks
-	if n := len(asks()); n > 1 {
-		t.Errorf("it is sent %d times", n)
-	}
+	eventually(t, "the first question is sent, and tried again", func() bool { return len(asks()) > 1 })
 	k.must(wire.KeyPick, map[string]any{"number": oldNumber})
 	eventually(t, "the second question", func() bool { return k.now().Ask == laiddown.NewKeyFails })
 	mu.Lock()
 	busy = false
 	mu.Unlock()
 	eventually(t, "that one is sent", func() bool { all := asks(); return all[len(all)-1].Ask == laiddown.NewKeyFails })
-	for _, q := range asks() {
+	all := asks()
+	for i, q := range all {
 		if want := map[laiddown.Ask]int{laiddown.WhichKey: 1, laiddown.NewKeyFails: 2}[q.Ask]; q.N != want {
 			t.Errorf("%+v, and its number should be %d", q, want)
+		}
+		// The time between two tries counts, and not how many there are: a slow computer has time for more.
+		if i > 0 && q.N == all[i-1].N {
+			if after := q.at.Sub(all[i-1].at); after < tellAgain*quickKeys.Look {
+				t.Errorf("question %d is sent again after %s", q.N, after)
+			}
 		}
 	}
 }
