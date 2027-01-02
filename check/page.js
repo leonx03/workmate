@@ -273,6 +273,42 @@ const missedBelow = async (page, must, shot) => {
   const its = await eventsOf(id); must(its.filter(e => e.kind === 'user').length === 2 && its.filter(e => e.kind === 'ask').length === 2 && await page.evaluate(([id, boss]) => rowOf(id).parent === boss, [id, boss]), 'the thread got one message and stays with its coordinator');
   await until(page, 'a list without anything open', () => ses?.below.left === 0); await list.getByText('Nothing waits any more').waitFor(); await shot(page, 'missed-done');
 };
+// lockedBelow is a lead that got 40 messages in a row without a person: its server puts them there when lockURL
+// is asked. That lead can start nothing. A person answers a card about it, and that alone starts nothing either.
+// Then the coordinator sends it a message, and it starts a session again.
+const lockedBelow = async (page, must, shot, lockURL) => {
+  const sent = [], eventsOf = id => page.evaluate(async id => (await call('GET', `/api/sessions/${id}/events`)).events, id);
+  // agrees waits for something, and says yes to each start of a session until then.
+  const agrees = async (what, is, arg) => {
+    for (const end = Date.now() + 60000; ; await page.waitForTimeout(300)) {
+      await page.evaluate(async () => { for (const s of state.sessions.filter(s => s.state === 'asking')) { const ask = (await call('GET', `/api/sessions/${s.id}/events`)).events.findLast(e => e.kind === 'ask'); if (ask) await call('POST', `/api/sessions/${s.id}/answer`, {id: ask.id, ok: true}).catch(() => {}) } });
+      const it = await page.evaluate(is, arg); if (it) return it;
+      if (Date.now() > end) throw new Error('it never came: ' + what);
+    }
+  };
+  const atRest = (what, ids) => agrees(what, ids => ids.every(id => rowOf(id).state === 'idle'), ids);
+  await page.goto(phoneURL); await page.waitForFunction(() => state?.computers?.[0]?.accounts?.[0]?.models?.length);
+  const boss = await page.evaluate(async ([folder, text]) => { const c = state.computers[0], a = c.accounts[0]; return (await call('POST', '/api/sessions', {computer: c.id, folder, account: a.id, model: a.models[0].id, place: 'direct', role: 'coordinator', text})).id }, [linked, 'call: start_session ' + JSON.stringify({task: 'look at the door', title: 'The shop', role: 'lead'})]);
+  await page.evaluate(id => go('s/' + id), boss);
+  const id = await agrees('a lead', () => state.sessions.find(s => s.title === 'The shop')?.id); await atRest('the lead and its coordinator at rest', [id, boss]);
+  must(await page.evaluate(async ([id, boss]) => { const s = rowOf(id); return s.role === LEAD && s.parent === boss && !s.own && (await stepsOf({id}, 10)).events[0].at > 0 }, [id, boss]), 'a coordinator starts a lead, and its first step says when');
+  const locks = await fetch(`${lockURL}/${id}/${boss}`, {method: 'POST'}); if (!locks.ok) throw new Error('it cannot be locked: ' + await locks.text());
+  await page.reload(); await page.waitForFunction(() => online && state.computers[0]?.online && ses?.below.known);
+  const starts = 'call: message_session ' + JSON.stringify({session: id, text: 'call: start_session ' + JSON.stringify({task: 'sweep the door', title: 'The door'})}), door = () => page.evaluate(() => state.sessions.find(s => s.title === 'The door')?.parent);
+  const said = async n => { await until(page, 'what the lead did with the message', async ([id, n]) => (await call('GET', `/api/sessions/${id}/events`)).events.filter(e => e.kind === 'result').length >= n, [id, n], 60000); await atRest('both at rest', [id, boss]); return (await eventsOf(id)).filter(e => e.kind === 'result').at(-1).text };
+  await sends(page, starts); must(/without the user/.test(await said(1)) && !await door(), 'a lead that is locked starts nothing, also if its coordinator asks it to');
+  const question = 'Do we take the blue or the green door?'; await sends(page, 'call: leave_choice ' + JSON.stringify({question, options: ['Blue', 'Green'], advice: 1, session: id}));
+  const line = page.locator('#log > .cq', {hasText: question}), card = page.locator('#tray .w', {hasText: question}); await line.waitFor(); await atRest('the coordinator at rest', [id, boss]); await page.locator('.now.below').click(); await card.waitFor();
+  must(await card.locator('.lk').textContent() === 'The shop is locked. Your answer also lets it go on.', 'the card says that the lead is locked, and that an answer lets it go on'); await shot(page, 'lock-card');
+  page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${boss}/`), r.postDataJSON()]) });
+  const last = (await eventsOf(id)).at(-1).seq; await page.waitForTimeout(600); // a press right after something moved does nothing
+  await card.getByRole('button', {name: /^Blue/}).click(); await line.locator('.of-lk').waitFor();
+  must(await line.locator('p').first().textContent() === 'You said: Blue · The shop may go on' && sent.length === 1 && sent[0][0] && sent[0][1].answers && sent[0][1].lets, 'its answer goes with the mark of that lock, and the line that is left says that the lead may go on'); await shot(page, 'lock-lifted');
+  await until(page, 'the turn of the coordinator with the answer', async boss => { const {events} = await call('GET', `/api/sessions/${boss}/events`); return events.slice(events.findLastIndex(e => e.answers)).some(e => e.kind === 'done') && rowOf(boss).state === 'idle' }, boss);
+  must((await eventsOf(id)).at(-1).seq === last && await page.evaluate(id => rowOf(id).state, id) === 'idle', 'the answer alone starts nothing in the lead');
+  await sends(page, starts); await agrees('the session that the lead starts', () => state.sessions.some(s => s.title === 'The door')); must(await door() === id, 'once the coordinator wrote to it, the lead starts a session again');
+  await atRest('all at rest', [id, boss]); must(!await page.evaluate(async boss => JSON.stringify(await call('GET', `/api/sessions/${boss}/waiting`)).includes('"lets"'), boss), 'and nothing says any more that it is locked');
+};
 // renames gives a folder another name in the window, while another page has its old address open with a
 // text that was not sent, and puts it back. talks is what a session there does before and after it.
 const renames = async (w, other, folder, shot, talks) => {
@@ -498,6 +534,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   if (windowURL === 'missed') { // the check of only that, see missed_test.go
     phone.setDefaultTimeout(40000); await missedBelow(p, must, shot).catch(async e => { await shot(p, 'missed-wrong'); throw e });
     must(!errors.length, 'no errors in the page ' + errors.join('; ')); return browser.close();
+  }
+  if (windowURL === 'lock') { // the check of only that, see locked_test.go. Its server stops once in between
+    phone.setDefaultTimeout(40000); await lockedBelow(p, must, shot, waitingURL).catch(async e => { await shot(p, 'lock-wrong'); throw e });
+    const wrong = errors.filter(e => !/Failed to load resource|ERR_|Failed to fetch/.test(e)); must(!wrong.length, 'no errors in the page ' + wrong.join('; ')); return browser.close();
   }
 
   await p.goto(waitingURL);

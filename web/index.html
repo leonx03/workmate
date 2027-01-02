@@ -3311,10 +3311,10 @@ const endOfChoice = c => c.how === 'answered' ? 'You said: ' + begins90(c.option
 const leadBegan = new Map; let lockLines = 0;
 // lockHere gives the mark that may show here, if any: not where nobody may press, and not of a private thread.
 const lockHere = (c, lets) => c?.session && !c.how && lets && !unsaid(c) && rowOf(c.session) && !notHere('no', 'no') ? lets : '';
-// lockName is the title, and if another lead there has the same one, when this one was started: its first step says that.
+// lockName is the title, and if another lead there has the same one, when this one was started: the oldest step that shows says that.
 function lockName(id) {
   const s = rowOf(id), name = called(s); if (!state.sessions.some(x => x.id !== id && x.role === LEAD && x.parent === s.parent && called(x) === name)) return [name, ''];
-  if (!leadBegan.has(id)) { leadBegan.set(id, 0); stepsOf({id}, 2).then(r => { leadBegan.set(id, r.events[0]?.at || 0); moves(redrawAsks) }).catch(() => leadBegan.delete(id)) }
+  if (!leadBegan.has(id)) { leadBegan.set(id, 0); stepsOf({id}, 10).then(r => { leadBegan.set(id, r.events[0]?.at || 0); moves(redrawAsks) }).catch(() => leadBegan.delete(id)) }
   const at = leadBegan.get(id); return [name, at ? ` (started ${today(at) ? 'at' : 'on'} ${seenAt({seen: at})})` : ''];
 }
 // lockLine says it before the press. opens lets the name open that lead.

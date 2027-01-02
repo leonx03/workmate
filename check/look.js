@@ -8284,7 +8284,7 @@ function stand({lead, waits, held = [], choices, locks = {}, leadStarts = {}, re
       return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});
     }
     // The first step of a lead, and the answers in the conversation of the coordinator, for a page that has another one open.
-    if (/^\/api\/sessions\/\w+\/events$/.test(at) && /before=2$/.test(url) && leadStarts[at.split('/')[3]]) return answer({first: 1, last: 40, partial: '', events: [{seq: 1, at: leadStarts[at.split('/')[3]], kind: 'user', text: 'The task'}]});
+    if (/^\/api\/sessions\/\w+\/events$/.test(at) && /before=10$/.test(url) && leadStarts[at.split('/')[3]]) return answer({first: 1, last: 40, partial: '', events: [{seq: 1, at: leadStarts[at.split('/')[3]], kind: 'user', text: 'The task'}]});
     if (/\/s0\/events$/.test(at) && ses?.id !== 's0' && window.leftNow) return answer({first: 1, last: 40, partial: '', events: leftNow.filter(c => c.how).map(c => ({seq: c.answer, at: Date.now(), kind: 'user', id: 'by' + c.answer, text: '', answers: {id: c.id}, choice: c}))});
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) window.readSteps = (window.readSteps || 0) + 1;
     if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
