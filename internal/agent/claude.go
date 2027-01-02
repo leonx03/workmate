@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -36,12 +39,20 @@ func claudeArgs(j Job) []string {
 		off += ",WebSearch,CronDelete,CronList,ScheduleWakeup,ExitPlanMode,ExitWorktree,Workflow,ReportFindings"
 	}
 	deny, ask := []string{}, []string{subagentTool} // it is not a question for a person; see ask
-	for _, f := range j.Hidden {
+	named := func(f string) string {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
 		if len(f) > 1 && f[1] == ':' {
 			f = strings.ToLower(f[:1]) + f[2:]
 		}
+		return f
+	}
+	for _, f := range j.Hidden {
+		f = named(f)
 		deny = append(deny, "Read(//"+f+")", "Read(//"+f+"/**)", "Edit(//"+f+")", "Edit(//"+f+"/**)")
+	}
+	for _, f := range j.Copies { // a search goes by the rules for reading
+		f = named(f)
+		deny = append(deny, "Read(//"+f+")", "Read(//"+f+"/**)")
 	}
 	if len(deny) > 0 {
 		// Claude Code runs a command that only reads without a question. Here
@@ -65,6 +76,43 @@ func claudeArgs(j Job) []string {
 		a = append(a, "--effort="+effort)
 	}
 	return a
+}
+
+// mostLine is how long the arguments may be together. Windows starts no program with a command
+// line of more than 32,767 characters, and the name of the program is in there too.
+const mostLine = 30_000
+
+// lineOf is how long a command line is with these arguments, at most.
+func lineOf(args []string) (n int) {
+	for _, x := range args {
+		n += len(x) + strings.Count(x, `"`) + strings.Count(x, `\`) + 3 // a space and two quotes
+	}
+	return n
+}
+
+// fitting gives arguments that a program can start with: if they are too long, what is closed
+// goes in a file. Without that file the agent does not hear the patterns for copies.
+func fitting(j Job, args []string) []string {
+	i := slices.Index(args, "--settings") + 1
+	if i == 0 || i == len(args) || lineOf(args) <= mostLine {
+		return args
+	}
+	args = slices.Clone(args)
+	err := errors.New("it has no place")
+	if j.Rules != "" {
+		if err = os.MkdirAll(filepath.Dir(j.Rules), 0o700); err == nil {
+			err = store.WriteFile(j.Rules, []byte(args[i]))
+		}
+	}
+	if err == nil {
+		args[i] = j.Rules
+		return args
+	}
+	log.Printf("the file with what is closed to an agent could not be made: %v", err)
+	j.Copies = nil
+	less := claudeArgs(j)
+	args[i] = less[slices.Index(less, "--settings")+1]
+	return args
 }
 
 // claude talks to Claude Code, for accounts of Claude and for own models.

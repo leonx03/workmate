@@ -41,6 +41,12 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 						folders = append(folders, f)
 					}
 				}
+				_, more := a.inTwins(w, rules, real)
+				for _, f := range more {
+					if !slices.Contains(folders, f) {
+						folders = append(folders, f)
+					}
+				}
 			}
 			if len(folders) > 0 {
 				return kindsIn(folders)
@@ -54,6 +60,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			if w.Place != wire.Sandbox {
 				real, err := a.realOf(w, p)
 				if err != nil || len(rules.others(w, real)) > 0 {
+					return nil
+				}
+				if in, _ := a.inTwins(w, rules, real); in != wire.Yes {
 					return nil
 				}
 			}
@@ -129,7 +138,8 @@ func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
 // a kind: those of the session itself and the folder for temporary files, and
 // nothing with sign-ins, keys or a folder that is closed to the model in it.
 func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
-	shutHere := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
+	closed := a.closedFrom(w.Folder)
+	shutHere := append(slices.Clone(closed), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
 	for _, d := range []string{os.TempDir(), tmp} {
 		if real, err := filepath.EvalSymlinks(d); err == nil && filepath.IsAbs(real) {
@@ -148,6 +158,9 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 			return false
 		}
 		at := allNames(real)
+		if in, _ := a.inTwins(w, rules, real); in != wire.Yes || slices.ContainsFunc(a.twins(w, rules, real), func(t twin) bool { return shuts(closed, t.at) }) {
+			return false
+		}
 		if shuts(shutHere, real) || rules.never(real, w.Account, w.Real) ||
 			slices.ContainsFunc(shutHere, func(c string) bool {
 				return slices.ContainsFunc(at, func(name string) bool { return under(name, c) })
@@ -297,6 +310,14 @@ func (a *App) why(session string, act agent.Action) string {
 		into := []*wire.Folder{}
 		for _, p := range about(a.kindsOf(session, act), kinds.Folder) {
 			into = append(into, rights.Find(a.rules(w), p))
+		}
+		if rules := rulerOf(a.rules(w)); !boxed && len(into) == 0 {
+			for _, p := range act.Paths {
+				if real, err := a.realOf(w, p); err == nil {
+					_, more := a.inTwins(w, rules, real)
+					into = append(into, more...)
+				}
+			}
 		}
 		if len(into) > 0 && !slices.Contains(into, nil) {
 			return a.whyInto(w, into...)
