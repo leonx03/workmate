@@ -67,48 +67,132 @@ func sweep(in string, now time.Time) {
 }
 
 func sweepOne(dir string, now time.Time) {
-	mark := filepath.Join(dir, markName)
+	if x := take(dir, now); x != nil {
+		x.clear()
+	}
+}
+
+// leftover is a folder that a run left behind, open and held. What is at its path after that does
+// not count any more: in a folder for all, somebody else could put a link there.
+type leftover struct {
+	dir     string
+	root    *os.Root
+	release func()
+}
+
+// take gives nil for all that has to stay.
+func take(dir string, now time.Time) *leftover {
 	// Lstat, so that a link counts as what it is and nobody goes where it leads.
-	if d, err := os.Lstat(dir); err != nil || !d.IsDir() {
-		return
+	d, err := os.Lstat(dir)
+	if err != nil || !d.IsDir() || !own(d) {
+		return nil
 	}
-	m, err := os.Lstat(mark)
-	if err != nil || !m.Mode().IsRegular() || m.Size() != int64(len(markText)) || now.Sub(m.ModTime()) <= stale {
-		return
-	}
-	if text, err := os.ReadFile(mark); err != nil || string(text) != markText {
-		return // Windows lets nobody read it while a run holds it
-	}
-	release, err := store.LockFile(mark)
+	root, err := openSame(dir, d)
 	if err != nil {
-		return // a run uses it, or another one is taking it away
+		return nil
 	}
-	err = empty(dir)
-	release() // Windows removes no file that is open
+	release := hold(root, now)
+	if release == nil {
+		root.Close()
+		return nil
+	}
+	return &leftover{dir, root, release}
+}
+
+// openSame opens the folder that was looked at, and not what came in its place since.
+func openSame(dir string, d os.FileInfo) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if is, err := root.Stat("."); err != nil || !os.SameFile(is, d) {
+		root.Close()
+		return nil, errors.Join(errors.New("another folder is there now"), err)
+	}
+	return root, nil
+}
+
+// hold takes the lock on the mark, if that is the right one and old enough.
+func hold(root *os.Root, now time.Time) (release func()) {
+	m, err := root.Lstat(markName)
+	if err != nil || !m.Mode().IsRegular() || m.Size() != int64(len(markText)) || now.Sub(m.ModTime()) <= stale {
+		return nil
+	}
+	if text, err := root.ReadFile(markName); err != nil || string(text) != markText {
+		return nil // Windows lets nobody read it while a run holds it
+	}
+	f, err := root.OpenFile(markName, os.O_RDWR, 0)
+	if err != nil {
+		return nil
+	}
+	release, err = store.LockOpen(f)
+	if err != nil {
+		return nil // a run uses it, or another one is taking it away
+	}
+	return release
+}
+
+func (x *leftover) clear() {
+	defer x.root.Close()
+	err := empty(x.root)
+	x.release() // Windows removes no file that is open
 	if err == nil {
-		os.RemoveAll(dir)
+		end(x.root, x.dir)
 	}
 }
 
 // remove takes a folder away with the mark last, so that a run which is broken off here leaves
 // one that the next run still knows.
 func remove(dir string) error {
-	if err := empty(dir); err != nil {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
-	return os.RemoveAll(dir)
+	defer root.Close()
+	if err := empty(root); err != nil {
+		return err
+	}
+	return end(root, dir)
 }
 
 // empty removes all but the mark. Of a link only the link itself goes.
-func empty(dir string) error {
-	list, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+func empty(root *os.Root) error {
+	f, err := root.Open(".")
+	if err != nil {
+		return err
 	}
+	list, err := f.ReadDir(-1)
+	f.Close()
 	for _, x := range list {
 		if x.Name() != markName {
-			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, x.Name())))
+			err = errors.Join(err, root.RemoveAll(x.Name()))
 		}
+	}
+	return err
+}
+
+// end removes the mark and the empty folder, if that is still the one at its path.
+func end(root *os.Root, dir string) error {
+	was, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if err := root.Remove(markName); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	root.Close() // for Windows, as above
+	if is, err := os.Lstat(dir); err != nil || !os.SameFile(is, was) {
+		return err
+	}
+	// Another run may look at it right now, and Windows then refuses. It has no mark any more, so
+	// no later run would take it.
+	for range 100 {
+		if err = os.Remove(dir); err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	return err
 }

@@ -39,8 +39,8 @@ func made(t *testing.T, path, text string) {
 	}
 }
 
-// leftover is a folder that a run left behind so long ago.
-func leftover(t *testing.T, in, name string, ago time.Duration) string {
+// leaves makes a folder that a run left behind so long ago.
+func leaves(t *testing.T, in, name string, ago time.Duration) string {
 	t.Helper()
 	dir := filepath.Join(in, name)
 	made(t, filepath.Join(dir, "TestX1", "001", "file"), "x")
@@ -55,11 +55,11 @@ func leftover(t *testing.T, in, name string, ago time.Duration) string {
 
 func TestOnlyOldFoldersOfTheseTestsGo(t *testing.T) {
 	in, old := t.TempDir(), 25*time.Hour
-	gone := leftover(t, in, "wmtest-1", old)
+	gone := leaves(t, in, "wmtest-1", old)
 	stay := map[string]string{
-		"a young one":      leftover(t, in, "wmtest-2", 23*time.Hour),
-		"one from later":   leftover(t, in, "wmtest-3", -old),
-		"another name":     leftover(t, in, "t4", old),
+		"a young one":      leaves(t, in, "wmtest-2", 23*time.Hour),
+		"one from later":   leaves(t, in, "wmtest-3", -old),
+		"another name":     leaves(t, in, "t4", old),
 		"without a mark":   filepath.Join(in, "wmtest-5"),
 		"another text":     filepath.Join(in, "wmtest-6"),
 		"the same length":  filepath.Join(in, "wmtest-7"),
@@ -107,12 +107,12 @@ func link(t *testing.T, to, at string) {
 func TestNoLinkIsFollowed(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
 	// A whole leftover elsewhere, to which a link has the right name.
-	elsewhere := leftover(t, out, "wmtest-1", 25*time.Hour)
+	elsewhere := leaves(t, out, "wmtest-1", 25*time.Hour)
 	link(t, elsewhere, filepath.Join(in, "wmtest-1"))
 	// A link in a leftover, and one deeper in it.
 	kept := filepath.Join(out, "work")
 	made(t, filepath.Join(kept, "file"), "x")
-	dir := leftover(t, in, "wmtest-2", 25*time.Hour)
+	dir := leaves(t, in, "wmtest-2", 25*time.Hour)
 	link(t, kept, filepath.Join(dir, "link"))
 	link(t, kept, filepath.Join(dir, "TestX1", "001", "link"))
 	sweep(in, time.Now())
@@ -123,6 +123,109 @@ func TestNoLinkIsFollowed(t *testing.T) {
 		if !exists(path) {
 			t.Errorf("%s is gone", path)
 		}
+	}
+}
+
+// swapped puts a link to another folder in the place of one. It is false where the system refuses
+// to move that one.
+func swapped(t *testing.T, dir, away, to string) bool {
+	t.Helper()
+	if err := os.Rename(dir, away); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		return false
+	}
+	link(t, to, dir)
+	return true
+}
+
+// In a folder for all, somebody can put a link in the place of a leftover at any moment. The names
+// behind it are those in the leftover, so going by its path once more would remove them.
+func TestALinkThatComesInItsPlaceIsNotFollowed(t *testing.T) {
+	setup := func(t *testing.T) (dir, away, kept string) {
+		in, out := t.TempDir(), t.TempDir()
+		kept = filepath.Join(out, "home")
+		made(t, filepath.Join(kept, "TestX1", "001", "file"), "x")
+		made(t, filepath.Join(kept, markName), markText)
+		return leaves(t, in, "wmtest-1", 25*time.Hour), filepath.Join(in, "away"), kept
+	}
+	check := func(t *testing.T, dir, kept string) {
+		for _, path := range []string{dir, filepath.Join(kept, "TestX1", "001", "file"), filepath.Join(kept, markName)} {
+			if !exists(path) {
+				t.Errorf("%s is gone", path)
+			}
+		}
+	}
+	t.Run("before it is opened", func(t *testing.T) {
+		dir, away, kept := setup(t)
+		d, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.SameFile(d, d) // Windows only now looks which folder it is
+		if !swapped(t, dir, away, kept) {
+			t.Fatal("nothing has it open, and still it cannot move")
+		}
+		if root, err := openSame(dir, d); err == nil {
+			root.Close()
+			t.Error("it opens what is behind the link")
+		}
+		check(t, dir, kept)
+	})
+	t.Run("while it is emptied", func(t *testing.T) {
+		dir, away, kept := setup(t)
+		x := take(dir, time.Now())
+		if x == nil {
+			t.Fatal("it does not take a leftover")
+		}
+		if !swapped(t, dir, away, kept) {
+			x.clear()
+			t.Skip("this system does not let it move while it is open")
+		}
+		x.clear()
+		check(t, dir, kept)
+		if exists(filepath.Join(away, "TestX1")) {
+			t.Error("the leftover itself is not emptied")
+		}
+	})
+}
+
+func TestAFolderOfOthersStays(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("each person has a folder for temporary files there")
+	}
+	in := t.TempDir()
+	for _, mode := range []os.FileMode{0o777, 0o720, 0o702} {
+		dir := leaves(t, in, "wmtest-1", 25*time.Hour)
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if sweep(in, time.Now()); !exists(filepath.Join(dir, "TestX1", "001", "file")) {
+			t.Errorf("one with mode %o is emptied", mode)
+		}
+		os.Chmod(dir, 0o700)
+	}
+	if sweep(in, time.Now()); exists(filepath.Join(in, "wmtest-1")) {
+		t.Error("it stays when only this user may write in it")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("all is of this user")
+	}
+	if d, err := os.Lstat("/"); err != nil || own(d) {
+		t.Errorf("a folder of the system counts as of this user: %v", err)
+	}
+}
+
+// Git makes its objects so that they can only be read.
+func TestWhatCanOnlyBeReadGoesToo(t *testing.T) {
+	in := t.TempDir()
+	dir := leaves(t, in, "wmtest-1", 25*time.Hour)
+	if err := os.Chmod(filepath.Join(dir, "TestX1", "001", "file"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if sweep(in, time.Now()); exists(dir) {
+		t.Error("it is still there")
 	}
 }
 
@@ -176,7 +279,7 @@ func TestManyRunsSweepAtOnce(t *testing.T) {
 	in := t.TempDir()
 	var old []string
 	for _, name := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
-		old = append(old, leftover(t, in, folderName+name, 25*time.Hour))
+		old = append(old, leaves(t, in, folderName+name, 25*time.Hour))
 	}
 	mine, release, err := fresh(in)
 	if err != nil {
@@ -205,7 +308,7 @@ func TestManyRunsSweepAtOnce(t *testing.T) {
 // What cannot go is left with its mark, for the next run, and no test hears of it.
 func TestWhatCannotGoFailsNothing(t *testing.T) {
 	in := t.TempDir()
-	dir := leftover(t, in, "wmtest-1", 25*time.Hour)
+	dir := leaves(t, in, "wmtest-1", 25*time.Hour)
 	sub := filepath.Join(dir, "TestX1", "001")
 	f, err := os.Open(filepath.Join(sub, "file"))
 	if err != nil {
