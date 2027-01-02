@@ -1961,7 +1961,78 @@ const opensGiven = async p => { await p.locator('#log > .turnline > button').fir
 const givenAll = more => d => { crew('s1', 's2', 's3')(d); withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; const of = id => d.state.sessions.find(s => s.id === id); of('s1').along = [{tool: 't1', reads: true}]; of('s3').along = [{tool: 't1'}, {tool: 't3'}]; more?.(d) };
 const FARLINE = [LINE[0], {...LINE[2], phone: true}, {id: 't5', name: 'Calendar', on: false, sure: true, seq: 5, stops: ['computer']}];
 const withLine = (tools = LINE) => d => { withTools({tools: clone(TOOLS)})(d); d.state.tools = 4; d.toolLine = {tools}; Object.assign(d.state.sessions[0], {title: 'The order button', state: 'idle', prs: []}) };
+// Drives that run low. The phone may approve, and the window of an app with its server elsewhere may not.
+const GIB = 2 ** 30, LONGPC = 'the-computer-in-the-room-under-the-roof-with-a-name-that-goes-on-and-on';
+const drive = (name, free, level, on = ['settings', 'temp'], more) => ({name, free: free * GIB, total: 931.5 * GIB, ...(level && {level}), on: on.map(x => /^[a-z]+$/.test(x) ? {what: x} : {what: 'folder', folder: x}), ...more});
+const gettingFull = more => drive('C:', 24.3, 'getting', ['settings', 'temp', 'wsl', shop], more), almostFull = more => drive('C:', 9.2, 'almost', ['settings', 'temp', 'wsl', shop], more);
+const withDrives = (c1, c2, server) => d => { const [a, b] = d.state.computers; a.drives = c1; if (c2) Object.assign(b, {online: true, seen: undefined, drives: c2}); if (server) d.state.drives = server };
+const threeDrives = withDrives([gettingFull(), drive('D:', 410, '', [root])], [drive('/', 6.4, 'almost', ['settings', 'temp']), drive('/mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone', 21, 'getting', ['/mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone/projects/website'])]);
+const driveRow = p => p.locator('#list [data-k=drives]'), driveBox = p => p.getByRole('dialog', {name: /^(Drive .* is (getting|almost) full|\d+ drives run low)$/});
+const driveSays = async (p, ...want) => { await driveRow(p).waitFor(); const t = (await driveRow(p).innerText()).replace(/\s*\n\s*/g, ' | '); if (t !== want.join(' | ')) throw new Error(`the row says “${t}”, not “${want.join(' | ')}”`) };
+const noDriveRow = async p => { await p.locator('#list .fo').first().waitFor(); await p.waitForTimeout(1300); if (await driveRow(p).count()) throw new Error('there is a row about a drive') };
+const noDriveBox = async (p, when) => { await p.waitForTimeout(1300); if (await driveBox(p).count()) throw new Error('the dialog is open ' + when) }; // it looks each second
+const driveOpens = async p => { await driveRow(p).click(); await driveBox(p).waitFor(); await p.waitForTimeout(550) };
+const drivesNow = (p, list, at = 'c1') => p.evaluate(([list, at]) => { moves(() => on.drives({computer: at, drives: list})); window.stateNow = structuredClone(state) }, [list, at]); // also for a page that connects again
+// drivesAnswer is the server: it keeps what was closed and tells the pages, or answers with no.
+const drivesAnswer = (p, no) => p.evaluate(no => { const real = fetch; window.shutDrives = []; window.fetch = async (u, o) => {
+  if (u !== '/api/drives/close') return real(u, o);
+  const q = JSON.parse(o.body); window.shutDrives.push(Object.values(q).join(' ')); if (no) return new Response(no[1], {status: no[0]});
+  const now = structuredClone(q.computer ? state.computers.find(c => c.id === q.computer).drives : state.drives); now.find(x => x.name === q.drive).closed = true; on.drives({computer: q.computer, drives: now}); return new Response(null, {status: 204});
+} }, no);
+const drivesHeard = async (p, ...want) => { await calm(p); const got = await p.evaluate(() => window.shutDrives.join(', ')); if (got !== want.join(', ')) throw new Error(`the server heard “${got}”, not “${want.join(', ')}”`) };
+const shutsDrive = async p => { await p.waitForTimeout(550); await driveBox(p).getByRole('button', {name: 'Close', exact: true}).click(); await driveBox(p).waitFor({state: 'detached'}) };
+const DRIVETODO = ['Delete sessions that are done.', 'Clear temporary files with the tool of the system.', 'Workmate deletes nothing by itself.'], WSLROOM = 'Room that you make inside WSL counts only after you make the disk of WSL smaller.';
+const driveStates = {
+  'drive-getting': {both: true, data: withDrives([gettingFull()]), act: async p => { await driveSays(p, 'Drive C: is getting full', '24 GB free · desktop'); await noDriveBox(p, 'under the first limit') }},
+  'drive-getting-open': {both: true, data: withDrives([gettingFull()]), act: async (p, on) => {
+    await driveOpens(p); await says(p, 'dialog[open]', 'Drive C: is getting full', '24 GB of 931 GB is free on desktop.', 'On it: the disk of WSL, the settings of Workmate, the temporary folder and ' + shop, ...DRIVETODO, WSLROOM); await driveBox(p).getByRole('button', {name: 'Archived sessions'}).click({trial: true}); if (await driveBox(p).evaluate(d => d.scrollTop)) throw new Error('the button is out of sight');
+    if (await driveBox(p).getByRole('button', {name: /^Hide/}).count() !== (on === 'phone' ? 1 : 0)) throw new Error('hiding is offered to who may not, or not to who may');
+  }},
+  'drive-hidden': {on: 'phone', data: withDrives([gettingFull()]), act: async p => {
+    await drivesAnswer(p); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p, 'c1 C: getting'); await noDriveRow(p);
+    await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await drivesNow(p, [gettingFull({closed: true})]); await noDriveRow(p);
+  }},
+  'drive-hide-fails': {on: 'phone', data: withDrives([gettingFull()]), act: async p => { await drivesAnswer(p, [500, 'the disk of the server is full']); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await p.getByRole('alert').getByText('Not hidden. The disk of the server is full.').waitFor() }},
+  'drive-hide-late': {on: 'phone', data: withDrives([gettingFull()]), act: async p => { await drivesAnswer(p, [409, 'no']); await driveOpens(p); await driveBox(p).getByRole('button', {name: /^Hide/}).click(); await p.getByRole('alert').getByText('This changed meanwhile, so nothing was hidden.').waitFor() }},
+  'drive-almost': {both: true, data: withDrives([almostFull()]), act: async p => {
+    await driveBox(p).waitFor(); await says(p, 'dialog[open]', 'Drive C: is almost full', '9.2 GB of 931 GB is free on desktop.', ...DRIVETODO, WSLROOM); if (await driveBox(p).getByRole('button', {name: /^Hide/}).count()) throw new Error('an almost full drive can be hidden');
+  }},
+  'drive-almost-closed': {both: true, data: withDrives([almostFull({closed: true})]), act: async p => { await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop'); await noDriveBox(p, 'though it was closed') }},
+  'drive-almost-once': {act: async (p, on, another) => {
+    await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await drivesHeard(p, ...on === 'phone' ? ['c1 C: almost'] : []); await noDriveBox(p, 'once more'); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop');
+    await drivesNow(p, [gettingFull()]); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); // a new dip
+    if (on === 'window') { const q = await another(); await q.waitForFunction(() => online); await drivesNow(q, [almostFull()]); await noDriveBox(q, 'at each load of a device that may not close it'); await q.close() }
+  }},
+  'drive-almost-later': {act: async (p, on) => { // not in the way of what somebody does
+    await p.evaluate(() => { window.unseen = true; Object.defineProperty(document, 'hidden', {get: () => window.unseen, configurable: true}) }); await drivesNow(p, [almostFull()]); await noDriveBox(p, 'on a page that nobody sees');
+    await p.evaluate(() => { const d = document.createElement('dialog'); d.id = 'other'; document.body.append(d); d.showModal(); window.unseen = false }); await noDriveBox(p, 'over another dialog');
+    await p.clock.setFixedTime(NOW + 5000); await p.evaluate(() => { window.unseen = true; document.getElementById('other').remove(); const f = document.createElement('input'); f.id = 'field'; document.body.append(f); f.focus() }); await p.keyboard.type('some words');
+    await p.clock.setFixedTime(NOW + 20000); await p.evaluate(() => { window.unseen = false }); await noDriveBox(p, 'while somebody types');
+    await p.clock.setFixedTime(NOW + 40000); await driveBox(p).waitFor(); await p.evaluate(() => document.getElementById('field').remove());
+  }},
+  'drive-almost-elsewhere': {act: async p => { await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await drivesNow(p, [almostFull({closed: true})]); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free · desktop') }},
+  'drive-almost-over': {act: async p => { await drivesAnswer(p); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await drivesNow(p, [drive('C:', 36, '')]); await driveBox(p).waitFor({state: 'detached'}); await drivesHeard(p); await noDriveRow(p) }},
+  'drive-almost-unkept': {on: 'phone', act: async (p, on, another) => {
+    await drivesAnswer(p, [500, 'the disk of the server is full']); await drivesNow(p, [almostFull()]); await driveBox(p).waitFor(); await shutsDrive(p); await p.locator('#note').getByText('Closed only on this device, so others can still show it. The disk of the server is full.').waitFor();
+    const q = await another(); await q.waitForFunction(() => online); await drivesNow(q, [almostFull()]); await noDriveBox(q, 'at the next load'); await q.close();
+  }},
+  'drive-alone': {on: 'window', data: onlyHere(withDrives([almostFull()])), act: async p => { await drivesAnswer(p); await driveBox(p).waitFor(); await says(p, 'dialog[open]', '9.2 GB of 931 GB is free.'); await shutsDrive(p); await drivesHeard(p, 'c1 C: almost'); await driveSays(p, 'Drive C:', 'almost full', '9.2 GB free') }},
+  'drive-several': {both: true, data: threeDrives, act: async p => { await shutsDrive(p); await driveSays(p, 'Drive /', 'almost full', '6.4 GB free · laptop, and 2 more') }},
+  'drive-several-open': {both: true, data: threeDrives, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '3 drives run low', 'Drive / is almost full', 'Drive C: is getting full', 'Drive /mnt/a-disk-with-a-name-that-is-really-too-long-for-a-phone is getting full') }},
+  'drive-several-end': {data: threeDrives, act: async p => { await driveBox(p).waitFor(); await driveBox(p).evaluate(d => { d.scrollTop = d.scrollHeight }) }},
+  'drive-server': {data: withDrives([drive('C:', 300, '')], null, [drive('/', 8, 'almost', ['server'])]), act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '8.0 GB of 931 GB is free on the server.', 'On it: the data of the server of Workmate.') }},
+  'drive-long': {both: true, data: d => { withDrives([gettingFull()])(d); d.state.computers[0].name = LONGPC }, act: p => says(p, '#list [data-k=drives]', 'the-computer-in-the-room-under-the-roof', '…')},
+  'drive-long-open': {data: d => { withDrives([drive('/mnt/' + 'x'.repeat(90), 9, 'almost', Array.from({length: 9}, (_, i) => deep + i))])(d); d.state.computers[0].name = LONGPC }, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', LONGPC, '6 more folders') }},
+  'drive-hostile': {on: 'phone', data: d => { withDrives([drive('<img src=x onerror="document.title=1">\u202eC', 9, 'almost', ['<b>D:\\work</b>'])])(d); d.state.computers[0].name = '<i>desktop</i>' }, act: async p => { await driveBox(p).waitFor(); await says(p, 'dialog[open]', '<img src=x onerror="document.title=1">U+202EC', '<b>D:\\work</b>', '<i>desktop</i>'); if (await p.locator('dialog img, dialog li b, #list [data-k=drives] :is(img, i)').count() || await p.title() === '1') throw new Error('a name became a part of the page') }},
+  'drive-off': {data: d => { withDrives([almostFull()])(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 9 * MIN}) }, act: async p => { await noDriveRow(p); await noDriveBox(p, 'for a computer that is off') }},
+  'drive-folded': {on: 'window', width: 1000, data: withDrives([almostFull({closed: true})]), act: async p => { await p.locator('#side.thin [data-k=drives]').click(); await driveBox(p).waitFor(); await shutsDrive(p) }},
+  'drive-archived': {data: withDrives([gettingFull()]), act: async p => { await driveOpens(p); await driveBox(p).getByRole('button', {name: 'Archived sessions'}).click(); await goes(p, 'archived', 'the button'); await driveBox(p).waitFor({state: 'detached'}) }},
+  'settings-drives': {at: 'settings', both: true, data: d => { withDrives([gettingFull({closed: true}), drive('D:', 410, '', [root])], [drive('/', 9.2, 'almost', ['settings'], {closed: true})], [drive('/', 52, '', ['server'])])(d); for (const c of d.state.computers) c.memory = {free: 9.5 * GIB, total: 32 * GIB, use: {s3: 0.6 * GIB}} }, act: async p => {
+    await says(p, 'main', 'Drives of desktop', '931 GB in all', '24 GB free', '410 GB free', 'Drives of laptop', 'almost full', 'Drives of the server'); await p.getByText('Memory of desktop').evaluate(e => e.scrollIntoView());
+  }},
+};
 const states = {
+  ...Object.fromEntries(Object.entries(driveStates).map(([k, s]) => [k, {...s.on !== 'phone' && {width: 1200}, ...s}])), // in a smaller window the first column is folded
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
   'admin-on-time': {at: 's/s2', data: admin({sessions: {s2: {until: NOW + HOUR}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until 13:00. Switch it off'}).waitFor(); await oneLine(p) }},
