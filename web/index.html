@@ -38,7 +38,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
-.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row.low :is(b,small){white-space:normal;overflow-wrap:anywhere}.lows{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.lows p{margin:6px 0 0}.lows b+p{margin-top:2px}.lows .step>p:first-child{margin-top:0}.lows .ops{margin:10px 0 0}.lows .ops+ul{margin-top:10px}
 .row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
 .pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
@@ -1072,7 +1072,7 @@ const openPlace = ({c, path}) => { const coordinator = coordinatorOf(c.id, path)
 function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
-  for (const x of [privRow(), keyRow()]) if (x) out.push(x.row);
+  for (const x of [privRow(), keyRow(), driveRow()]) if (x) out.push(x.row);
   if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'undone', 'data-k': 'undone'}, ...todo)) } // else the page beside the list has them
   if (!state.sessions.some(inSight) && !comings().length) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
@@ -1103,7 +1103,7 @@ function marked(all, open) {
 function folderMarks(all, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() }, {now, mine} = marked(all, open);
   const mark = (x, k, name, short) => x ? el('button', {class: 'mk', 'data-k': k, title: name, 'aria-label': name + (x.n ? ', waiting for human' : ''), onclick: () => x.row.click()}, short, x.n ? asksYou(x.n) : '') : '';
-  return [mark(privRow(), 'privates', 'Private threads', 'PRI'), mark(keyRow(), 'keys', 'Key change', 'KEY'), ...all.rows.filter(e => !e.says).map(e => {
+  return [mark(privRow(), 'privates', 'Private threads', 'PRI'), mark(keyRow(), 'keys', 'Key change', 'KEY'), mark(driveRow(), 'drives', 'Drives that run low', 'DRV'), ...all.rows.filter(e => !e.says).map(e => {
     const {c, f, bare} = e, n = needing(e.all), name = f ? (f.coordinator ? 'Coordinator of ' : '') + f.name : bare ? NOFOLDER : `${c.name}, ${howIs(c)}`;
     return el('button', {class: 'mk' + (f ? f.coordinator ? ' sup' : '' : bare ? '' : ' dev') + (mine === e ? ' in' : '') + ((f?.c || c).online ? '' : ' gone'), 'data-k': f ? 'folder/' + f.key : 'on/' + c.id, title: f && all.sites.length > 1 ? `${name} on ${f.c.name}` : name, 'aria-label': name + (n ? `, ${n} waiting for human` : ''),
       'aria-current': String(now === e && isOpen('b')), onclick: () => f ? openPlace(f) : choose(inFolder(c.id))}, f || bare ? letters(f ? f.name : name) : c.name.slice(0, 4), n ? el('span', {class: 'st asking'}, String(n)) : '');
@@ -4587,6 +4587,90 @@ function leftOf(c) {
   return !list.length ? [] : [el('h1', {}, 'Folders without a session' + (lone() ? '' : ' on ' + c.name)), el('p', {class: 'dim sm'}, 'They stand where sessions without a folder work, and there is something in them. A session that was deleted can have left one, or you made it yourself. Workmate leaves them as they are.' + (as ? ` This is ${as}.` : '')),
     ...list.slice(0, most).map(path => el('div', {class: 'it'}, el('div', {}, el('b', {}, base(path)), el('div', {class: 'dim sm'}, path)))), list.length > most ? el('p', {class: 'dim sm'}, `And ${list.length - most} more.`) : ''];
 }
+// ---- Drives that run low ----
+// drivesOn gives the drives of a computer, or with '' that with the data of a server of its own. One
+// that is off gives none, because its numbers are old.
+const drivesOn = id => (id ? computer(id).online && computer(id).drives : state.drives) || [];
+const drivesKnown = () => ['', ...state.computers.map(c => c.id)].flatMap(at => drivesOn(at).map(x => ({...x, at, key: at + '/' + x.name})));
+// lowDrives has the worst one first, without those that a person hid. What this device kept from before does not count.
+const lowDrives = () => !loaded ? [] : drivesKnown().filter(x => x.level === 'almost' || x.level === 'getting' && !x.closed).sort((a, b) => (b.level === 'almost') - (a.level === 'almost') || a.free - b.free);
+const LOW = {getting: 'getting full', almost: 'almost full'}, driveRoom = n => n < 10 * 2 ** 30 ? gb(n) : Math.floor(n / 2 ** 30) + ' GB';
+const driveAt = x => !x.at ? 'the server' : lone() && !state.drives?.length ? '' : honestly(computer(x.at).name);
+// driveRow stands in the first column as long as a drive is low. It is one row, for the worst.
+function driveRow() {
+  const low = lowDrives(), x = low[0]; if (!x) return null;
+  const name = [...honestly(x.name)], short = name.length > 24 ? '…' + name.slice(-23).join('') : name.join(''), at = [...driveAt(x)], almost = x.level === 'almost';
+  return {n: low.filter(x => x.level === 'almost').length, row: el('button', {class: 'row low', 'data-k': 'drives', 'aria-haspopup': 'dialog', title: 'Drive ' + name.join(''), onclick: () => showDrives()}, el('b', {}, `Drive ${short}${almost ? '' : ' is getting full'}`), almost ? el('span', {class: 'st asking'}, LOW.almost) : '',
+    el('small', {}, `${driveRoom(x.free)} free${at.length ? ' · ' + (at.length > 40 ? at.slice(0, 39).join('') + '…' : at.join('')) : ''}${low.length > 1 ? `, and ${low.length - 1} more` : ''}`))};
+}
+const driveShut = new Set(load('driveShut', [])); // the almost full ones of which the dialog was closed here, as long as the server does not say that it knows
+const driveNew = x => x.level === 'almost' && !x.closed && !driveShut.has(x.key);
+const closeDrive = x => call('POST', '/api/drives/close', {computer: x.at, drive: x.name, level: x.level});
+// driveClosed marks a drive as closed until the next news, which says how it really is.
+const driveClosed = x => { const now = drivesOn(x.at).find(y => y.name === x.name); if (now?.level === x.level) now.closed = true };
+// shutDrive keeps for all devices that the dialog of a drive was closed. What the server does not
+// keep, this device does, or the dialog comes back each time that the page loads. What it does keep,
+// only the server tells: a page that slept did not hear that there was room in between.
+async function shutDrive(x) {
+  driveShut.add(x.key); const stays = () => keep('driveShut', [...new Set([...load('driveShut', []), x.key])]);
+  if (!mayWipe()) return stays();
+  try { await closeDrive(x) } catch (e) { if (e.status !== 409) return stays() }
+  driveClosed(x); driveShut.delete(x.key);
+}
+// driveNews comes after each news of drives. At another level, or once the server knows that it was
+// closed, this device has nothing to remember.
+function driveNews() {
+  for (const x of drivesKnown()) if ((x.level !== 'almost' || x.closed) && driveShut.delete(x.key)) keep('driveShut', load('driveShut', []).filter(k => k !== x.key));
+  driveLook();
+}
+// driveLook opens the dialog by itself, once for each time that a drive gets almost full: only with the
+// page in sight, over no other dialog, and not while somebody types or just did something.
+function driveLook() {
+  if (driveBox) return driveBox.fill();
+  if (!online || !me.id || document.hidden || !lowDrives().some(driveNew)) return;
+  const field = document.activeElement?.matches('input, textarea, select, [contenteditable]');
+  if (document.querySelector('dialog[open]') || !$('pre').hidden || document.body.classList.contains('desk') || did > began && Date.now() - did < (field ? 30000 : 3000)) return;
+  showDrives(true);
+}
+setInterval(driveLook, 1000);
+const ONDRIVE = {settings: 'the settings of Workmate', temp: 'the temporary folder', apart: 'sessions without a folder', wsl: 'the disk of WSL', server: 'the data of the server of Workmate'};
+// driveHolds lists what is on a drive: the disk of WSL first, because that says something of what to do.
+function driveHolds(x) {
+  const on = x.on || [], folders = on.filter(y => y.what === 'folder'), most = 3;
+  return [...['wsl', 'server', 'settings', 'apart', 'temp'].filter(k => on.some(y => y.what === k)).map(k => ONDRIVE[k]), ...folders.slice(0, most).map(y => honestly(y.folder)), folders.length > most && `${many(folders.length - most, 'more folder')}`].filter(Boolean);
+}
+let driveBox = null;
+// showDrives says what is on the drives that run low and what to do. Workmate itself does nothing of that.
+function showDrives(itself) {
+  if (driveBox || !lowDrives().length) return;
+  let low = [], busy = '', wrong = ''; const since = performance.now(), early = () => performance.now() - since < 500; // the second press of a double one
+  const head = el('h2', {id: 'drivehead', tabindex: '-1', style: 'outline:none'}), body = el('div', {class: 'lows'});
+  const box = driveBox = el('dialog', {class: 'put', 'aria-labelledby': 'drivehead', onclick: e => e.target === box && !early() && box.close(), onclose: () => { box.remove(); driveBox = null; low.filter(driveNew).forEach(shutDrive) }}, head, body,
+    el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+  const hide = async x => {
+    if (busy) return; busy = x.key; wrong = ''; box.fill();
+    try { await closeDrive(x); driveClosed(x); drawList() } catch (e) { wrong = e.status === 409 ? 'This changed meanwhile, so nothing was hidden.' : 'Not hidden. ' + sentence(e.message) }
+    busy = ''; box.fill();
+  };
+  box.fill = () => {
+    if (box.isConnected && !box.open) return; // it is closing, and nobody saw in it what comes now
+    low = lowDrives(); if (!low.length || itself && !low.some(driveNew)) return box.close(); // there is room again, or it was closed on another device
+    const one = low.length === 1, title = x => `Drive ${honestly(x.name)} is ${LOW[x.level]}`, says = one ? title(low[0]) : `${low.length} drives run low`, wsl = low.some(x => x.on?.some(y => y.what === 'wsl'));
+    if (head.textContent !== says) head.textContent = says;
+    swap(body, [...low.map(x => { const at = driveAt(x), holds = driveHolds(x); return el('div', {class: 'step', 'data-k': 'drive/' + x.key}, one ? '' : el('b', {}, title(x)), el('p', {}, `${driveRoom(x.free)} of ${driveRoom(x.total)} is free${at ? ' on ' + at : ''}.`),
+        holds.length ? el('p', {class: 'dim sm'}, `On it: ${andSo(holds)}.`) : '',
+        x.level === 'getting' && mayWipe() ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'hide/' + x.key, disabled: !!busy, 'aria-label': `Hide drive ${honestly(x.name)} until it is almost full`, onclick: () => hide(x)}, busy === x.key ? 'Hiding…' : 'Hide until it is almost full')) : '') }),
+      wrong ? el('p', {class: 'bad', role: 'alert', 'data-k': 'wrong'}, wrong) : '',
+      el('div', {'data-k': 'todo'}, el('b', {}, 'What you can do'), el('ul', {class: 'rules1'},
+        el('li', {}, 'Delete sessions that are done. Archived ones still take room.' + (mayWipe() || alone() ? '' : ' Deleting works on a phone.'))),
+        el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'archived', onclick: () => { box.close(); past.most = 50; past.top = 0; go('archived') }}, 'Archived sessions')),
+        el('ul', {class: 'rules1'}, el('li', {}, 'Clear temporary files with the tool of the system.'),
+        wsl ? el('li', {}, 'Room that you make inside WSL counts only after you make the disk of WSL smaller.') : ''), el('p', {class: 'dim sm'}, 'Workmate deletes nothing by itself. This goes away once there is room again.'))]);
+  };
+  box.fill(); document.body.append(box); box.showModal(); head.focus();
+}
+// drivesPart shows in Settings how full each drive is, also one that a person hid.
+const drivesPart = at => { const list = drivesOn(at); return !list.length ? [] : [el('h1', {}, 'Drives of ' + (at ? computer(at).name : 'the server')), ...list.map(x => el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Drive ' + honestly(x.name)), el('div', {class: 'dim sm'}, `${driveRoom(x.total)} in all`, ...x.level ? [', ', el('span', {class: x.level === 'almost' ? 'bad' : ''}, LOW[x.level])] : [])), el('span', {}, driveRoom(x.free) + ' free')))] };
 // ---- How full the conversation is ----
 // Tokens as the agent counts them. "limit" is where it is compacted: at the
 // latest where the agent does that itself, or sooner if a person chose that.
@@ -7943,7 +8027,8 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')), ...tickFar(c));
   }
   pg.append(...sharedFiles());
-  for (const c of state.computers) pg.append(...leftOf(c), ...memoryOf(c));
+  for (const c of state.computers) pg.append(...leftOf(c), ...memoryOf(c), ...drivesPart(c.id));
+  pg.append(...drivesPart(''));
   pg.append(el('h1', {}, 'Diagnostics'), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'All models'), el('div', {class: 'dim sm'}, 'How fast they are, what they use and what goes wrong.')), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'Open')));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   putPage('Settings', pg);
@@ -8946,7 +9031,7 @@ const on = {
     const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow(); lookUnder(true) }
-    belowBox?.fill();
+    belowBox?.fill(); driveNews();
     });
   },
   session(s) {
@@ -8974,6 +9059,10 @@ const on = {
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
   partial(m) { if (ses && m.session === ses.id) { ses.synced = performance.now(); if (!ses.of) keeps(() => partial(m.text)); if (ses.last) findAsk(); endWriting(); drawWaits(); lookBelow() } }, // it comes after all steps, with each new connection
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
+  drives(m) {
+    const of = m.computer ? state.computers.find(c => c.id === m.computer) : state; if (!of) return;
+    of.drives = m.drives || []; keep('state', state); drawList(); driveNews(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again();
+  },
   me() { whoami() },
   tick() {},
 };
