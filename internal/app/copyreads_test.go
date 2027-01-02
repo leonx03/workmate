@@ -2,12 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
@@ -368,10 +370,12 @@ func TestASearchAmongTheCopies(t *testing.T) {
 }
 
 // TestWhatTheAgentHearsOfCopies: a closed place by its place in each copy, also of one that comes
-// later, next to the linked folder and to each folder in it where a session can start.
+// later, next to each folder that has a place for copies, and no place twice.
 func TestWhatTheAgentHearsOfCopies(t *testing.T) {
 	a, clone, own := inACopy(t, "the folder", true)
-	got := a.toldPlaces(a.works.get("s"), own)
+	folder(t, clone, "sub", ".workmate")
+	places, copies := a.toldPlaces(a.works.get("s"), own)
+	got := slices.Concat(places, copies)
 	for _, want := range []string{
 		filepath.Join(clone, "never"), filepath.Join(own, "never"), filepath.Join(own, "sub", "asks"),
 		filepath.Join(clone, ".workmate", "*", "never"), filepath.Join(clone, ".workmate", "*", "sub", "asks"), filepath.Join(clone, "sub", ".workmate", "*", "asks"),
@@ -381,14 +385,20 @@ func TestWhatTheAgentHearsOfCopies(t *testing.T) {
 		}
 	}
 	for _, in := range got {
+		if n := len(slices.DeleteFunc(slices.Clone(got), func(x string) bool { return x != in })); n > 1 {
+			t.Errorf("it hears %d times of %s", n, in)
+		}
+		if strings.HasPrefix(in, filepath.Join(clone, "never", ".workmate")) { // no copy can be there
+			t.Errorf("it hears of %s", in)
+		}
 		if strings.Contains(in, "neverland") || strings.HasSuffix(in, "*") || strings.Count(in, ".workmate") > 1 {
 			t.Errorf("it hears of %s", in)
 		}
 	}
 	a, _, own = inACopy(t, "a clone", true)
 	w := a.works.get("s")
-	if got := a.toldPlaces(w, w.Dir); !slices.Contains(got, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) || !slices.Contains(got, filepath.Join(own, "never")) {
-		t.Errorf("for a clone: %q", got)
+	if places, copies := a.toldPlaces(w, w.Dir); !slices.Contains(copies, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) || !slices.Contains(places, filepath.Join(own, "never")) {
+		t.Errorf("for a clone: %q, %q", places, copies)
 	}
 	a, _, _ = inACopy(t, "a clone around it", true)
 	a.keep(func(c *Config) { // its folder gets the repositories of the one around it
@@ -401,13 +411,77 @@ func TestWhatTheAgentHearsOfCopies(t *testing.T) {
 		}
 	})
 	w = a.works.get("s")
-	if got := a.toldPlaces(w, w.Dir); !slices.Contains(got, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) {
-		t.Errorf("for a clone around it: %q", got)
+	if _, copies := a.toldPlaces(w, w.Dir); !slices.Contains(copies, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) {
+		t.Errorf("for a clone around it: %q", copies)
 	}
 	a, home := newApp(t)
 	dir := folder(t, home, "open")
-	if got := a.toldPlaces(work{Folder: dir, Account: "c", Place: wire.Direct}, dir); len(got) > 0 {
-		t.Errorf("where nothing is closed it hears %q", got)
+	if places, copies := a.toldPlaces(work{Folder: dir, Account: "c", Place: wire.Direct}, dir); len(places)+len(copies) > 0 {
+		t.Errorf("where nothing is closed it hears %q, %q", places, copies)
+	}
+}
+
+// TestWhatTheAgentHearsOnAWholeDisk: also for the root of a disk, and for a folder written in
+// another way, the list has an end.
+func TestWhatTheAgentHearsOnAWholeDisk(t *testing.T) {
+	a, home := newApp(t)
+	root := filepath.VolumeName(home) + string(filepath.Separator)
+	for _, dir := range []string{root, home, strings.ToUpper(home), home + string(filepath.Separator), filepath.Join(home, "not there")} {
+		for _, at := range []string{dir, filepath.Join(home, "a copy")} {
+			heard := make(chan []string, 1)
+			go func() {
+				places, _ := a.toldPlaces(work{Folder: dir, Account: "c", Place: wire.Direct}, at)
+				heard <- places
+			}()
+			select {
+			case places := <-heard:
+				if dir == root && len(places) == 0 {
+					t.Error("nothing is closed on the disk, so this shows nothing")
+				}
+			case <-time.After(time.Minute):
+				t.Fatalf("no end for %s", dir)
+			}
+		}
+	}
+}
+
+// TestManyClosedFolders: each one adds one pattern for the folder with a place for copies, and
+// none for the folders on the way to it.
+func TestManyClosedFolders(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	own := folder(t, dir, ".workmate", "one")
+	a.keep(func(c *Config) {
+		c.Chosen = true
+		add := func(at, use string) {
+			c.Folders = append(c.Folders, wire.Folder{Path: at, Direct: true, Who: map[string]wire.Rule{"c": {Use: use}}, Set: map[string][]string{"c": {wire.Who}}})
+		}
+		add(dir, wire.Yes)
+		for i := range 40 {
+			add(folder(t, dir, "clients", fmt.Sprint("client ", i)), wire.No)
+		}
+	})
+	w := work{Folder: dir, Dir: own, Account: "c", Place: wire.Direct}
+	a.works.change("s", func(x *work) { *x = w })
+	places, copies := a.toldPlaces(w, own)
+	if len(places) != 80 || len(copies) != 40 {
+		t.Errorf("it hears of %d places and %d patterns", len(places), len(copies))
+	}
+}
+
+// TestASearchAfterAYes: with a yes for a folder in the copy of another session, a search in that
+// folder goes on. What is closed in it still counts.
+func TestASearchAfterAYes(t *testing.T) {
+	for _, how := range []string{"the folder", "a clone"} {
+		a, _, other := inACopy(t, how, true)
+		ofAnother(t, a)
+		asks, never := filepath.Join(other, "asks"), filepath.Join(other, "never")
+		a.works.change("s", func(w *work) { w.Reads = []string{asks, filepath.Join(other, "sub", "asks")} })
+		for at, want := range map[string]string{asks: wire.Yes, filepath.Join(other, "sub", "asks"): wire.Yes, never: wire.No, filepath.Join(other, "sub"): wire.No} {
+			if got := readAnswers(a, at); got[1] != want || got[2] != want {
+				t.Errorf("%s, %s: %q, want %s", how, at, got, want)
+			}
+		}
 	}
 }
 

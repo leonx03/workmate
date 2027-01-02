@@ -646,7 +646,8 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			job.Linked = c.Folder
 			job.Local = a.staysHere(a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
-			job.Hidden = a.toldPlaces(then(), job.Folder)
+			job.Hidden, job.Copies = a.toldPlaces(then(), job.Folder)
+			job.Rules = a.rulesAt(c.Session)
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
@@ -844,6 +845,10 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
+		}
+		if err := os.RemoveAll(a.rulesAt(c.Session)); err != nil {
+			log.Printf("the list of what was closed to a deleted session stays: %v", err)
+			later = true
 		}
 		if linked {
 			dir := filepath.Join(w.Folder, git.Dir, name)

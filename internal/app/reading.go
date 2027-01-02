@@ -152,7 +152,8 @@ func (a *App) untold(w work, real string) bool {
 }
 
 // copiesHold reports whether a folder is in the copy of another session, or among the copies,
-// and holds a place of one that is there and is closed in what was copied.
+// and holds a place of one that is there and is closed in what was copied. A folder does not
+// hold itself.
 func (a *App) copiesHold(w work, real string) bool {
 	names := with([]string{real}, allNames(real)...)
 	list, shutIn := a.rules(w), map[string][]string{}
@@ -181,7 +182,8 @@ func (a *App) copiesHold(w work, real string) bool {
 					continue
 				}
 				at := filepath.Join(dir, rel)
-				if !slices.ContainsFunc(names, func(name string) bool { return under(name, at) }) {
+				if !slices.ContainsFunc(names, func(name string) bool { return under(name, at) }) ||
+					slices.ContainsFunc(names, func(name string) bool { return under(at, name) }) { // for that place itself the rules say it
 					continue
 				}
 				if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
@@ -194,37 +196,73 @@ func (a *App) copiesHold(w work, real string) bool {
 }
 
 // toldPlaces gives all that the agent of a session hears is closed, so that it leaves that out
-// of a search: in the linked folder, in its own copy at a place, and in each copy beside that.
-func (a *App) toldPlaces(w work, at string) []string {
-	out := a.toldClosed(w)
+// of a search: in the linked folder and in its own copy at a place, and apart from those the
+// patterns for each copy beside that.
+func (a *App) toldPlaces(w work, at string) (places, copies []string) {
+	closed := a.toldClosed(w)
 	if w.Apart {
-		return out
+		return closed, nil
 	}
-	closed := slices.Clone(out)
+	places = eachOnce(closed)
 	for _, h := range closed { // its own copy holds them too, if they are part of the same repository
 		if rel, err := filepath.Rel(w.Folder, h); err == nil && at != w.Folder {
-			out = append(out, filepath.Join(at, rel))
+			places = eachOnce(places, filepath.Join(at, rel))
 		}
 	}
-	out = append(out, a.hiddenCopies(w)...)
-	// Other copies come and go while it works, so for those it hears a pattern.
-	copies := func(dir, from, h string) {
-		if rel, err := filepath.Rel(from, h); err == nil && filepath.IsLocal(rel) && !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isPlace) {
-			out = with(out, filepath.Join(dir, git.Dir, "*", rel))
+	places = eachOnce(places, a.hiddenCopies(w)...)
+	// Other copies come and go while it works, so for those it hears a pattern, at each
+	// folder that has a place for copies.
+	has := map[string]bool{}
+	hear := func(dir, rel string) {
+		is, known := has[dir]
+		if !known {
+			_, err := os.Stat(filepath.Join(dir, git.Dir))
+			is = err == nil
+			has[dir] = is
+		}
+		if is {
+			copies = eachOnce(copies, filepath.Join(dir, git.Dir, "*", rel))
 		}
 	}
 	for _, h := range closed {
-		for dir := filepath.Dir(h); within(w.Folder, dir); dir = filepath.Dir(dir) { // a session can start in each of these
-			copies(dir, dir, h)
+		parts := partsIn(w.Folder, h)
+		for i := range parts {
+			hear(filepath.Join(w.Folder, filepath.Join(parts[:i]...)), filepath.Join(parts[i:]...))
 		}
 	}
 	list := a.rules(w)
 	if f := reposFor(list, w); f != nil && f.Path != w.Folder {
 		for _, h := range a.hidden(list, f.Path, w.Account, w.Real) {
-			copies(w.Folder, f.Path, h)
+			if parts := partsIn(f.Path, h); len(parts) > 0 {
+				hear(w.Folder, filepath.Join(parts...))
+			}
+		}
+	}
+	return places, copies
+}
+
+// eachOnce adds to a list what is not in it yet.
+func eachOnce(list []string, more ...string) (out []string) {
+	for _, x := range slices.Concat(list, more) {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
 		}
 	}
 	return out
+}
+
+// partsIn gives the names on the way from a folder to a place in it. There are none if it is
+// not in there, or in a place for copies.
+func partsIn(folder, place string) []string {
+	rel, err := filepath.Rel(folder, place)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if slices.ContainsFunc(parts, isPlace) {
+		return nil
+	}
+	return parts
 }
 
 // twin is a place in what a session has a copy of: the same one as a place in the copy.
