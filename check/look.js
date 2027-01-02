@@ -5527,6 +5527,18 @@ const states = {
     for (const [mark, says] of [['52', 'The shop' + LOCKS], ['', ''], ['60', 'The shop' + LOCKS], ['66', 'The shop' + LOCKS]]) { await lockIs(p, mark); await send(); await letsAre(p); await aboutLock(p, says); await p.waitForTimeout(550) }
     await inBox(p, 'In orange'); await send(); await p.waitForFunction(() => window.wrote); await letsAre(p, 'c1 | In orange | 66');
   }},
+  // Two tabs with one coordinator, and two leads that no person ever wrote to, so with equal marks. The other tab takes the box to another choice:
+  // what was typed here does not go there, with no mark either, before that choice stood here. Also if this tab draws by itself, or the other one sent the same words and got no answer.
+  'card-lock-own-tabs': {...lockedLeads([button, {...friday, session: 's4'}], {s3: '0', s4: '0'}), act: async (p, on, another) => {
+    const words = 'Neither, ask me tomorrow', send = q => q.evaluate(() => [...document.querySelectorAll('.cmp button')].find(b => b.textContent === 'Send').click()), owns = async (q, c) => { await opensAgain(q); await pickIn(tray(q).locator('.w', {hasText: c.question}), OWN).click(); await ownIs(q, 'About: ' + c.question) };
+    await owns(p, button); await aboutLock(p, 'The shop' + LOCKS); await mainText(p).fill(words); const q = await another(); await owns(q, friday); await p.waitForTimeout(550); await ownIs(p, 'About: ' + button.question);
+    await send(p); await send(p); await p.waitForTimeout(100); await letsAre(p); await inBox(p, words); await ownIs(p, 'About: ' + friday.question); await aboutLock(p, 'The bakery' + LOCKS);
+    await owns(q, button); await p.waitForTimeout(550); await p.evaluate(() => { drawChoices(); [...document.querySelectorAll('.cmp button')].find(b => b.textContent === 'Send').click() }); await p.waitForTimeout(100); await letsAre(p); await aboutLock(p, 'The shop' + LOCKS);
+    await owns(q, friday); await mainText(q).fill(words); await q.evaluate(() => { window.sendsNow = 'lost' }); await q.waitForTimeout(550); await send(q); await q.waitForFunction(() => window.wrote); await calm(q); await letsAre(q, 'c2 | ' + words + ' | 0');
+    await send(p); await p.waitForTimeout(100); await letsAre(p); await aboutLock(p, 'The bakery' + LOCKS); await p.waitForTimeout(550); await send(p); await p.waitForFunction(() => window.wrote); await calm(p); await letsAre(p, 'c2 | ' + words + ' | 0');
+    if (await p.evaluate(() => wrote[0].id) !== await q.evaluate(() => wrote[0].id)) throw new Error('the same answer went under another name'); if (await p.evaluate(() => locksNow.s3) !== '0') throw new Error('the lock of the shop was lifted'); await q.close();
+    await clinesAre(p, button.question + ' | Answer', friday.question + ' | You said: ' + words + ' · The bakery' + MAYGO);
+  }},
   // What became of it: in the card, and in the line that stays in the conversation.
   'card-lock-answered': {...lockedLeads([button, friday]), act: async p => {
     await opensChoice(p); await pickIn(tray(p), 'Blue').click(); await says(p, '#tray', 'You said: Blue · The shop' + MAYGO); await letsAre(p, 'c1 | Blue | 41'); await clinesAre(p, button.question + ' | You said: Blue · The shop' + MAYGO, friday.question + ' | Answer');

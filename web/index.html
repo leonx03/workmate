@@ -4249,11 +4249,12 @@ async function openSession(id, back, from) {
   // Words of their own to a choice are typed in this same box. Which choice stays with the text that is not sent yet.
   const about = el('div', {class: 'about', hidden: true}), aboutKey = 'about/' + id, aboutWhat = mine.aboutWhat = () => load(aboutKey, null);
   const drops = to => { if (JSON.stringify(aboutWhat()) !== JSON.stringify(to)) return; localStorage.removeItem(aboutKey); if (ses?.id === id) { ses.drawAbout?.(); ses.hint?.() } };
-  let aboutSays = '', aboutOf = '', aboutLets = '', aboutMoved = -1000; // the mark that stands there, and since when
-  mine.drawAbout = () => {
+  let aboutSays = '', aboutOf = '', aboutLets = '', aboutMoved = -1000; // the choice and the mark that stand there, and since when
+  // own: this page itself chose what stands there. Another tab can do that too, because what is kept is of the whole browser.
+  mine.drawAbout = own => {
     const to = aboutWhat(), x = to && mine.under.all.get(to.boss + '/' + to.id), c = to && (to.boss === id ? mine.picks.get(to.id)?.c : x?.a.choice), over = !!(c?.how || x?.over);
     const lets = over ? '' : lockHere(c, to && (to.boss === id ? mine.picks.get(to.id)?.lets : x?.a.lets)), lock = lets && lockLine(c.session), of = to ? to.boss + '/' + to.id : '';
-    if (of === aboutOf && lets !== aboutLets) aboutMoved = performance.now(); aboutOf = of; aboutLets = lets;
+    if (of !== aboutOf ? of && !own : lets !== aboutLets) aboutMoved = performance.now(); aboutOf = of; aboutLets = lets;
     const what = !c ? 'a choice of the coordinator' : to.boss === id && unsaid(c) ? PRIVATE : c.question, now = to ? over + what + (lock && lock.textContent) : ''; about.hidden = !to; if (now === aboutSays) return;
     if (lock) input.setAttribute('aria-describedby', lock.id); else input.removeAttribute('aria-describedby');
     aboutSays = now; if (!to) return about.replaceChildren();
@@ -4261,7 +4262,7 @@ async function openSession(id, back, from) {
     about.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), el('span', {title: what, ...(over && {class: 'no', role: 'status'})}, ...honest((over ? 'Does not wait any more: ' : 'About: ') + what)), el('button', {type: 'button', 'aria-label': 'Not about this', title: 'Not about this', onclick: () => { drops(to); input.focus({preventScroll: true}) }}, '✕'), lock || '');
     if (at) about.querySelector('button').focus({preventScroll: true});
   };
-  mine.ownWords = to => { keep(aboutKey, to); if (!input.checkVisibility()) shutReply(); shutTray(); mine.drawAbout(); mine.hint(); input.focus({preventScroll: true}) };
+  mine.ownWords = to => { keep(aboutKey, to); mine.drawAbout(true); if (!input.checkVisibility()) shutReply(); shutTray(); mine.hint(); input.focus({preventScroll: true}) };
   mine.arrived = () => {
     if (button.disabled) return; // the reply can still come
     const all = load('unsure', []), here = all.filter(x => mine.said.has(x[1]));
@@ -4275,6 +4276,7 @@ async function openSession(id, back, from) {
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
     const said = input.value, to = aboutWhat();
+    if (to && to.boss + '/' + to.id !== aboutOf) mine.drawAbout(); // another tab took the box to this choice, and here still stood the one before
     if (to && performance.now() - aboutMoved < 500) return; // as in the choice itself: what stands there came or went just now
     // The same words again, of which nobody knows whether they went, keep the mark of then.
     const again = to && wentSo(`/api/sessions/${to.boss}/messages`, {text: said, answers: to.id}, files.list.map(x => fileKey(x.file))), lets = again ? again[3] || '' : aboutLets;
@@ -4330,7 +4332,7 @@ async function openSession(id, back, from) {
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
   $('main').replaceChildren(ses.up, el('div', {id: 'head'}), mine.st.box, log, ses.held, mine.under.box, heard, tray, bar, ...stripOf(log), ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
-  grow(); mine.drawAbout(); mine.hint(); drawHead();
+  grow(); mine.drawAbout(true); mine.hint(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
   if (old) { ses.first = old.first; add(old.events); ses.last = old.last; toEnd(log) }
