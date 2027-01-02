@@ -132,6 +132,8 @@ type works struct {
 	leaving map[string]bool // sessions that were deleted, as long as Workmate cleans up after them
 	offs    int             // how often the use from sessions was switched off
 	asked   map[string]int  // by session, how often that was when it last asked to leave its sandbox
+
+	at func(place string) // for tests: it can hold up who is at atLooked or atCounts
 }
 
 // underway counts what is not done yet, as a WaitGroup does. But that panics if something
@@ -324,13 +326,29 @@ func (a *App) preparing() []string {
 // days, and until it ends nothing of them is here. Who goes by this keeps them from beginning
 // first, and looks after that: a session is in here again before it looks whether it may go on.
 func (a *App) onTheWay() []string {
+	defer a.works.isAt(atLooked) // once the lock is free
 	a.works.mu.Lock()
 	defer a.works.mu.Unlock()
 	return slices.DeleteFunc(slices.Collect(maps.Keys(a.works.last)), func(id string) bool { return a.works.rests[id] })
 }
 
+// The two places where the order counts.
+const (
+	atLooked = "looked" // somebody knows who is on the way, and did nothing with it yet
+	atCounts = "counts" // a session that waited for room on a drive is about to be on the way again
+)
+
+func (w *works) isAt(place string) {
+	if w.at != nil {
+		w.at(place)
+	}
+}
+
 // resting notes that a session only waits for room on a drive, or that this is over.
 func (w *works) resting(session string, on bool) {
+	if !on {
+		w.isAt(atCounts)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.rests == nil {

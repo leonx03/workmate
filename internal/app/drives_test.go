@@ -851,13 +851,13 @@ func TestAVaultOpensWhileASessionWaitsForTheDrive(t *testing.T) {
 
 // goesDirect is a session that goes from the wait for the drive on to where it starts something
 // directly, and stays there until end.
-func goesDirect(a *App, session string, account agent.Account, end <-chan struct{}) (began *atomic.Bool) {
+func goesDirect(a *App, session string, end <-chan struct{}) (began *atomic.Bool) {
 	began = &atomic.Bool{}
 	a.works.inOrder(session, func() {
 		ctx := context.Background()
 		a.update.enter(ctx, session)
 		defer a.update.leave(session)
-		if _, err := a.waitForDrive(ctx, wire.Command{Session: session, Parent: true}, account); err != nil {
+		if _, err := a.waitForDrive(ctx, wire.Command{Session: session, Parent: true}, agent.Account{}); err != nil {
 			return
 		}
 		if a.passGate(ctx, session, false) == nil {
@@ -881,7 +881,7 @@ func TestAKeyChangesWhileASessionWaitsForTheDrive(t *testing.T) {
 	k := newKeyTest(t, true, times)
 	driveHas(k.a, wire.AlmostFull)
 	end := make(chan struct{})
-	began := goesDirect(k.a, "kid", agent.Account{}, end)
+	began := goesDirect(k.a, "kid", end)
 	eventually(t, "it waits for the drive", func() bool { return slices.Equal(k.a.preparing(), []string{"kid"}) && len(k.a.onTheWay()) == 0 })
 	k.plays(plays{speak.Change: {{aboutAt(1), stepAt(2), asksAt(2, laiddown.WhichKey, speak.WhichKey, oldKey)}}})
 	k.asked("the key of the shop")
@@ -900,63 +900,65 @@ func TestAKeyChangesWhileASessionWaitsForTheDrive(t *testing.T) {
 	k.a.works.pending.Wait()
 }
 
-// A vault opens, and a model goes off, at the very moment that a session ends its wait. Who holds
-// them back either sees it or is before it. Never do both go on.
-func TestTheEndOfTheWaitForTheDriveHasNoGap(t *testing.T) {
-	a, _ := newApp(t)
-	was := roomEvery
-	roomEvery = 0 // a sleep on Windows is far too long to hit that moment
-	t.Cleanup(func() { roomEvery = was })
-	model := agent.Account{ID: "o", Start: "start.cmd"}
-	opened, off := 0, 0
-	for i := range 600 {
-		a.drives.mu.Lock()
-		a.drives.looked = false // it waits for the first look: that writes no step, which takes longer than all the rest
-		a.drives.mu.Unlock()
-		a.runs.set(model.ID, wire.RunsOn, "")
-		end := make(chan struct{})
-		began := goesDirect(a, "kid", model, end)
-		for len(a.works.restingNow()) == 0 {
-			runtime.Gosched()
+// holdsAt stops the first one that comes to a place, until goOn. there is whether it came.
+func holdsAt(t *testing.T, a *App, place string) (there *atomic.Bool, goOn func()) {
+	there, on := &atomic.Bool{}, make(chan struct{})
+	var first sync.Once
+	a.works.at = func(at string) {
+		if at == place {
+			first.Do(func() { there.Store(true); <-on })
 		}
-		room := make(chan struct{})
-		go func() {
-			defer close(room)
-			driveHas(a, "")
-		}()
-		for from, long := time.Now(), time.Duration(i/2%50)*4*time.Microsecond; time.Since(from) < long; {
-			runtime.Gosched()
-		}
-		if i%2 == 0 {
-			if free, err := a.aside(t.Context()); err == nil {
-				opened++
-				<-room
-				time.Sleep(200 * time.Microsecond)
-				if began.Load() {
-					t.Fatalf("round %d: it works directly beside the vault", i)
-				}
-				free()
-			}
-			<-room
-			eventually(t, "it begins", began.Load)
-		} else {
-			a.runs.using.Lock() // as stopModel does
-			stops := len(a.onTheWay()) == 0
-			if stops {
-				a.runs.set(model.ID, wire.RunsOff, "")
-				off++
-			}
-			a.runs.using.Unlock()
-			<-room
-			eventually(t, "it begins or is refused", func() bool { return began.Load() || len(a.preparing()) == 0 })
-			if began.Load() == stops {
-				t.Fatalf("round %d: the model stops: %v, and the session begins: %v", i, stops, began.Load())
-			}
-		}
-		close(end)
-		a.works.pending.Wait()
 	}
-	t.Logf("of 300 rounds each a vault opened in %d, and a model went off in %d", opened, off)
+	goOn = sync.OnceFunc(func() { close(on) })
+	t.Cleanup(goOn)
+	return there, goOn
+}
+
+// A vault opens at the very moment that a session ends its wait: one of the two stands still where
+// the order counts, while the other goes as far as it can. Each time the vault opens, and the
+// session has to wait for it. For a model that is TestAModelGoesOffWhenTheWaitForTheDriveEnds.
+func TestTheEndOfTheWaitForTheDriveHasNoGap(t *testing.T) {
+	silent, every := gateSilent, roomEvery
+	gateSilent, roomEvery = 0, 10*time.Millisecond
+	t.Cleanup(func() { gateSilent, roomEvery = silent, every })
+	for _, place := range []string{atLooked, atCounts} {
+		t.Run(place, func(t *testing.T) {
+			f := newFullTest(t, 9)
+			there, goOn := holdsAt(t, f.App, place)
+			f.gets("kid00000", "1", "hello", byAnother)
+			f.waits("kid00000")
+			var free func()
+			opens := func() (err error) { free, err = f.aside(t.Context()); return err }
+			goesFar := func() {
+				eventually(t, "the session is at the gate, or past it", func() bool {
+					began, _ := f.steps("kid00000", gateWaits)
+					return began == 1 || f.works.get("kid00000").Folder != ""
+				})
+			}
+			var err error
+			if place == atLooked {
+				opened := make(chan error, 1)
+				go func() { opened <- opens() }()
+				eventually(t, "the vault looked who is there", there.Load)
+				f.room(12)
+				goesFar()
+				goOn()
+				err = <-opened
+			} else {
+				f.room(12)
+				eventually(t, "the session ends its wait", there.Load)
+				err = opens()
+				goOn()
+				goesFar()
+			}
+			f.untouched("kid00000") // or it works directly beside the vault
+			if err != nil {
+				t.Fatal(err)
+			}
+			free()
+			f.until("it answers", func() bool { return f.turns("kid00000") == 1 })
+		})
+	}
 }
 
 func (w *works) restingNow() (list []string) {
@@ -965,10 +967,11 @@ func (w *works) restingNow() (list []string) {
 	return slices.Collect(maps.Keys(w.rests))
 }
 
-// The server of a model that a private thread started goes off at the end of that thread, also while
-// a session waits for the drive. That session then hears what each message to a model that is off does.
-func TestAModelGoesOffWhileASessionWaitsForTheDrive(t *testing.T) {
-	p := readyForPrivate(t)
+// waitsWithModel has a session that waits for the drive, with a model that a private thread started.
+// ends is the end of that thread, which stops the server of the model.
+func waitsWithModel(t *testing.T, place string) (p *privateTest, there *atomic.Bool, goOn, ends func()) {
+	p = readyForPrivate(t)
+	there, goOn = holdsAt(t, p.App, place)
 	self, err := os.Executable()
 	ok(t, err)
 	c := exec.Command(self)
@@ -979,27 +982,63 @@ func TestAModelGoesOffWhileASessionWaitsForTheDrive(t *testing.T) {
 	t.Cleanup(func() { c.Process.Kill() })
 	ok(t, p.runs.keep("o", proc{PID: c.Process.Pid, Born: born(c.Process.Pid)}))
 	p.runs.set("o", wire.RunsOn, "")
-
-	heard := func() (list []string) {
-		for _, ev := range p.events("kid") {
-			list = append(list, ev.Kind+" "+ev.Text+ev.Why)
-		}
-		return list
-	}
 	thread := p.starts()
 	driveHas(p.App, wire.AlmostFull)
 	p.do(t.Context(), wire.Command{Type: wire.User, Session: "kid", ID: "1", Folder: p.cfg.Folders[0].Path, Account: "o", Place: wire.Direct, Text: "hello", Parent: true})
-	p.until("it waits for the drive", func() bool { return len(p.works.restingNow()) == 1 })
-	if t.Failed() {
-		t.Fatalf("it heard %q", heard())
+	eventually(t, "it waits for the drive", func() bool { return len(p.works.restingNow()) == 1 })
+	return p, there, goOn, func() {
+		if err := p.DropPrivate(t.Context(), thread.ID); err != nil {
+			t.Error(err)
+		}
+		p.clears("the thread ended")
 	}
-	ok(t, p.DropPrivate(t.Context(), thread.ID))
-	if p.clears("the thread ended"); p.runs.ours("o") {
+}
+
+// refusedAsOff wants that the session of waitsWithModel heard that its model is off, and has nothing.
+func refusedAsOff(t *testing.T, p *privateTest) {
+	t.Helper()
+	if p.runs.ours("o") {
 		t.Error("the server stays on for a session that waits")
 	}
-	driveHas(p.App, "")
 	p.works.pending.Wait()
-	if p.opt.Agent.Has("kid", "o") || !slices.ContainsFunc(p.events("kid"), func(ev wire.Event) bool { return strings.Contains(ev.Text, "the model is off") }) {
-		t.Errorf("it heard %q", heard())
+	heard := p.events("kid")
+	if p.opt.Agent.Has("kid", "o") || p.works.get("kid").Folder != "" || !slices.ContainsFunc(heard, func(ev wire.Event) bool { return strings.Contains(ev.Text, "the model is off") }) {
+		t.Errorf("it began, or heard something else: %+v", heard)
 	}
+}
+
+// The server of a model that a private thread started goes off at the end of that thread, also while
+// a session waits for the drive. That session then hears what each message to a model that is off does.
+func TestAModelGoesOffWhileASessionWaitsForTheDrive(t *testing.T) {
+	p, _, _, ends := waitsWithModel(t, "")
+	ends()
+	driveHas(p.App, "")
+	refusedAsOff(t, p)
+}
+
+// The same at the very moment that the session ends its wait: who stops the model knows already that
+// nobody uses it, and did not stop it yet.
+func TestAModelGoesOffWhenTheWaitForTheDriveEnds(t *testing.T) {
+	p, there, goOn, ends := waitsWithModel(t, atLooked)
+	over := make(chan struct{})
+	go func() { defer close(over); ends() }()
+	eventually(t, "the end of the thread looked who is there", there.Load)
+	driveHas(p.App, "")
+	eventually(t, "the session waits for that, or goes on", func() bool {
+		return p.works.get("kid").Folder != "" || locksOut("(*App).waitForDrive(")
+	})
+	goOn()
+	<-over
+	refusedAsOff(t, p)
+}
+
+// locksOut reports whether somebody in this function waits for a lock for reading.
+func locksOut(in string) bool {
+	b := make([]byte, 4<<20)
+	for _, one := range strings.Split(string(b[:runtime.Stack(b, true)]), "\n\n") {
+		if _, own, is := strings.Cut(one, "internal/app."); is && strings.Contains(one, "[sync.RWMutex.RLock") && strings.HasPrefix(own, in) {
+			return true
+		}
+	}
+	return false
 }
