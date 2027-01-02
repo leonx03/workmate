@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -456,6 +457,30 @@ var (
 // trialProject is the project in Docker of a program that check/build.sh built for a test.
 const trialProject = "workmate-install"
 
+// otherKey gives a key in a program that is not one of ours. Go writes the hash of each
+// library in it too, in the same form, and says itself which those are.
+func otherKey(file string, b []byte, keys release.Keys) string {
+	var libraries []string
+	if info, err := buildinfo.ReadFile(file); err == nil {
+		for _, m := range append(info.Deps, &info.Main) {
+			for ; m != nil; m = m.Replace {
+				libraries = append(libraries, m.Sum)
+			}
+		}
+	}
+	for _, m := range keyInside.FindAllSubmatch(b, -1) {
+		key := string(m[1])
+		pub, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || slices.Contains(libraries, "h1:"+key) {
+			continue
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(keys)), func(k ed25519.PublicKey) bool { return bytes.Equal(k, pub) }) {
+			return key
+		}
+	}
+	return ""
+}
+
 // fixed looks in the app and the workmate-update that people get. A test builds both with
 // another address and other keys, and nothing of that may ever get to people.
 func fixed(app, update string) error {
@@ -477,11 +502,8 @@ func fixed(app, update string) error {
 				return fmt.Errorf("%s does not trust the key %s", file, one)
 			}
 		}
-		for _, m := range keyInside.FindAllSubmatch(b, -1) {
-			pub, err := base64.StdEncoding.DecodeString(string(m[1]))
-			if err == nil && !slices.ContainsFunc(slices.Collect(maps.Values(keys)), func(k ed25519.PublicKey) bool { return bytes.Equal(k, pub) }) {
-				return fmt.Errorf("%s has the key %s in it, which is not in internal/release/keys.go", file, m[1])
-			}
+		if key := otherKey(file, b, keys); key != "" {
+			return fmt.Errorf("%s has the key %s in it, which is not in internal/release/keys.go", file, key)
 		}
 		if m := localInside.Find(b); m != nil {
 			return fmt.Errorf("%s looks for releases at %s", file, m)

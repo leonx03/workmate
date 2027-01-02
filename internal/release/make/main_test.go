@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -302,6 +303,29 @@ func TestWhatPeopleGetIsFixed(t *testing.T) {
 	}
 	if err := run([]string{"fixed", file(ours + at)}, io.Discard, noon); err == nil {
 		t.Error("it did not ask for both programs")
+	}
+}
+
+// A program names the hash of each library in it, which looks like a key.
+func TestTheHashOfALibraryIsNoKey(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := trusted()
+	b := read(t, self)
+	info, err := buildinfo.ReadFile(self)
+	if err != nil || len(info.Deps) == 0 || !bytes.Contains(b, []byte(info.Deps[0].Sum)) {
+		t.Fatalf("this program names no library: %v", err)
+	}
+	if key := otherKey(self, b, keys); key != "" {
+		t.Errorf("%s counts as a key", key)
+	}
+	another := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	for _, name := range []string{"test", "h1"} { // whatever somebody calls it
+		if key := otherKey(self, append(slices.Clone(b), name+":"+another...), keys); key != another {
+			t.Errorf("the key %s of a test is not seen: %q", name, key)
+		}
 	}
 }
 
