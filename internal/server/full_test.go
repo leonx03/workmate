@@ -94,6 +94,7 @@ func TestEachWayThatWritesSaysWhatIsWrongWithTheDisk(t *testing.T) {
 			n.do("new", "", "GET", "/api/me", nil)
 			hello := withFolder(&zero)
 			hello.Files, hello.Rights[0].Models = true, nil
+			hello.Drives = []wire.Drive{{Name: "C:", Level: wire.AlmostFull}}
 			n.connect("pc", "key", hello)
 			id := n.begin(pc, "/home/me/Shop", "a", "small", "")
 			part := n.begins("phone", "x", 10)
@@ -121,6 +122,7 @@ func TestEachWayThatWritesSaysWhatIsWrongWithTheDisk(t *testing.T) {
 				{"a note", "phone", "", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Text: "be kind"}}},
 				{"a start", "phone", "", "POST", "/api/starts", map[string]any{"folder": "shop", "start": wire.Start{Place: wire.Sandbox}}},
 				{"the size of a model", "phone", "", "POST", "/api/rooms", map[string]any{"kind": wire.Claude, "model": "small", "limit": 1000}},
+				{"what is said of a drive", "phone", "", "POST", "/api/drives/close", map[string]string{"computer": pc, "drive": "C:", "level": wire.AlmostFull}},
 				{"a shared file", "phone", "", "POST", "/api/files" + place, "text"},
 				{"a file with a message", "phone", "", "POST", "/api/added?name=x.txt", "text"},
 				{"the begin of a large file", "phone", "", "POST", "/api/added/parts?name=x&size=10", nil},
