@@ -246,6 +246,9 @@ func answersAsAgent() {
 		case strings.Contains(text, "which model"):
 			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"runs %s"}]}}`+"\n", model)
 			fmt.Println(`{"type":"result"}`)
+		case strings.Contains(text, "which temp"):
+			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":%q}]}}`+"\n", "temp "+os.TempDir()+"|"+os.Getenv("CLAUDE_CODE_TMPDIR"))
+			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "which helpers"):
 			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"helpers run %s"}]}}`+"\n", os.Getenv("CLAUDE_CODE_SUBAGENT_MODEL"))
 			fmt.Println(`{"type":"result"}`)

@@ -36,7 +36,7 @@ type glance struct {
 // spares reports whether a command, directly on the computer, deletes nothing
 // but what the session may delete without a question.
 func (a *App) spares(session string, w work, act agent.Action) bool {
-	at := kinds.Where{Power: act.Power, Dir: act.Dir, Now: act.Now}
+	at := kinds.Where{Power: act.Power, Dir: act.Dir, Now: act.Now, Temp: act.Temp}
 	at.Home, _ = os.UserHomeDir()
 	for _, d := range []string{w.Dir, w.Folder} {
 		if at.Dir == "" {
@@ -170,13 +170,19 @@ func (l *glance) temporary(path, real string) (root string, ok bool) {
 			continue
 		}
 		rel, _ := filepath.Rel(temp, real)
-		names := strings.Split(filepath.ToSlash(rel), "/")
+		names, at := strings.Split(filepath.ToSlash(rel), "/"), temp
+		if strings.EqualFold(names[0], tempsName()) { // it holds those of all sessions, each with the rules of this one
+			if len(names) < 3 || names[1] != l.session {
+				return "", false
+			}
+			names, at = names[2:], filepath.Join(temp, names[0], names[1])
+		}
 		mine := len(names) > 2 && names[2] == l.act.Conversation && conversation.MatchString(names[2])
 		if claudeTemp.MatchString(names[0]) && !mine || slices.ContainsFunc(names, isPlace) {
 			return "", false
 		}
-		if root == "" || within(temp, root) {
-			root = temp
+		if root == "" || within(at, root) {
+			root = at
 		}
 	}
 	return root, true

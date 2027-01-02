@@ -55,6 +55,7 @@ type state struct {
 	Model           string
 	Only            bool // an older app did not know this: then its next message gets a new agent where that counts
 	Size            int
+	Temp            string `json:",omitempty"` // without it the agent has the ordinary folder for temporary files, as each one of an older app
 	Asks            map[string]askState
 	Stale           bool
 	Leaves          string `json:",omitempty"`
@@ -383,7 +384,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	}
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
-		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Leaves: r.leaves, Begun: r.begun, Now: packTurn(r.now),
+		Model: r.model, Only: r.only, Size: r.size, Temp: r.temp, Asks: map[string]askState{}, Stale: r.stale, Leaves: r.leaves, Begun: r.begun, Now: packTurn(r.now),
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
@@ -624,7 +625,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	if at < 0 {
 		return nil, errors.New("the account of this session is gone")
 	}
-	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, anew: s.Anew, model: s.Model, only: s.Only, size: s.Size, group: agent,
+	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, anew: s.Anew, model: s.Model, only: s.Only, size: s.Size, temp: s.Temp, group: agent,
 		asks: map[string]question{}, stale: s.Stale, leaves: s.Leaves, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
 		began: s.Began, halts: s.Halts, heard: s.Read, pause: s.Pause.pausing(), gone: make(chan struct{})}
 	r.feed = &feed{to: agent, in: s.Sent, out: s.Sent}

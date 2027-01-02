@@ -64,6 +64,7 @@ type work struct {
 	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
+	Temp   string            `json:"temp,omitempty"`   // the folder for temporary files that its last agent here started with, if that is its own
 	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
 	Been   map[string]string `json:"been,omitempty"`   // where that was as the conversation of each account knows it, empty once that heard of the new place; under "" for each account that is not named
 	Was    string            `json:"was,omitempty"`    // the same of one from before this went by account; open makes it Been
@@ -699,6 +700,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			job.Folder, err = a.place(ctx, c)
 			job.Hidden, job.Copies = a.toldPlaces(then(), job.Folder)
 			job.Rules = a.rulesAt(c.Session)
+			job.Temp = func() string { return a.tempFor(c.Session) }
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
@@ -946,6 +948,19 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		a.record(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
+}
+
+// tempFor makes the temporary folder of a session, for an agent that starts directly on this computer.
+// If that fails or takes long, the agent starts all the same, with the ordinary one.
+func (a *App) tempFor(session string) string {
+	dir, err := a.temps.soon(session)
+	if err != nil {
+		a.journal.write("an agent of session " + session + " starts with the ordinary temporary folder: " + err.Error())
+	}
+	if a.works.get(session).Temp != dir { // before the agent gets its notes, which name it
+		a.works.change(session, func(w *work) { w.Temp = dir })
+	}
+	return dir
 }
 
 // place returns the folder in which a session works: its own copy, or the

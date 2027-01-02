@@ -79,7 +79,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 		if w.Place != wire.Sandbox && a.namesData(w, act) {
 			return nil
 		}
-		at := kinds.Where{Power: act.Power, Dir: act.Dir}
+		at := kinds.Where{Power: act.Power, Dir: act.Dir, Temp: act.Temp}
 		if w.Place == wire.Sandbox {
 			if at.Dir == "" {
 				at.Dir = w.Box
@@ -130,7 +130,7 @@ func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
 		return act
 	}
 	// Only a folder that is surely the one where it begins.
-	rest, files, ok := writtenBy(act.Command, kinds.Where{Power: act.Power, Dir: act.Now, Look: a.looks(w)})
+	rest, files, ok := writtenBy(act.Command, kinds.Where{Power: act.Power, Dir: act.Now, Temp: act.Temp, Look: a.looks(w)})
 	if ok && a.decide(session, agent.Action{What: wire.Write, Paths: files}) == wire.Yes {
 		act.Command = rest
 	}
@@ -457,7 +457,7 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 
 // startOf says where a command begins.
 func startOf(w work, act agent.Action) kinds.Where {
-	at := kinds.Where{Power: act.Power, Dir: act.Now}
+	at := kinds.Where{Power: act.Power, Dir: act.Now, Temp: act.Temp}
 	at.Home, _ = os.UserHomeDir()
 	for _, d := range []string{act.Dir, w.Dir, w.Folder} {
 		if at.Dir == "" {
@@ -878,7 +878,7 @@ func (a *App) touchy(session string, w work, act agent.Action) string {
 		return ""
 	}
 	home, _ := os.UserHomeDir()
-	at := kinds.Where{Power: act.Power, Dir: act.Dir, Home: home}
+	at := kinds.Where{Power: act.Power, Dir: act.Dir, Home: home, Temp: act.Temp}
 	if at.Dir == "" {
 		at.Dir = w.Folder
 	}

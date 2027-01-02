@@ -17,7 +17,13 @@ import (
 // TestAgentsInTheHolder is TestAgents with the agents in the program that holds them. The time
 // to the first answer of each has the start of that program in it, as when a person switched it
 // on before the app began.
-func TestAgentsInTheHolder(t *testing.T) {
+func TestAgentsInTheHolder(t *testing.T) { agents(t, inHolder(t)) }
+
+// TestAgentsTemporaryFolderInTheHolder is TestAgentsTemporaryFolder with the agents in there.
+func TestAgentsTemporaryFolderInTheHolder(t *testing.T) { temporary(t, inHolder(t)) }
+
+// inHolder gives a host the program that holds agents, and looks that all of them started in there.
+func inHolder(t *testing.T) func(*testing.T, *agent.Host) {
 	program, err := packed.Build("..")
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +32,7 @@ func TestAgentsInTheHolder(t *testing.T) {
 	if agent.InSession() {
 		job = fmt.Sprintf(`Local\workmate-test-%x`, rand.Uint64())
 	}
-	agents(t, func(t *testing.T, h *agent.Host) {
+	return func(t *testing.T, h *agent.Host) {
 		file := filepath.Join(t.TempDir(), "workmate-holder.exe")
 		if err := os.WriteFile(file, program, 0o700); err != nil {
 			t.Fatal(err)
@@ -51,5 +57,5 @@ func TestAgentsInTheHolder(t *testing.T) {
 				}
 			}
 		})
-	})
+	}
 }

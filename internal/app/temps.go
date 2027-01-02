@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 )
@@ -29,6 +31,7 @@ var (
 	errTempMount = errors.New("another disk has its place in the temporary folder, so that folder stays")
 	errTempList  = errors.New("the list of temporary folders is damaged, so none of them goes")
 	errTempDark  = errors.New("this system does not say whether another disk has its place in the temporary folder, so that folder stays")
+	errTempLate  = errors.New("making the temporary folder takes too long")
 	errTempBlind = errors.New("nobody looked whether there is work in the temporary folder, so it stays")
 )
 
@@ -49,6 +52,8 @@ type ownTemps struct {
 	temp func() string // where programs put temporary files now, for tests; nil is the system
 
 	step tempStep // for tests
+
+	late atomic.Int32 // how many it is still making that nobody waits for any more
 
 	mu   sync.Mutex // for the list
 	busy sync.Map   // by session, a *sync.Mutex: it is held while its folder is made or cleared
@@ -152,6 +157,39 @@ func (t *ownTemps) make(session string) (dir string, err error) {
 		}
 	}
 	return filepath.Join(real, tempsName(), session), nil
+}
+
+// longMake is how long an agent waits for its temporary folder. A test sets it.
+var longMake = 5 * time.Second
+
+// soon is make for an agent that starts: it waits only so long. What is made after that is for the
+// next start. Until then no other agent waits either, because all of them need the same disk and list.
+func (t *ownTemps) soon(session string) (dir string, err error) {
+	if t.late.Load() > 0 {
+		return "", errTempLate
+	}
+	type made struct {
+		dir string
+		err error
+	}
+	got := make(chan made, 1)
+	go func() {
+		dir, err := t.make(session)
+		got <- made{dir, err}
+	}()
+	wait := time.NewTimer(longMake)
+	defer wait.Stop()
+	select {
+	case x := <-got:
+		return x.dir, x.err
+	case <-wait.C:
+	}
+	t.late.Add(1)
+	go func() {
+		<-got
+		t.late.Add(-1)
+	}()
+	return "", errTempLate
 }
 
 // clear removes the temporary folder of a session, and nothing if the list does not have one. look

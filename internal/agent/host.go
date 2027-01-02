@@ -148,6 +148,11 @@ type Action struct {
 
 	Conversation string // of Claude Code, as the program itself calls it
 
+	// Temp is the folder for temporary files that only this session has, and that its agent
+	// started with. Nothing means that the agent has the ordinary one. It is only there for
+	// Host.Decide, Host.Kinds and Host.Why, and never stored: an older app would not know it.
+	Temp string `json:"-"`
+
 	// Led is for Host.After alone: where each path led that was not opened, as the person
 	// saw it. After fills it, and goes by it when it gets the same action again.
 	Led map[string]string
@@ -234,7 +239,16 @@ type Job struct {
 	Joins   bool      // a person sent the message, so it may join the turn that runs
 	Anew    bool      // a new conversation begins with this message; History is what was said before
 	Tooled  bool      // a person just turned a tool on, so an agent that does not have it yet may not take this
+
+	// Temp makes the folder for temporary files of this session, and says where it is. It is asked
+	// before each start of an agent directly on this computer, and without a lock, because it can
+	// take a moment. Nothing means that this agent starts with the ordinary one, as without Temp.
+	Temp func() string
+	temp *string // what it said, for the agent that starts next
 }
+
+// errNoTemp says that an agent has to start, and that nobody asked for its temporary folder yet.
+var errNoTemp = errors.New("its temporary folder is not known yet")
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
 var ErrNoBox = errors.New("the sandbox of this session is gone")
@@ -261,6 +275,7 @@ type run struct {
 	model   string // it started with
 	only    bool   // it works with that one and no other; see Job.Only
 	size    int    // of an own model, as a person gave it
+	temp    string // the folder for temporary files that it started with, if that is its own; never changes
 
 	mu      sync.Mutex // guards stdin and the fields below, and those of p
 	stdin   io.WriteCloser
@@ -549,9 +564,16 @@ func (h *Host) give(j Job, t turn) error {
 	if !j.Boxed {
 		h.getHolder()
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.giveLocked(j, t)
+	for {
+		h.mu.Lock()
+		err := h.giveLocked(j, t)
+		h.mu.Unlock()
+		if err != errNoTemp {
+			return err
+		}
+		temp := j.Temp() // only for an agent that starts, and while no other session waits for it
+		j.temp = &temp
+	}
 }
 
 func (h *Host) giveLocked(j Job, t turn) error {
@@ -609,6 +631,9 @@ func (h *Host) giveLocked(j Job, t turn) error {
 			return err
 		}
 		t.job = nil // the end of a new agent tells what is wrong with it
+	}
+	if j.Temp != nil && j.temp == nil && !j.Boxed && j.Box == nil {
+		return errNoTemp // who gives it comes back with that, and then all above is looked at again
 	}
 	// The message can be older than the conversation: it left the server before
 	// that heard its name, and the agent before this one is gone.
@@ -677,6 +702,10 @@ func (h *Host) start(j Job) (*run, error) {
 			r.size, c.unsized = j.Room.Size, size == 0
 		}
 	}
+	if j.Box == nil && j.temp != nil {
+		r.temp = *j.temp
+		env = withTemp(env, j.Account.Kind, r.temp, runtime.GOOS == "windows")
+	}
 	p, err := h.process(j, env, args)
 	if err != nil {
 		return nil, err
@@ -707,6 +736,38 @@ func (h *Host) envOf(j Job) (env []string) {
 		}
 	}
 	return append(env, onlyEnv(j)...)
+}
+
+// withTemp gives an environment the temporary folder of a session, or leaves it as it is without
+// one. Programs look for that in these variables, and both agents give them to what they start.
+// Claude Code has one of its own beside them, because on macOS it does not go by TMPDIR; see
+// https://code.claude.com/docs/en/env-vars, 2027-01-02. Windows does not look at capitals, so there
+// what was set goes however it is written.
+func withTemp(env []string, kind, dir string, windows bool) []string {
+	if dir == "" {
+		return env
+	}
+	is := func(e, name string) bool {
+		have, _, _ := strings.Cut(e, "=")
+		return have == name || windows && strings.EqualFold(have, name)
+	}
+	names := []string{"TMPDIR"}
+	if windows {
+		names = []string{"TEMP", "TMP"}
+		if slices.ContainsFunc(env, func(e string) bool { return is(e, "TMPDIR") && len(e) > len("TMPDIR=") }) {
+			names = append(names, "TMPDIR")
+		}
+	}
+	if kind != wire.OpenAI {
+		names = append(names, "CLAUDE_CODE_TMPDIR")
+	}
+	env = slices.DeleteFunc(slices.Clone(env), func(e string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return is(e, name) })
+	})
+	for _, name := range names {
+		env = append(env, name+"="+dir)
+	}
+	return env
 }
 
 // say gives the agent a message, or keeps it until the current turn is over.
@@ -1284,6 +1345,7 @@ func (r *run) decide(a Action) string {
 	if r.host.Decide == nil {
 		return wire.Asks
 	}
+	a.Temp = r.temp
 	return r.host.Decide(r.session, a)
 }
 
@@ -1291,6 +1353,7 @@ func (r *run) kinds(a Action) []string {
 	if r.host.Kinds == nil {
 		return nil
 	}
+	a.Temp = r.temp
 	return r.host.Kinds(r.session, a)
 }
 
@@ -1298,6 +1361,7 @@ func (r *run) why(a Action) string {
 	if r.host.Why == nil {
 		return ""
 	}
+	a.Temp = r.temp
 	return r.host.Why(r.session, a)
 }
 
@@ -1872,11 +1936,17 @@ func (r *run) read(out io.Reader) {
 	}
 	r.mu.Lock()
 	r.leavesOff()
-	upto := r.upto
+	upto, makes := r.upto, (func() string)(nil)
+	if r.again != nil {
+		makes = r.again.job.Temp
+	}
 	r.mu.Unlock()
-	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment
+	lacks, temp := r.feed.lacks(upto), "" // without the lock, because it can take a moment
 	if lacks && r.box == nil && !r.host.closing.Load() {
 		r.host.getHolder() // for the new agent; the same
+		if makes != nil {
+			temp = makes()
+		}
 	}
 	// Both locks from here until a new agent has the message: see locked. A newer message
 	// waits for that too, so it cannot come first.
@@ -1978,6 +2048,7 @@ func (r *run) read(out io.Reader) {
 	// a sandbox that cannot start here, and then a person lets it go on.
 	if again != nil && !r.host.closing.Load() {
 		job := *again.job
+		job.temp = &temp
 		if again.job = nil; r.host.giveLocked(job, *again) != nil {
 			tell()
 		}

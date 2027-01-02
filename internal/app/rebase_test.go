@@ -41,6 +41,7 @@ var stay = map[string][]string{
 	},
 	"it is a path from the folder on, and not of the folder":                                              {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
 	"it is where the conversation still thinks that it is, until the session hears of the new place":      {"work.Been", "work.Was"},
+	"the temporary folder of the person is no linked folder, and each start of an agent says it anew":     {"work.Temp"},
 	"it is what an earlier setup, and one that is put back, follow":                                       {"Went.From", "Went.To", "Went.Was", "Went.Now"},
 	"it is a place in the sandbox, that the session keeps":                                                {"work.Box"},
 	"a command that was approved can name a path, but then that is what was approved, and no other place": {"Folder.Always", "work.Allow[run]", "Kept.Kinds[run]"},
