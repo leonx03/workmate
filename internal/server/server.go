@@ -45,6 +45,9 @@ type Options struct {
 	Nobody   NobodyTimes            // the same
 	Own      string                 // the peer of the computer that this server is in, if it is in the app there
 	ToolWay  *toolbox.Way           // for tests; empty means the usual one
+
+	// DriveOf tells of the drive that Dir is on. It is for tests; nil means the real one.
+	DriveOf func(dir string) (name string, room store.Disk, err error)
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -81,6 +84,7 @@ type Server struct {
 	limits   limits
 	gave     gaveBack
 	states   keptStates
+	drives   drives
 	mux      *http.ServeMux
 	closing  closing
 
@@ -240,6 +244,10 @@ func New(opt Options) (_ *Server, err error) {
 	if err != nil {
 		return nil, unreadable(noticesFile, err)
 	}
+	shut, err := openDrives(filepath.Join(opt.Dir, drivesFile), func(computer string) bool { return dev.all[computer] != nil })
+	if err != nil {
+		return nil, unreadable(drivesFile, err)
+	}
 	st, err := store.Open(filepath.Join(opt.Dir, "sessions"))
 	if err != nil {
 		return nil, unreadable("sessions", err)
@@ -269,6 +277,7 @@ func New(opt Options) (_ *Server, err error) {
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
+	s.drives.path, s.drives.kept = filepath.Join(opt.Dir, drivesFile), shut
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
 		return nil, unreadable("stops.json", err)
@@ -301,6 +310,9 @@ func New(opt Options) (_ *Server, err error) {
 		s.beside(func() { s.watchUpdate(x.ID) })
 	}
 	s.endRemoved() // and what a stop left halfway
+	if opt.Own == "" {
+		s.beside(s.watchOwnDrive)
+	}
 	if wire.PrivatesOpen(wire.PrivateReading) {
 		s.asks.loop.Do(func() { s.beside(s.tellsAsks) }) // the day of a thread can be over
 	}
@@ -384,6 +396,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/arrival", s.computer(s.arrived))
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
 	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
+	s.mux.HandleFunc("POST /api/app/disk", s.computer(s.disk))
+	s.mux.HandleFunc("POST /api/drives/close", s.viewer(s.closeDrive))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/folders/models", s.viewer(s.chooseModels))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
@@ -631,6 +645,7 @@ func (s *Server) state() wire.State {
 	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished(), Tools: s.tools.Seq()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	st.Drives = s.drives.shownLocked("", s.drives.own)
 	for _, d := range st.Devices {
 		if !d.Computer || d.Waiting {
 			continue
@@ -641,6 +656,7 @@ func (s *Server) state() wire.State {
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
 			c.Offer, c.Gets, c.Renames, c.Moves, c.Admin, c.AnyFiles, c.Wide = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Moves, l.hello.Admin, l.hello.AnyFiles, l.hello.Wide
+			c.Drives = s.drives.shownLocked(d.ID, l.hello.Drives)
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -1779,6 +1795,7 @@ func (s *Server) Remove(id string) error {
 		log.Printf("storage: %v", err)
 	}
 	s.desks.gone(id)
+	s.forgetDrives(id)
 	s.endMoves(id)
 	s.pushState()
 	return nil
@@ -2030,6 +2047,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.siftNotices() // a device can turn out to be a browser on this computer
 	hello.Offer = ShortOffer(hello.Offer)
+	hello.Drives, _ = soundDrives(hello.Drives)
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	l.first.begins()
 	s.mu.Lock()
@@ -2037,7 +2055,9 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		old.close()
 	}
 	s.computers[c.id] = l
+	s.drives.openLocked(c.id, hello.Drives)
 	s.mu.Unlock()
+	s.saveDrivesLater()
 	s.keepSeen(c.id)
 	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	s.desks.uses(c.id, hello.Uses)
