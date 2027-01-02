@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -136,12 +137,10 @@ func (a *App) closedIn(folder string) []string {
 
 // untold reports whether a folder holds closed places that the agent did not hear
 // of. At its start it is told those in its own folder, and leaves them out of a
-// search. Elsewhere, or behind a link, a search would not.
+// search. Elsewhere, or behind a link, a search would not. Nor does a search among the
+// copies go on if one of another session holds such a place.
 func (a *App) untold(w work, real string) bool {
-	list := a.rules(w)
-	if slices.ContainsFunc(a.twins(w, rulerOf(list), real), func(t twin) bool { // it heard only of its own copy
-		return t.other && (len(a.closedIn(t.at)) > 0 || slices.ContainsFunc(list, func(f wire.Folder) bool { return a.hidesTwin(w, list, t, &f) && len(in(t.at, f)) > 0 }))
-	}) {
+	if a.copiesHold(w, real) {
 		return true
 	}
 	in := a.closedIn(real)
@@ -152,13 +151,87 @@ func (a *App) untold(w work, real string) bool {
 	return slices.ContainsFunc(in, func(c string) bool { return !slices.Contains(told, c) })
 }
 
-// twin is a place in what a session has a copy of: the same one as a place in the copy. Other
-// says that it is the copy of another session than the one that asks.
+// copiesHold reports whether a folder is in the copy of another session, or among the copies,
+// and holds a place of one that is there and is closed in what was copied.
+func (a *App) copiesHold(w work, real string) bool {
+	names := with([]string{real}, allNames(real)...)
+	list, shutIn := a.rules(w), map[string][]string{}
+	rules, own := rulerOf(list), a.own(w.Account)
+	for _, x := range a.othersAt(w, names, true) {
+		places, known := shutIn[x.Clone]
+		if !known {
+			places = a.closedIn(x.Clone)
+			for i := range list {
+				if f := &list[i]; a.hidesTwin(w, list, twin{clone: x.Clone}, f) {
+					places = append(places, in(x.Clone, *f)...)
+				}
+			}
+			if slices.ContainsFunc(rules.others(w, x.Clone), func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) }) {
+				places = append(places, x.Clone)
+			}
+			shutIn[x.Clone] = places
+		}
+		if len(places) == 0 {
+			continue
+		}
+		for _, dir := range with([]string{x.Dir}, ownNames(x.Dir)...) {
+			for _, p := range places {
+				rel, err := filepath.Rel(x.Clone, p)
+				if err != nil {
+					continue
+				}
+				at := filepath.Join(dir, rel)
+				if !slices.ContainsFunc(names, func(name string) bool { return under(name, at) }) {
+					continue
+				}
+				if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// toldPlaces gives all that the agent of a session hears is closed, so that it leaves that out
+// of a search: in the linked folder, in its own copy at a place, and in each copy beside that.
+func (a *App) toldPlaces(w work, at string) []string {
+	out := a.toldClosed(w)
+	if w.Apart {
+		return out
+	}
+	closed := slices.Clone(out)
+	for _, h := range closed { // its own copy holds them too, if they are part of the same repository
+		if rel, err := filepath.Rel(w.Folder, h); err == nil && at != w.Folder {
+			out = append(out, filepath.Join(at, rel))
+		}
+	}
+	out = append(out, a.hiddenCopies(w)...)
+	// Other copies come and go while it works, so for those it hears a pattern.
+	copies := func(dir, from, h string) {
+		if rel, err := filepath.Rel(from, h); err == nil && filepath.IsLocal(rel) && !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isPlace) {
+			out = with(out, filepath.Join(dir, git.Dir, "*", rel))
+		}
+	}
+	for _, h := range closed {
+		for dir := filepath.Dir(h); within(w.Folder, dir); dir = filepath.Dir(dir) { // a session can start in each of these
+			copies(dir, dir, h)
+		}
+	}
+	list := a.rules(w)
+	if f := reposFor(list, w); f != nil && f.Path != w.Folder {
+		for _, h := range a.hidden(list, f.Path, w.Account, w.Real) {
+			copies(w.Folder, f.Path, h)
+		}
+	}
+	return out
+}
+
+// twin is a place in what a session has a copy of: the same one as a place in the copy.
 type twin struct {
 	clone string         // what that is a copy of
 	at    string         // the place there
 	rules []*wire.Folder // the linked folders that have a say about that place
-	other bool
 }
 
 // twins gives the places that a real path in the copy of a session also stands for. Rules
@@ -174,7 +247,7 @@ func (a *App) twins(w work, rules ruler, real string) (out []twin) {
 		from = nil // it is not on this computer
 	}
 	names, own := with([]string{real}, allNames(real)...), len(from)
-	for i, x := range append(slices.Clone(from), a.othersAt(w, names)...) {
+	for i, x := range append(slices.Clone(from), a.othersAt(w, names, false)...) {
 		places := []string{}
 		add := func(p string) {
 			if !slices.Contains(places, p) {
@@ -202,14 +275,15 @@ func (a *App) twins(w work, rules ruler, real string) (out []twin) {
 			all = rules.around(x.Clone)
 		}
 		for _, at := range places {
-			out = append(out, twin{x.Clone, at, slices.DeleteFunc(rules.around(at), func(f *wire.Folder) bool { return slices.Contains(all, f) }), i >= own})
+			out = append(out, twin{x.Clone, at, slices.DeleteFunc(rules.around(at), func(f *wire.Folder) bool { return slices.Contains(all, f) })})
 		}
 	}
 	return out
 }
 
-// othersAt gives the copies of other sessions that a path, by one of its names, can be in.
-func (a *App) othersAt(w work, names []string) (out []repoCopy) {
+// othersAt gives the copies of other sessions that a path, by one of its names, can be in. With
+// below also those that are in it, if it is a folder for copies.
+func (a *App) othersAt(w work, names []string, below bool) (out []repoCopy) {
 	parts := []string{}
 	for _, name := range names {
 		parts = append(parts, strings.Split(strings.ToLower(filepath.ToSlash(name)), "/")...)
@@ -228,7 +302,7 @@ func (a *App) othersAt(w work, names []string) (out []repoCopy) {
 			list = []repoCopy{{Clone: x.Folder, Dir: x.Dir}}
 		}
 		for _, c := range list {
-			if slices.Contains(parts, strings.ToLower(filepath.Base(c.Dir))) { // the disk is only asked about those
+			if slices.Contains(parts, strings.ToLower(filepath.Base(c.Dir))) || below && slices.ContainsFunc(names, func(name string) bool { return under(name, c.Dir) }) { // the disk is only asked about those
 				out = append(out, c)
 			}
 		}
@@ -244,14 +318,15 @@ func (a *App) hidesTwin(w work, list []wire.Folder, t twin, f *wire.Folder) bool
 
 // inTwins says what counts for changing something in the copy of a session, or for a command
 // that names it, because of who may work in the folders that were copied: no, or ask, with
-// those folders. What else the rules there say is about that folder, and not about a copy.
+// those folders. It asks only where somebody set that, and not by the setting of the computer.
+// What else the rules there say is about that folder, and not about a copy.
 func (a *App) inTwins(w work, rules ruler, real string) (to string, folders []*wire.Folder) {
 	to = wire.Yes
 	for _, t := range a.twins(w, rules, real) {
 		for _, f := range t.rules {
 			if rights.Reach(f, w.Account, w.Real) == wire.No {
 				return wire.No, []*wire.Folder{f}
-			} else if a.hidesTwin(w, rules.list, t, f) && !a.letInto(w, f) && !slices.Contains(folders, f) {
+			} else if a.hidesTwin(w, rules.list, t, f) && rights.SetToAsk(rules.list, f, w.Account, w.Real) && !a.letInto(w, f) && !slices.Contains(folders, f) {
 				to, folders = wire.Asks, append(folders, f)
 			}
 		}

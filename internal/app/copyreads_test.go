@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -325,5 +326,138 @@ func TestChangesAndCommandsInACopy(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestASearchAmongTheCopies: it is refused if a closed place is there in the copy of another
+// session, and only then. A search from the linked folder goes on.
+func TestASearchAmongTheCopies(t *testing.T) {
+	for _, how := range []string{"the folder", "a clone"} {
+		a, clone, other := inACopy(t, how, true)
+		ofAnother(t, a)
+		w := a.works.get("s")
+		among := filepath.Join(w.Folder, ".workmate")
+		gone := folder(t, w.Folder, ".workmate", "deleted", "one")
+		a.keep(func(c *Config) { c.Deleted = append(c.Deleted, Deleted{Path: filepath.Join(clone, "old"), Dir: gone}) })
+		search := func(at string) string {
+			got := readAnswers(a, at)
+			if got[1] != got[2] {
+				t.Errorf("%s, %s: %q", how, at, got)
+			}
+			return got[2]
+		}
+		for _, at := range []string{other, among, filepath.Dir(other)} {
+			if got := search(at); got != wire.No {
+				t.Errorf("%s: a search in %s with a closed place in it: %s", how, at, got)
+			}
+		}
+		for _, at := range []string{w.Folder, filepath.Join(clone, "sub"), w.Dir, filepath.Join(other, "neverland")} {
+			if got := search(at); got != wire.Yes {
+				t.Errorf("%s: an ordinary search in %s: %s", how, at, got)
+			}
+		}
+		for _, x := range []string{"never", "asks", "sub/never", "sub/asks"} { // what is closed was not copied
+			if err := os.RemoveAll(filepath.Join(other, filepath.FromSlash(x))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := search(other); got != wire.Yes {
+			t.Errorf("%s: a search in a copy without a closed place: %s", how, got)
+		}
+	}
+}
+
+// TestWhatTheAgentHearsOfCopies: a closed place by its place in each copy, also of one that comes
+// later, next to the linked folder and to each folder in it where a session can start.
+func TestWhatTheAgentHearsOfCopies(t *testing.T) {
+	a, clone, own := inACopy(t, "the folder", true)
+	got := a.toldPlaces(a.works.get("s"), own)
+	for _, want := range []string{
+		filepath.Join(clone, "never"), filepath.Join(own, "never"), filepath.Join(own, "sub", "asks"),
+		filepath.Join(clone, ".workmate", "*", "never"), filepath.Join(clone, ".workmate", "*", "sub", "asks"), filepath.Join(clone, "sub", ".workmate", "*", "asks"),
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("it does not hear of %s: %q", want, got)
+		}
+	}
+	for _, in := range got {
+		if strings.Contains(in, "neverland") || strings.HasSuffix(in, "*") || strings.Count(in, ".workmate") > 1 {
+			t.Errorf("it hears of %s", in)
+		}
+	}
+	a, _, own = inACopy(t, "a clone", true)
+	w := a.works.get("s")
+	if got := a.toldPlaces(w, w.Dir); !slices.Contains(got, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) || !slices.Contains(got, filepath.Join(own, "never")) {
+		t.Errorf("for a clone: %q", got)
+	}
+	a, _, _ = inACopy(t, "a clone around it", true)
+	a.keep(func(c *Config) { // its folder gets the repositories of the one around it
+		for i := range c.Folders {
+			if f := &c.Folders[i]; filepath.Base(f.Path) == "a folder" {
+				r := f.Who["c"]
+				r.Use = wire.Yes
+				f.Who["c"], f.Repos = r, []string{"me/shop"}
+			}
+		}
+	})
+	w = a.works.get("s")
+	if got := a.toldPlaces(w, w.Dir); !slices.Contains(got, filepath.Join(w.Folder, ".workmate", "*", "shop", "never")) {
+		t.Errorf("for a clone around it: %q", got)
+	}
+	a, home := newApp(t)
+	dir := folder(t, home, "open")
+	if got := a.toldPlaces(work{Folder: dir, Account: "c", Place: wire.Direct}, dir); len(got) > 0 {
+		t.Errorf("where nothing is closed it hears %q", got)
+	}
+}
+
+// TestOnlyWhatIsSetAsksInACopy: where only the setting of the computer makes a folder ask, a
+// session changes files there in its own copy, and a command with an approved kind goes on.
+func TestOnlyWhatIsSetAsksInACopy(t *testing.T) {
+	who := func(at, model, to string) wire.Change {
+		return wire.Change{Folder: at, Account: "c", Model: model, What: wire.Who, To: to}
+	}
+	for name, x := range map[string]struct {
+		set  func(outer, inner string) []wire.Change
+		want string
+	}{
+		"nothing set": {func(o, i string) []wire.Change { return nil }, wire.Yes},
+		"another right": {func(o, i string) []wire.Change {
+			return []wire.Change{{Folder: i, Account: "c", What: wire.Net, To: wire.No}}
+		}, wire.Yes},
+		"ask":               {func(o, i string) []wire.Change { return []wire.Change{who(i, "", wire.Asks)} }, wire.Asks},
+		"ask for the model": {func(o, i string) []wire.Change { return []wire.Change{who(i, "opus-1", wire.Asks)} }, wire.Asks},
+		"ask for another":   {func(o, i string) []wire.Change { return []wire.Change{who(i, "opus-2", wire.Asks)} }, wire.Yes},
+		"ask around it":     {func(o, i string) []wire.Change { return []wire.Change{who(o, "", wire.Asks)} }, wire.Asks},
+		"never":             {func(o, i string) []wire.Change { return []wire.Change{who(i, "", wire.No)} }, wire.No},
+		"yes":               {func(o, i string) []wire.Change { return []wire.Change{who(i, "", wire.Yes)} }, wire.Yes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, home := newApp(t)
+			outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+			own := filepath.Join(outer, ".workmate", "one")
+			made(t, own, "client", "x.txt")
+			a.LinkFolder(outer)
+			if err := a.SetMode(wire.ModeAsk, seen(a, wire.ModeAsk)); err != nil {
+				t.Fatal(err)
+			}
+			let(t, a, append([]wire.Change{{Folder: outer, What: wire.Direct, To: wire.Yes}, {Folder: inner, What: wire.Link, To: wire.Yes}}, x.set(outer, inner)...)...)
+			a.works.change("s", func(w *work) {
+				*w = work{Folder: outer, Dir: own, Account: "c", Model: "opus-1", Real: "opus-1", Place: wire.Direct, Uses: []string{"c opus-1"}}
+			})
+			file := filepath.Join(own, "client", "x.txt")
+			if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{file}}); got != x.want {
+				t.Errorf("changing a file: %s, want %s", got, x.want)
+			}
+			cat := func(at string) agent.Action { return agent.Action{What: wire.Run, Command: "cat '" + slash(at) + "'"} }
+			ks := a.kindsOf("s", cat(made(t, own, "x.txt")))
+			if len(ks) != 1 {
+				t.Fatalf("kinds: %q", ks)
+			}
+			a.works.change("s", func(w *work) { w.Allow = []string{"c " + ks[0]} })
+			if got := a.decide("s", cat(file)); got != x.want {
+				t.Errorf("a command with a kind that was approved: %s, want %s", got, x.want)
+			}
+		})
 	}
 }

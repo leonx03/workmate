@@ -643,16 +643,10 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if err != nil {
 			// What went wrong is told below.
 		} else if !job.Boxed {
-			job.Hidden = a.toldClosed(then())
 			job.Linked = c.Folder
 			job.Local = a.staysHere(a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
-			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
-				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
-					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
-				}
-			}
-			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
+			job.Hidden = a.toldPlaces(then(), job.Folder)
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
